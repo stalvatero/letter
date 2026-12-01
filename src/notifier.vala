@@ -3,6 +3,10 @@ public class Mail.Notifier : Object {
     public signal void fallback (string title, string body, string token, bool actions, bool sound);
 
     private DBusConnection? bus;
+    /* Host org.freedesktop.Notifications (GNOME Shell, Plasma, Cinnamon).
+     * Absent inside Flatpak: the sandbox cannot see the host daemon, and the
+     * desktop portal is the path that actually shows the bubble. */
+    private bool fdo_ready;
     private uint action_sub;
     private uint closed_sub;
     private HashTable<string, string> token_by_id;
@@ -28,6 +32,13 @@ public class Mail.Notifier : Object {
             return;
         }
 
+        this.fdo_ready = yield fdo_service_available ();
+        if (!this.fdo_ready) {
+            Utils.sync_log ("notifications via desktop portal");
+            return;
+        }
+
+        Utils.sync_log ("notifications via org.freedesktop.Notifications");
         this.action_sub = this.bus.signal_subscribe (
             null,
             "org.freedesktop.Notifications",
@@ -92,7 +103,9 @@ public class Mail.Notifier : Object {
     }
 
     private void send (string title, string body, string token, bool actions, bool sound) {
-        if (this.bus == null) {
+        /* Portal path (GApplication notifications). No D-Bus error: the host
+         * notification name is simply not on this bus. */
+        if (this.bus == null || !this.fdo_ready) {
             fallback (title, body, token, actions, sound);
             return;
         }
@@ -152,6 +165,48 @@ public class Mail.Notifier : Object {
                 }
             }
         );
+    }
+
+    private async bool fdo_service_available () {
+        if (this.bus == null)
+            return false;
+
+        const string NAME = "org.freedesktop.Notifications";
+        try {
+            var owned = yield this.bus.call (
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                new Variant ("(s)", NAME),
+                new VariantType ("(b)"),
+                DBusCallFlags.NONE,
+                -1,
+                null
+            );
+            if (owned.get_child_value (0).get_boolean ())
+                return true;
+
+            var listed = yield this.bus.call (
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ListActivatableNames",
+                null,
+                new VariantType ("(as)"),
+                DBusCallFlags.NONE,
+                -1,
+                null
+            );
+            var names = listed.get_child_value (0).get_strv ();
+            foreach (unowned string entry in names) {
+                if (entry == NAME)
+                    return true;
+            }
+        } catch (Error e) {
+            debug ("Notification service probe: %s", e.message);
+        }
+        return false;
     }
 
     private void add_sound_hint (VariantBuilder hints, bool sound) {

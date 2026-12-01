@@ -2962,29 +2962,27 @@ namespace Mail.Utils {
     }
 
     /**
-     * Compose “New” on the suggested-action button: white IconOven stroke
-     * when Letter chrome is on; otherwise stock symbolic (theme recolors it).
+     * Compose “New” on the suggested-action button. Symbolic, so the
+     * accent button’s foreground recolors the stroke (white on the blue pill).
      */
     public static string icon_compose_new_on_accent () {
-        if (letter_chrome_enabled ())
-            return "letter-mail-message-new-on-accent";
-        return "mail-message-new-symbolic";
+        return icon ("mail-message-new-symbolic");
     }
 
     /**
-     * Compose “Send” on the suggested-action button: white IconOven stroke
-     * when Letter chrome is on; otherwise stock symbolic (theme recolors it).
+     * Compose “Send” on the suggested-action button. Symbolic, so the
+     * accent button’s foreground recolors the stroke.
      */
     public static string icon_compose_send_on_accent () {
-        if (letter_chrome_enabled ())
-            return "letter-mail-send-on-accent";
-        return "mail-send-symbolic";
+        return icon ("mail-send-symbolic");
     }
 
     /**
-     * Chrome icon for UI. When Letter chrome is enabled, prefers shipped
-     * `letter-<base>` (no `-symbolic` — GTK symbolic CSS blanks strokes).
-     * Otherwise returns the stock theme name.
+     * Chrome icon for UI. IconOven strokes are real GTK symbolic icons
+     * (`letter-<base>-symbolic`, paint url(#gpa:foreground)): the theme
+     * foreground recolors them, including white-on-dark. A non-symbolic
+     * name leaves currentColor black; -symbolic without that paint fills
+     * the outline into a square.
      */
     public static string icon (string name) {
         if (name == null || name.length == 0)
@@ -2992,7 +2990,7 @@ namespace Mail.Utils {
         string stock = name;
         if (stock.has_prefix ("letter-"))
             stock = stock.substring (7);
-        /* letter-mail-unread ← mail-unread-symbolic */
+        /* letter-mail-unread-symbolic ← mail-unread-symbolic */
         string base_name = stock;
         if (base_name.has_suffix ("-symbolic"))
             base_name = base_name.substring (0, base_name.length - 9);
@@ -3000,7 +2998,7 @@ namespace Mail.Utils {
             base_name = base_name.substring (0, base_name.length - 10);
         if (!letter_chrome_enabled ())
             return base_name + "-symbolic";
-        var letter_name = "letter-" + base_name;
+        var letter_name = "letter-" + base_name + "-symbolic";
         var display = Gdk.Display.get_default ();
         if (display != null) {
             var theme = Gtk.IconTheme.get_for_display (display);
@@ -3110,6 +3108,8 @@ namespace Mail.Utils {
         if (down.contains ("cancelled") || down.contains ("canceled"))
             return _("The message was not sent.");
 
+        if (raw.length > 0 && raw.length < 240)
+            return raw;
         return _("The message could not be sent.");
     }
 

@@ -646,6 +646,8 @@ public class Mail.Message : Object {
     public string? conversation_key { get; set; }
     public string? search_blob { get; set; }
     public bool local_only { get; set; }
+    /* Graph delta presence mask (LetterGraph.HeaderField). 0 = full snapshot. */
+    public uint graph_fields { get; set; }
 
     public bool is_placeholder {
         get {

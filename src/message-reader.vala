@@ -403,14 +403,62 @@ html, body { margin: 0; height: 100%; background: %s; }
         this.invitation_bar.bind (null);
         if (message != null) {
             this.subject_label.label = message.subject ?? "";
-            this.from_label.label = message.from ?? "";
+            this.from_label.label = message.outgoing
+                ? correspondent_label (null, message.to, message.list_address, message.from)
+                : (message.from ?? "");
             this.date_label.label = Utils.format_message_datetime (message.date);
+            if (message.outgoing) {
+                var to_raw = message.to_header ?? message.to;
+                var cc_raw = message.cc_header ?? message.cc;
+                this.to_row.bind (Utils.parse_recipient_list (to_raw));
+                this.cc_row.bind (Utils.parse_recipient_list (cc_raw));
+            }
         } else {
             this.subject_label.label = "";
             this.from_label.label = "";
             this.date_label.label = "";
         }
         load_reader_html (message != null ? waiting_html () : blank_html (), false);
+    }
+
+    /* Outgoing mail leads with who it was sent to. The sender is this account. */
+    private static string correspondent_label (
+        GenericArray<Recipient>? recipients,
+        string? to,
+        string? list_address,
+        string? from
+    ) {
+        if (recipients != null && recipients.length > 0) {
+            var builder = new StringBuilder (recipients[0].chip_label);
+            for (uint i = 1; i < recipients.length; i++) {
+                builder.append (", ");
+                builder.append (recipients[i].chip_label);
+            }
+            if (builder.len > 0)
+                return builder.str;
+        }
+        var raw = (to != null && to.length > 0) ? to : list_address;
+        var shown = Utils.display_address_list (raw);
+        if (shown.length > 0)
+            return shown;
+        return from ?? "";
+    }
+
+    /* Incoming heading: display name plus mailbox, as Graph already stores
+     * “Name <addr>”. IMAP and Camel often keep only the name in from. */
+    private static string sender_heading (string? from, string? from_email) {
+        var raw = (from ?? "").strip ();
+        if (raw.length == 0)
+            return "";
+        if (raw.contains ("<") && raw.contains ("@"))
+            return raw;
+        var addr = from_email ?? Utils.email_from_header (raw);
+        if (addr == null || addr.length == 0)
+            return raw;
+        var name = Utils.display_address (raw);
+        if (name.length == 0 || name.down () == addr.down ())
+            return addr;
+        return "%s <%s>".printf (name, addr);
     }
 
     public void show_content (MessageContent content, bool outgoing = false) {
@@ -438,7 +486,9 @@ html, body { margin: 0; height: 100%; background: %s; }
         this.trust_epoch++;
         var epoch = this.trust_epoch;
         this.subject_label.label = content.subject;
-        this.from_label.label = content.from;
+        this.from_label.label = outgoing
+            ? correspondent_label (content.to_recipients, content.to, null, content.from)
+            : sender_heading (content.from, content.from_email);
         this.date_label.label = Utils.format_message_datetime (content.date);
         this.to_row.bind (content.to_recipients);
         this.cc_row.bind (content.cc_recipients);

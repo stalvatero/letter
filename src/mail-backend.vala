@@ -11,6 +11,21 @@
  */
 public delegate void Mail.QueuedMoveHideFunc (Account account, Folder from, string uid);
 
+namespace Mail {
+    private static bool camel_types_ready;
+
+    /** Camel.init blocks the main thread. Call after the window has mapped,
+     *  and always before the first MailSession or E.SourceRegistry. */
+    public void ensure_camel_types () {
+        if (camel_types_ready)
+            return;
+        camel_types_ready = true;
+        Camel.init ("", true);
+        Camel.Provider.init ();
+        E.SourceCamel.register_types ();
+    }
+}
+
 public interface Mail.MailBackend : Object {
     public abstract bool header_sync_busy { get; }
     public abstract bool last_list_refresh_incomplete { get; }
@@ -327,6 +342,7 @@ public interface Mail.MailBackend : Object {
      * another implementation; keep call sites on this factory.
      */
     public static MailBackend open (E.SourceRegistry registry) {
+        ensure_camel_types ();
         return new MailSession (registry);
     }
 
@@ -347,8 +363,10 @@ public interface Mail.MailBackend : Object {
     public static MailBackend open_for_store (E.SourceRegistry? registry, bool has_letter_engine) {
         if (has_letter_engine)
             return new RoutingMailBackend (registry);
-        if (registry != null)
+        if (registry != null) {
+            ensure_camel_types ();
             return new MailSession (registry);
+        }
         return new ImapMailBackend ();
     }
 }

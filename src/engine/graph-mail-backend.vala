@@ -4,6 +4,12 @@
  * Folders, headers, body, flags, move/copy, empty folder, sendMail, drafts.
  * peek_folder_remote_counts from Graph totalItemCount / unreadItemCount.
  */
+public class Mail.GraphFolderEdge : Object {
+    public string newest_id { get; set; default = ""; }
+    public string oldest_id { get; set; default = ""; }
+    public int64 oldest_unix { get; set; }
+}
+
 public class Mail.GraphMailBackend : Object, MailBackend {
     /* Regole Globali R3.1 — Graph message list page size (MS allows 1–1000). */
     public const uint LIST_HEADER_CAP = 300;
@@ -12,6 +18,9 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     public const uint LIST_UNTIL_DONE_PAGES = 3;
     /* Graph JSON fileAttachment limit for sendMail / draft create. */
     private const size_t GRAPH_INLINE_ATTACHMENT_MAX = LetterGraph.Client.INLINE_ATTACHMENT_MAX;
+    /* Local headers this far under totalItemCount are not a finished sync.
+     * Matches Window.LARGE_HEADER_GAP. */
+    private const int HEADER_SYNC_GAP = 500;
 
     private bool _header_sync_busy;
     private bool _last_list_refresh_incomplete;
@@ -78,6 +87,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     private bool registry_loaded;
     private BodyTextIndex body_text_index = new BodyTextIndex ();
     public GraphBodyWorker body_worker { get; private set; }
+    /* Sent/Drafts is re-reading headers so display names regain a mailbox. */
+    public bool address_header_repair { get; private set; }
 
     public GraphMailBackend () {
         this.body_ram = new HashTable<string, MessageContent> (str_hash, str_equal);
@@ -379,6 +390,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             this.header_list_accum.remove (key);
             clear_graph_next_link (account, folder);
             clear_graph_delta_link (account, folder);
+            clear_graph_plain_marker (account, folder);
+            clear_graph_catalog_ceiling (account, folder);
         } else if (!until_done) {
             this.header_list_next.remove (key);
             this.header_list_accum.remove (key);
@@ -407,9 +420,61 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 if (!from_delta_checkpoint)
                     this.header_list_accum.remove (key);
                 else
-                    Utils.sync_log_detail (
-                        "graph delta “%s” resume deltaLink from disk".printf (folder.name)
-                    );
+                Utils.sync_log_detail (
+                    "graph delta “%s” resume deltaLink from disk".printf (folder.name)
+                );
+            }
+        }
+
+        /* A saved deltaLink that covers a few hundred headers of a folder
+         * Graph counts in the tens of thousands is not a finished sync.
+         * Drop it and read the folder again. If that round also stops early,
+         * .graph-plain switches the walk to /messages pages. */
+        var have = previous != null ? previous.length : 0;
+        var plain_catalog = !from_head && graph_plain_marker_exists (account, folder);
+        if ((folder.kind == FolderKind.SENT || folder.kind == FolderKind.DRAFTS)
+            && previous != null)
+            restore_address_headers_from_bodies (account, folder, previous);
+        var repair_addresses = !from_head
+            && (folder.kind == FolderKind.SENT || folder.kind == FolderKind.DRAFTS)
+            && !graph_address_marker_exists (account, folder)
+            && rows_need_address_headers (previous);
+        if (!from_head
+            && !plain_catalog
+            && from_delta_checkpoint
+            && !resumed_cursor
+            && graph_folder_header_short (account, folder, have)) {
+            Utils.sync_log (
+                "graph headers “%s” %u/%d — delta checkpoint dropped, reading the folder again".printf (
+                    folder.name,
+                    have,
+                    folder.server_total
+                )
+            );
+            clear_graph_delta_link (account, folder);
+            resume = null;
+            from_delta_checkpoint = false;
+            resumed_cursor = false;
+            this.header_list_next.remove (key);
+            this.header_list_accum.remove (key);
+        }
+        if (repair_addresses && !plain_catalog) {
+            Utils.sync_log (
+                "graph headers “%s” — reading recipient addresses".printf (folder.name)
+            );
+            save_graph_plain_marker (account, folder);
+            plain_catalog = true;
+            this.address_header_repair = true;
+        }
+        if (plain_catalog) {
+            save_graph_plain_marker (account, folder);
+            clear_graph_delta_link (account, folder);
+            from_delta_checkpoint = false;
+            if (resume != null && graph_url_is_delta (resume)) {
+                resume = null;
+                resumed_cursor = false;
+                this.header_list_next.remove (key);
+                clear_graph_next_link (account, folder);
             }
         }
 
@@ -420,17 +485,31 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         GenericArray<LetterGraph.MessageHeader> headers;
 
         try {
-            headers = client.list_folder_headers_delta_sync (
-                folder.full_name,
-                LIST_HEADER_CAP,
-                max_pages,
-                out more,
-                resume,
-                out next_url,
-                out delta_complete,
-                out removed_ids,
-                cancellable
-            );
+            if (plain_catalog) {
+                removed_ids = new GenericArray<string> ();
+                delta_complete = false;
+                headers = client.list_folder_headers_sync (
+                    folder.full_name,
+                    LIST_HEADER_CAP,
+                    max_pages,
+                    out more,
+                    resume,
+                    out next_url,
+                    cancellable
+                );
+            } else {
+                headers = client.list_folder_headers_delta_sync (
+                    folder.full_name,
+                    LIST_HEADER_CAP,
+                    max_pages,
+                    out more,
+                    resume,
+                    out next_url,
+                    out delta_complete,
+                    out removed_ids,
+                    cancellable
+                );
+            }
         } catch (LetterGraph.ApiError.DELTA_GONE e) {
             Utils.sync_log (
                 "graph delta “%s” token gone — resync from scratch".printf (folder.name)
@@ -462,8 +541,9 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             if (accum == null) {
                 accum = new GenericArray<Message> ();
                 if (previous != null && previous.length > 0
-                    && (resumed_cursor || from_delta_checkpoint
-                        || previous.length <= LIST_HEADER_CAP)) {
+                    && (plain_catalog || resumed_cursor || from_delta_checkpoint
+                        || previous.length <= LIST_HEADER_CAP
+                        || graph_folder_header_short (account, folder, previous.length))) {
                     for (uint i = 0; i < previous.length; i++)
                         accum.add (previous[i]);
                 }
@@ -479,11 +559,96 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         if (until_done)
             this.header_list_accum.set (key, listed);
 
-        if (delta_complete && next_url != null && next_url.length > 0) {
+        if (plain_catalog) {
+            if (more && next_url != null && next_url.length > 0) {
+                this.header_list_next.set (key, next_url);
+                save_graph_next_link (account, folder, next_url);
+                incomplete = true;
+                Utils.sync_log_detail (
+                    "graph headers “%s” page → %u/%d".printf (
+                        folder.name,
+                        listed.length,
+                        folder.server_total
+                    )
+                );
+            } else {
+                this.header_list_next.remove (key);
+                this.header_list_accum.remove (key);
+                clear_graph_next_link (account, folder);
+                clear_graph_plain_marker (account, folder);
+                if (folder.kind == FolderKind.SENT || folder.kind == FolderKind.DRAFTS) {
+                    save_graph_address_marker (account, folder);
+                    this.address_header_repair = false;
+                }
+                if (graph_folder_header_short (account, folder, listed.length)) {
+                    save_graph_catalog_ceiling (account, folder, (int) listed.length);
+                    Utils.sync_log (
+                        "graph headers “%s” pages ended at %u (folder reports %d)".printf (
+                            folder.name,
+                            listed.length,
+                            folder.server_total
+                        )
+                    );
+                } else {
+                    clear_graph_catalog_ceiling (account, folder);
+                    if (folder.server_total >= 0)
+                        save_graph_synced_total (account, folder, folder.server_total);
+                    Utils.sync_log (
+                        "graph headers “%s” catalog complete (%u)".printf (
+                            folder.name,
+                            listed.length
+                        )
+                    );
+                }
+                bool more_delta = false;
+                listed = seed_graph_delta_checkpoint (
+                    client,
+                    account,
+                    folder,
+                    listed,
+                    out more_delta,
+                    cancellable
+                );
+                incomplete = more_delta;
+                if (more_delta) {
+                    var next = load_graph_next_link (account, folder);
+                    if (next != null)
+                        this.header_list_next.set (key, next);
+                    if (until_done)
+                        this.header_list_accum.set (key, listed);
+                }
+            }
+        } else if (delta_complete && next_url != null && next_url.length > 0
+            && graph_folder_header_short (account, folder, listed.length)) {
             this.header_list_next.remove (key);
             this.header_list_accum.remove (key);
             clear_graph_next_link (account, folder);
+            clear_graph_delta_link (account, folder);
+            save_graph_plain_marker (account, folder);
+            incomplete = true;
+            Utils.sync_log (
+                "graph headers “%s” %u/%d — delta ended early, continuing by pages".printf (
+                    folder.name,
+                    listed.length,
+                    folder.server_total
+                )
+            );
+        } else if (delta_complete && next_url != null && next_url.length > 0) {
+            this.header_list_next.remove (key);
+            this.header_list_accum.remove (key);
+            clear_graph_next_link (account, folder);
+            clear_graph_plain_marker (account, folder);
+            /* An empty round must keep a ceiling of 0. Clearing it made the
+             * next until-done treat “server count > 0, list empty” as unfinished
+             * and poll the same deltaLink forever (Drafts). */
+            if (listed.length > 0)
+                clear_graph_catalog_ceiling (account, folder);
             save_graph_delta_link (account, folder, next_url);
+            /* Remember this totalItemCount. A later dedupe (same Message-ID,
+             * two Graph ids) leaves the stored list short of it; that gap
+             * must not drop the checkpoint and page the folder again. */
+            if (folder.server_total >= 0)
+                save_graph_synced_total (account, folder, folder.server_total);
             incomplete = false;
             Utils.sync_log (
                 "graph delta “%s” +%u −%u → %u (checkpoint)".printf (
@@ -524,13 +689,43 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             && this.folder_exists.get (key) > 0
             && listed.length == 0
             && !incomplete) {
-            Utils.sync_log_detail (
-                "graph delta “%s” empty vs folder_exists %d — mark incomplete".printf (
-                    folder.name,
-                    this.folder_exists.get (key)
-                )
-            );
-            incomplete = true;
+            var reported = this.folder_exists.get (key);
+            if (plain_catalog) {
+                /* /messages also returned nothing. Stop; a later delta
+                 * that actually adds a row clears the ceiling. */
+                save_graph_catalog_ceiling (account, folder, 0);
+                incomplete = false;
+                Utils.sync_log (
+                    "graph headers “%s” empty vs folder count %d — stop".printf (
+                        folder.name,
+                        reported
+                    )
+                );
+            } else if (load_graph_catalog_ceiling (account, folder) == 0) {
+                incomplete = false;
+            } else {
+                /* DeltaLink says caught up, but Letter has no headers and
+                 * the folder count is non-zero. One page read, then stop.
+                 * Retrying the same deltaLink never grows the list. */
+                this.header_list_next.remove (key);
+                this.header_list_accum.remove (key);
+                clear_graph_next_link (account, folder);
+                clear_graph_delta_link (account, folder);
+                save_graph_plain_marker (account, folder);
+                incomplete = true;
+                Utils.sync_log (
+                    "graph headers “%s” empty vs folder count %d — reading by pages".printf (
+                        folder.name,
+                        reported
+                    )
+                );
+            }
+        }
+        if (folder.kind == FolderKind.SENT || folder.kind == FolderKind.DRAFTS) {
+            if (plain_catalog && incomplete && !graph_address_marker_exists (account, folder))
+                this.address_header_repair = true;
+            else if (!incomplete)
+                this.address_header_repair = false;
         }
         return listed;
     }
@@ -568,6 +763,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 list_address = outgoing_folder && to.length > 0 ? to : from,
                 msgid_hash = MailSession.hash_message_id_raw (h.internet_message_id),
                 conversation_key = graph_conversation_key (h.conversation_id),
+                graph_fields = h.present,
             });
         }
         return chunk;
@@ -611,21 +807,47 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 continue;
             var prior = by_uid.get (uid);
             if (prior != null) {
-                prior.subject = incoming.subject;
-                prior.from = incoming.from;
-                prior.to = incoming.to;
-                prior.to_header = incoming.to_header;
-                prior.date = incoming.date;
-                prior.preview = incoming.preview;
-                prior.seen = incoming.seen;
-                prior.flagged = incoming.flagged;
-                prior.has_attachment = incoming.has_attachment
-                    || prior.has_attachment;
+                /* A later delta page often carries only the changed
+                 * properties. Copying the missing ones wiped From, Subject
+                 * and the date into “Unknown sender”. */
+                if (graph_has (incoming, LetterGraph.HeaderField.SUBJECT))
+                    prior.subject = incoming.subject;
+                if (graph_has (incoming, LetterGraph.HeaderField.FROM))
+                    prior.from = incoming.from;
+                if (graph_has (incoming, LetterGraph.HeaderField.TO)) {
+                    prior.to = incoming.to;
+                    prior.to_header = incoming.to_header;
+                }
+                if (graph_has (incoming, LetterGraph.HeaderField.DATE))
+                    prior.date = incoming.date;
+                if (graph_has (incoming, LetterGraph.HeaderField.PREVIEW))
+                    prior.preview = incoming.preview;
+                if (graph_has (incoming, LetterGraph.HeaderField.SEEN))
+                    prior.seen = incoming.seen;
+                if (graph_has (incoming, LetterGraph.HeaderField.FLAGGED))
+                    prior.flagged = incoming.flagged;
+                if (graph_has (incoming, LetterGraph.HeaderField.ATTACH))
+                    prior.has_attachment = incoming.has_attachment;
+                else
+                    prior.has_attachment = incoming.has_attachment
+                        || prior.has_attachment;
                 prior.outgoing = incoming.outgoing;
-                prior.list_address = incoming.list_address;
-                prior.msgid_hash = incoming.msgid_hash;
+                /* A delta that carries From but omits toRecipients used to
+                 * replace the Sent recipient with the sender. Keep the
+                 * recipient already stored. */
+                if (prior.outgoing && prior.to != null && prior.to.length > 0)
+                    prior.list_address = prior.to;
+                else if (graph_has (incoming, LetterGraph.HeaderField.TO)
+                    && incoming.to != null && incoming.to.length > 0)
+                    prior.list_address = incoming.list_address;
+                else if (graph_has (incoming, LetterGraph.HeaderField.FROM)
+                    && (prior.list_address == null || prior.list_address.length == 0))
+                    prior.list_address = incoming.from;
+                if (graph_has (incoming, LetterGraph.HeaderField.MSGID))
+                    prior.msgid_hash = incoming.msgid_hash;
                 if (incoming.conversation_key != null
-                    && incoming.conversation_key.length > 0)
+                    && incoming.conversation_key.length > 0
+                    && graph_has (incoming, LetterGraph.HeaderField.CONVERSATION))
                     prior.conversation_key = incoming.conversation_key;
                 continue;
             }
@@ -745,6 +967,341 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         if (!FileUtils.test (path, FileTest.EXISTS))
             return;
         FileUtils.unlink (path);
+    }
+
+    private static bool graph_has (Message message, uint field) {
+        if ((message.graph_fields & LetterGraph.HeaderField.PARSED) == 0)
+            return true;
+        return (message.graph_fields & field) != 0;
+    }
+
+    private static bool graph_url_is_delta (string url) {
+        return url.contains ("/messages/delta");
+    }
+
+    private static string graph_plain_marker_file (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-plain";
+    }
+
+    private static bool graph_plain_marker_exists (Account account, Folder folder) {
+        return FileUtils.test (graph_plain_marker_file (account, folder), FileTest.IS_REGULAR);
+    }
+
+    private static void save_graph_plain_marker (Account account, Folder folder) {
+        var path = graph_plain_marker_file (account, folder);
+        var dir = Path.get_dirname (path);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_contents (path, "1\n");
+        } catch (Error e) {
+            warning ("Graph plain-catalog marker “%s”: %s", folder.name, e.message);
+        }
+    }
+
+    private static void clear_graph_plain_marker (Account account, Folder folder) {
+        var path = graph_plain_marker_file (account, folder);
+        if (FileUtils.test (path, FileTest.EXISTS))
+            FileUtils.unlink (path);
+    }
+
+    private static string graph_address_marker_file (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-addresses";
+    }
+
+    private static bool graph_address_marker_exists (Account account, Folder folder) {
+        return FileUtils.test (
+            graph_address_marker_file (account, folder),
+            FileTest.IS_REGULAR
+        );
+    }
+
+    private static void save_graph_address_marker (Account account, Folder folder) {
+        var path = graph_address_marker_file (account, folder);
+        var dir = Path.get_dirname (path);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_contents (path, "1\n");
+        } catch (Error e) {
+            warning ("Graph address marker “%s”: %s", folder.name, e.message);
+        }
+    }
+
+    /* Display name stored, mailbox missing. Those rows cannot be suggested. */
+    private static bool party_needs_address (string? raw_header, string? display) {
+        if (raw_header != null && raw_header.contains ("@"))
+            return false;
+        if (display == null || display.strip ().length == 0)
+            return false;
+        return !display.contains ("@");
+    }
+
+    private static bool rows_need_address_headers (GenericArray<Message>? messages) {
+        if (messages == null)
+            return false;
+        for (uint i = 0; i < messages.length; i++) {
+            var message = messages[i];
+            if (!message.outgoing)
+                continue;
+            if (party_needs_address (message.to_header, message.to)
+                || party_needs_address (message.cc_header, message.cc))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * Copy To/Cc from a body already on disk into the hidden header fields.
+     * Does not change the display name shown in the list.
+     */
+    public bool restore_sent_address_headers (
+        Account account,
+        Folder folder,
+        GenericArray<Message> messages
+    ) {
+        return restore_address_headers_from_bodies (account, folder, messages);
+    }
+
+    private bool restore_address_headers_from_bodies (
+        Account account,
+        Folder folder,
+        GenericArray<Message> messages
+    ) {
+        var changed = false;
+        for (uint i = 0; i < messages.length; i++) {
+            var message = messages[i];
+            if (!message.outgoing)
+                continue;
+            var need_to = party_needs_address (message.to_header, message.to);
+            var need_cc = party_needs_address (message.cc_header, message.cc);
+            if (!need_to && !need_cc)
+                continue;
+            var uid = message.uid;
+            if (uid == null || uid.length == 0)
+                continue;
+            File? file = null;
+            if (uid.has_prefix ("local-sent-") || uid.has_prefix ("local-draft-")) {
+                var outgoing = local_outgoing_body_file (account, uid);
+                if (outgoing.query_exists ())
+                    file = outgoing;
+            }
+            if (file == null) {
+                var body = body_file (account, folder, uid);
+                if (body.query_exists ())
+                    file = body;
+            }
+            if (file == null)
+                continue;
+            string to_raw;
+            string cc_raw;
+            if (!read_cached_address_fields (file, out to_raw, out cc_raw))
+                continue;
+            if (need_to && to_raw.contains ("@")) {
+                message.to_header = to_raw;
+                changed = true;
+            }
+            if (need_cc && cc_raw.contains ("@")) {
+                message.cc_header = cc_raw;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static bool read_cached_address_fields (File file, out string to_raw, out string cc_raw) {
+        to_raw = "";
+        cc_raw = "";
+        try {
+            string contents;
+            FileUtils.get_contents (file.get_path (), out contents);
+            var parser = new Json.Parser ();
+            parser.load_from_data (contents, (ssize_t) contents.length);
+            var root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
+                return false;
+            var obj = root.get_object ();
+            if (obj.has_member ("to") && !obj.get_member ("to").is_null ())
+                to_raw = obj.get_string_member ("to") ?? "";
+            if (obj.has_member ("cc") && !obj.get_member ("cc").is_null ())
+                cc_raw = obj.get_string_member ("cc") ?? "";
+        } catch (Error e) {
+            return false;
+        }
+        return to_raw.contains ("@") || cc_raw.contains ("@");
+    }
+
+    private static string graph_catalog_ceiling_file (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-ceiling";
+    }
+
+    private static int load_graph_catalog_ceiling (Account account, Folder folder) {
+        var path = graph_catalog_ceiling_file (account, folder);
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return -1;
+        string contents;
+        try {
+            FileUtils.get_contents (path, out contents);
+        } catch (Error e) {
+            return -1;
+        }
+        return int.parse (contents.strip ());
+    }
+
+    private static void save_graph_catalog_ceiling (Account account, Folder folder, int count) {
+        if (count < 0)
+            return;
+        var path = graph_catalog_ceiling_file (account, folder);
+        var dir = Path.get_dirname (path);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_contents (path, "%d\n".printf (count));
+        } catch (Error e) {
+            warning ("Graph catalog ceiling “%s”: %s", folder.name, e.message);
+        }
+    }
+
+    private static void clear_graph_catalog_ceiling (Account account, Folder folder) {
+        var path = graph_catalog_ceiling_file (account, folder);
+        if (FileUtils.test (path, FileTest.EXISTS))
+            FileUtils.unlink (path);
+    }
+
+    private static string graph_synced_total_file (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-synced";
+    }
+
+    private static string graph_floor_file (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-floor";
+    }
+
+    private static int load_graph_count_file (string path) {
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return -1;
+        string contents;
+        try {
+            FileUtils.get_contents (path, out contents);
+        } catch (Error e) {
+            return -1;
+        }
+        return int.parse (contents.strip ());
+    }
+
+    private static void save_graph_count_file (string path, int count, string what, string folder_name) {
+        if (count < 0)
+            return;
+        var dir = Path.get_dirname (path);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_contents (path, "%d\n".printf (count));
+        } catch (Error e) {
+            warning ("%s “%s”: %s", what, folder_name, e.message);
+        }
+    }
+
+    private static void save_graph_synced_total (Account account, Folder folder, int total) {
+        save_graph_count_file (
+            graph_synced_total_file (account, folder),
+            total,
+            "Graph synced-total save",
+            folder.name
+        );
+    }
+
+    /* Message-ID dedupe keeps one row where Graph still counts two ids, so
+     * the stored list sits under totalItemCount by more than HEADER_SYNC_GAP
+     * (Archive: about 28.0k local vs 28.6k Graph). That gap used to drop the
+     * delta checkpoint and page the folder on every open. .graph-floor is the
+     * deduped length after a finished catalog. Until it exists, a list that
+     * already holds most of totalItemCount is caught up; a few hundred
+     * headers of a huge folder are not. */
+    private static bool graph_dedupe_gap_sealed (Account account, Folder folder, uint have) {
+        if (have == 0 || folder.server_total < 0)
+            return false;
+        if (load_graph_delta_link (account, folder) == null)
+            return false;
+        var floor = load_graph_count_file (graph_floor_file (account, folder));
+        if (floor >= 0)
+            return (int) have + HEADER_SYNC_GAP >= floor;
+        return (int) have * 2 >= folder.server_total;
+    }
+
+    /* True when Letter's header list is still far under Graph totalItemCount
+     * and a previous page walk did not already stop there. */
+    private static bool graph_folder_header_short (Account account, Folder folder, uint have) {
+        if (folder.server_total <= 0)
+            return false;
+        if ((int) have + HEADER_SYNC_GAP >= folder.server_total)
+            return false;
+        var ceiling = load_graph_catalog_ceiling (account, folder);
+        if (ceiling >= 0 && (int) have + HEADER_SYNC_GAP >= ceiling)
+            return false;
+        if (graph_dedupe_gap_sealed (account, folder, have))
+            return false;
+        return true;
+    }
+
+    /* After the full header pages are stored, open a delta round so later
+     * syncs see adds and deletes. A deltaLink is kept. A nextLink means the
+     * token is not ready yet — the caller keeps walking it. */
+    private static GenericArray<Message> seed_graph_delta_checkpoint (
+        LetterGraph.Client client,
+        Account account,
+        Folder folder,
+        GenericArray<Message> listed,
+        out bool more_delta,
+        Cancellable? cancellable
+    ) {
+        more_delta = false;
+        try {
+            bool more = false;
+            bool done = false;
+            string? next = null;
+            GenericArray<string> removed;
+            var seed = client.list_folder_headers_delta_sync (
+                folder.full_name,
+                LIST_HEADER_CAP,
+                1,
+                out more,
+                null,
+                out next,
+                out done,
+                out removed,
+                cancellable
+            );
+            var extra = headers_to_messages (folder, seed);
+            var merged = apply_delta_merge (listed, extra, removed);
+            if (done && next != null && next.length > 0) {
+                save_graph_delta_link (account, folder, next);
+                return merged;
+            }
+            if (more && next != null && next.length > 0 && graph_url_is_delta (next)) {
+                save_graph_next_link (account, folder, next);
+                more_delta = true;
+                Utils.sync_log_detail (
+                    "graph delta “%s” token walk continues after catalog".printf (folder.name)
+                );
+            }
+            return merged;
+        } catch (Error e) {
+            Utils.sync_log (
+                "graph delta “%s” token after catalog: %s".printf (folder.name, e.message)
+            );
+        }
+        return listed;
     }
 
 
@@ -966,6 +1523,64 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             )
         );
         return true;
+    }
+
+    /**
+     * Head and tail of a folder: one newest id, one oldest id and its unix
+     * time. Used to drop local headers that Online Archive already removed
+     * from the tail without paging the whole folder.
+     */
+    public async GraphFolderEdge? folder_edge_messages (
+        Account account,
+        Folder folder,
+        Cancellable? cancellable = null
+    ) throws Error {
+        if (folder.is_virtual_view || folder.full_name == null || folder.full_name.length == 0)
+            return null;
+        if (!Account.looks_like_graph_folder_id (folder.full_name))
+            return null;
+
+        string head_id = "";
+        string tail_id = "";
+        string tail_received = "";
+        Error? fetch_error = null;
+        SourceFunc callback = folder_edge_messages.callback;
+        var folder_id = folder.full_name;
+        new Thread<void*> ("letter-graph-folder-edge", () => {
+            try {
+                var client = open_client (account);
+                string id;
+                string? received;
+                if (client.folder_edge_message_sync (folder_id, false, out id, out received, cancellable))
+                    head_id = id;
+                if (client.folder_edge_message_sync (folder_id, true, out id, out received, cancellable)) {
+                    tail_id = id;
+                    tail_received = received ?? "";
+                }
+            } catch (Error e) {
+                fetch_error = e;
+            }
+            Idle.add (() => {
+                callback ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        if (fetch_error != null) {
+            if (fetch_error is IOError.CANCELLED || Utils.is_cancelled_error (fetch_error))
+                throw fetch_error;
+            warning ("GraphMailBackend folder edge “%s”: %s", folder.name, fetch_error.message);
+            return null;
+        }
+        var oldest_unix = parse_graph_datetime (tail_received);
+        if (tail_id.length == 0 || oldest_unix <= 0)
+            return null;
+        return new GraphFolderEdge () {
+            newest_id = head_id,
+            oldest_id = tail_id,
+            oldest_unix = oldest_unix
+        };
     }
 
     private void apply_folder_count_info (
@@ -2064,6 +2679,11 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         return id_acc.to_account ();
     }
 
+    private static bool graph_item_gone (Error error) {
+        var msg = error.message ?? "";
+        return msg.contains ("HTTP 404") || msg.contains ("ErrorItemNotFound");
+    }
+
     private async void flush_flag_queue_locked (
         Account? scope_account,
         Folder? scope_folder
@@ -2102,6 +2722,18 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             });
             yield;
             if (push_error != null) {
+                /* Moved to Online Archive or already deleted: the id is gone.
+                 * Retrying the same PATCH blocks every later folder pass. */
+                if (graph_item_gone (push_error)) {
+                    clear_folder_pending_flags (job.account, job.folder);
+                    Utils.sync_log (
+                        "graph flag dropped — message gone in “%s” (%u)".printf (
+                            job.folder.name,
+                            job.uids.length
+                        )
+                    );
+                    continue;
+                }
                 this.flag_queue.insert ((int) i, job);
                 warning ("GraphMailBackend flag push: %s", push_error.message);
                 break;
@@ -2316,15 +2948,19 @@ public class Mail.GraphMailBackend : Object, MailBackend {
          * Forward: always sendMail — createForward still NDRs to many externals
          * even after stripping the item attachment (Graph accepts, then bounce).
          * Letter threads forwards locally via conversation_key / msgid_refs.
-         * Attachments >3 MiB need createUploadSession — force draft+attach+send. */
+         * Attachments >3 MiB need createUploadSession — force draft+attach+send.
+         * Pasted images leave the HTML as cid: plus isInline fileAttachment.
+         * The local Sent copy keeps the data-URI HTML so Letter can still paint it. */
+        string? wire_html;
+        var wire_atts = inline_attachments_for_graph (html, attachments, out wire_html);
         var message_json = build_graph_message_json (
-            to, cc, bcc, subject, body, html, null, high_priority
+            to, cc, bcc, subject, body, wire_html, null, high_priority
         );
-        var need_upload = attachments_need_upload_session (attachments);
+        var need_upload = attachments_need_upload_session (wire_atts);
         var message_json_with_att = need_upload
             ? message_json
             : build_graph_message_json (
-                to, cc, bcc, subject, body, html, attachments, high_priority
+                to, cc, bcc, subject, body, wire_html, wire_atts, high_priority
             );
         var parent_uid = (reply_of != null) ? reply_of.uid : null;
         var use_create_reply = !is_forward
@@ -2335,7 +2971,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         string send_via = "sendMail";
         SourceFunc callback = send_message.callback;
         var acc = account;
-        var atts = attachments;
+        var atts = wire_atts;
         send_starting ();
         new Thread<void*> ("letter-graph-send", () => {
             try {
@@ -2444,10 +3080,12 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         var drafts = resolve_drafts_folder (account);
         drafts_folder = drafts;
 
-        var need_upload = attachments_need_upload_session (attachments);
+        string? wire_html;
+        var wire_atts = inline_attachments_for_graph (html, attachments, out wire_html);
+        var need_upload = attachments_need_upload_session (wire_atts);
         var message_json = build_graph_message_json (
-            to, cc, bcc, subject, body, html,
-            need_upload ? null : attachments,
+            to, cc, bcc, subject, body, wire_html,
+            need_upload ? null : wire_atts,
             high_priority
         );
 
@@ -2456,7 +3094,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         SourceFunc callback = save_draft.callback;
         var acc = account;
         var replace = replace_uid;
-        var atts = attachments;
+        var atts = wire_atts;
         new Thread<void*> ("letter-graph-draft", () => {
             try {
                 var client = open_client (acc);
@@ -2618,6 +3256,24 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         };
     }
 
+    /* data: URIs become cid: plus inline file attachments. The caller's
+     * attachment array is left unchanged (Outbox retry, local Sent copy). */
+    private static GenericArray<Attachment>? inline_attachments_for_graph (
+        string? html,
+        GenericArray<Attachment>? attachments,
+        out string? html_out
+    ) {
+        html_out = html;
+        var merged = new GenericArray<Attachment> ();
+        if (attachments != null) {
+            for (uint i = 0; i < attachments.length; i++)
+                merged.add (attachments[i]);
+        }
+        if (html != null && html.contains ("data:image/"))
+            html_out = MailSession.extract_inline_data_images (html, merged);
+        return merged.length > 0 ? merged : null;
+    }
+
     private static string build_graph_message_json (
         string to,
         string? cc,
@@ -2751,10 +3407,14 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 ? att.mime_type : "application/octet-stream";
             if (data.get_size () > GRAPH_INLINE_ATTACHMENT_MAX) {
                 client.add_file_attachment_upload_session_sync (
-                    draft_id, name, mime, data, cancellable
+                    draft_id, name, mime, data, cancellable,
+                    att.inline_part, att.content_id
                 );
             } else {
-                client.add_file_attachment_sync (draft_id, name, mime, data, cancellable);
+                client.add_file_attachment_sync (
+                    draft_id, name, mime, data, cancellable,
+                    att.inline_part, att.content_id
+                );
             }
         }
     }
@@ -2792,6 +3452,13 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 LetterGraph.Client.escape_json_string (mime)
             );
             sb.append_printf ("\"contentBytes\":\"%s\"", b64);
+            if (att.inline_part && att.content_id != null && att.content_id.length > 0) {
+                sb.append (",\"isInline\":true,");
+                sb.append_printf (
+                    "\"contentId\":\"%s\"",
+                    LetterGraph.Client.escape_json_string (att.content_id)
+                );
+            }
             sb.append ("}");
         }
         sb.append ("]");
@@ -2881,6 +3548,9 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         content.to = to ?? "";
         content.cc = cc;
         content.bcc = bcc;
+        content.to_recipients = Utils.parse_recipient_list (to);
+        content.cc_recipients = Utils.parse_recipient_list (cc);
+        content.bcc_recipients = Utils.parse_recipient_list (bcc);
         content.date = new DateTime.now_local ().to_unix ();
         content.plain_text = body ?? "";
         if (html != null && html.strip ().length > 0) {

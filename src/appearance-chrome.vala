@@ -36,9 +36,9 @@ public class Mail.AppearanceChrome : Object {
         string[] preview;
         if (iconoven) {
             preview = {
-                "letter-mail-unread",
-                "letter-folder",
-                "letter-system-search",
+                "letter-mail-unread-symbolic",
+                "letter-folder-symbolic",
+                "letter-system-search-symbolic",
             };
         } else {
             preview = {

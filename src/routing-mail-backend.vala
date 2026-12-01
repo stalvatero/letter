@@ -50,13 +50,23 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
 
     public RoutingMailBackend (E.SourceRegistry? registry) {
         if (registry != null)
-            this.camel = new MailSession (registry);
+            attach_registry (registry);
         this.imap = new ImapMailBackend ();
         this.graph = new GraphMailBackend ();
-        if (this.camel != null)
-            wire_signals (this.camel);
         wire_signals (this.imap);
         wire_signals (this.graph);
+    }
+
+    /** EDS arrived after the window opened with a null registry. */
+    public bool attach_registry (E.SourceRegistry registry) {
+        if (this.camel != null)
+            return false;
+        ensure_camel_types ();
+        this.camel = new MailSession (registry);
+        wire_signals (this.camel);
+        if (this.camel.load_mutation_registry () > 0)
+            this.camel.flush_pending_local_changes ();
+        return true;
     }
 
     private void wire_signals (MailBackend backend) {
@@ -425,10 +435,37 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         return yield this.graph.refresh_folder_counts (account, folder, cancellable);
     }
 
+    public async GraphFolderEdge? graph_folder_edges (
+        Account account,
+        Folder folder,
+        Cancellable? cancellable = null
+    ) throws Error {
+        if (account.backend_name != "letter-graph")
+            return null;
+        return yield this.graph.folder_edge_messages (account, folder, cancellable);
+    }
+
     public GraphBodyWorker? graph_body_worker (Account account) {
         if (account.backend_name != "letter-graph")
             return null;
         return this.graph.body_worker;
+    }
+
+    public bool address_header_repair {
+        get {
+            return this.graph.address_header_repair;
+        }
+    }
+
+    /** Fill hidden To/Cc from bodies already on disk. List names stay as they are. */
+    public bool restore_sent_address_headers (
+        Account account,
+        Folder folder,
+        GenericArray<Message> messages
+    ) {
+        if (account.backend_name != "letter-graph")
+            return false;
+        return this.graph.restore_sent_address_headers (account, folder, messages);
     }
 
     public async void delete_message (

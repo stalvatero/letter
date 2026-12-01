@@ -38,6 +38,11 @@ public class Mail.LetterIdentityAccountSource : Object, AccountSource {
     private bool loaded = false;
 
     public async void load () {
+        load_from_disk ();
+    }
+
+    /** JSON catalog only. Safe on the startup path, before the window maps. */
+    public void load_from_disk () {
         this._error_message = null;
         try {
             this.catalog = IdentityCatalog.load ();
@@ -48,9 +53,6 @@ public class Mail.LetterIdentityAccountSource : Object, AccountSource {
             this.catalog = new IdentityCatalog ();
             this.loaded = true;
         }
-        /* No yield needed; keep async for AccountSource. */
-        Idle.add (load.callback);
-        yield;
     }
 
     public GenericArray<Account> primary_accounts () {

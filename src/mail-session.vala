@@ -82,6 +82,7 @@ public class Mail.MailSession : Camel.Session, MailBackend {
     /* Signals come from MailBackend. */
 
     public MailSession (E.SourceRegistry registry) {
+        ensure_camel_types ();
         var data = Path.build_filename (Environment.get_user_data_dir (), "letter", "mail");
         var cache = Path.build_filename (Environment.get_user_cache_dir (), "letter", "mail");
 
@@ -7067,9 +7068,10 @@ public class Mail.MailSession : Camel.Session, MailBackend {
         return related;
     }
 
-    /* Turn data:image…;base64,… HTML into multipart/related CID parts.
-     * Graph/Gmail routinely strip raw data-URI images from HTML-only bodies. */
-    private static string extract_inline_data_images (string html, GenericArray<Attachment> inlines) {
+    /* Turn data:image…;base64,… HTML into CID parts.
+     * Graph and Gmail drop raw data-URI images, so the recipient sees the
+     * <img> tag as text. Callers attach the bytes with a matching Content-ID. */
+    public static string extract_inline_data_images (string html, GenericArray<Attachment> inlines) {
         var result = new StringBuilder ();
         int cursor = 0;
         uint serial = 0;
@@ -7121,7 +7123,7 @@ public class Mail.MailSession : Camel.Session, MailBackend {
             }
 
             serial++;
-            var cid = "letter.inline.%u@localhost".printf (serial);
+            var cid = "letter.%s@letter".printf (Uuid.string_random ());
             var ext = "png";
             var mime_down = mime.down ();
             if (mime_down.has_suffix ("jpeg") || mime_down.has_suffix ("jpg"))
@@ -7147,7 +7149,10 @@ public class Mail.MailSession : Camel.Session, MailBackend {
 
         if (inlines.length > 0)
             Utils.sync_log ("outgoing inline images: %u CID part(s)".printf (inlines.length));
-        return result.str;
+        var html_out = result.str;
+        if (html_out.contains ("mail-img-selected"))
+            html_out = Utils.replace_literal (html_out, " mail-img-selected", "");
+        return html_out;
     }
 
     private static Camel.Multipart build_alternative (string plain, string html) {

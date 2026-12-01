@@ -19,6 +19,22 @@ public class LetterGraph.FolderInfo : Object {
     public string? well_known_name { get; set; }
 }
 
+[Flags]
+public enum LetterGraph.HeaderField {
+    SUBJECT = 1 << 0,
+    FROM = 1 << 1,
+    TO = 1 << 2,
+    DATE = 1 << 3,
+    SEEN = 1 << 4,
+    FLAGGED = 1 << 5,
+    ATTACH = 1 << 6,
+    PREVIEW = 1 << 7,
+    MSGID = 1 << 8,
+    CONVERSATION = 1 << 9,
+    /** Set on every object parsed from Graph. Unset means “full snapshot”. */
+    PARSED = 1 << 15
+}
+
 public class LetterGraph.MessageHeader : Object {
     public string id { get; set; }
     public string? subject { get; set; }
@@ -33,6 +49,8 @@ public class LetterGraph.MessageHeader : Object {
     public string? conversation_id { get; set; }
     /** Graph bodyPreview — short plain snippet for the message list. */
     public string? preview { get; set; }
+    /** HeaderField bits actually present on this JSON object. */
+    public uint present { get; set; }
 }
 
 public class LetterGraph.MessageBody : Object {
@@ -541,6 +559,41 @@ public class LetterGraph.Client : Object {
     }
 
     /**
+     * Newest or oldest message still in the folder (one row).
+     * Online-archive retention removes the oldest mail; the oldest
+     * receivedDateTime still on the server is the tail cut.
+     */
+    public bool folder_edge_message_sync (
+        string folder_id,
+        bool oldest,
+        out string id,
+        out string? received,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        id = "";
+        received = null;
+        var url = ("https://graph.microsoft.com/v1.0/me/mailFolders/%s/messages"
+            + "?$top=1&$orderby=receivedDateTime%%20%s&$select=id,receivedDateTime").printf (
+            Uri.escape_string (folder_id, null, false),
+            oldest ? "asc" : "desc"
+        );
+        var obj = get_json_sync (url, cancellable);
+        if (!obj.has_member ("value"))
+            return false;
+        foreach (var node in obj.get_array_member ("value").get_elements ()) {
+            var row = node.get_object ();
+            if (row == null || !row.has_member ("id") || row.get_member ("id").is_null ())
+                return false;
+            id = row.get_string_member ("id") ?? "";
+            if (row.has_member ("receivedDateTime")
+                && !row.get_member ("receivedDateTime").is_null ())
+                received = row.get_string_member ("receivedDateTime");
+            return id.length > 0;
+        }
+        return false;
+    }
+
+    /**
      * Message delta for one folder. @resume_url is a prior @odata.nextLink /
      * @odata.deltaLink, or null to start a new round.
      * Upserts go in the returned array; @removed ids in @removed_ids.
@@ -567,8 +620,11 @@ public class LetterGraph.Client : Object {
         var list = new GenericArray<MessageHeader> ();
         string? url = resume_url;
         if (url == null || url.length == 0) {
+            /* No $orderby. On a large folder Graph answers the ordered delta
+             * with a deltaLink after the first page, and the rest of the
+             * mailbox is never enumerated. Letter sorts the list itself. */
             url = ("https://graph.microsoft.com/v1.0/me/mailFolders/%s/messages/delta"
-                + "?$top=%u&$orderby=receivedDateTime%%20desc"
+                + "?$top=%u"
                 + "&$select=id,subject,from,toRecipients,receivedDateTime,isRead,flag,"
                 + "hasAttachments,internetMessageId,conversationId,bodyPreview").printf (
                 Uri.escape_string (folder_id, null, false),
@@ -633,6 +689,27 @@ public class LetterGraph.Client : Object {
                 flagged = st.down () == "flagged";
             }
         }
+        uint present = HeaderField.PARSED;
+        if (json_member_present (o, "subject"))
+            present |= HeaderField.SUBJECT;
+        if (json_member_present (o, "from"))
+            present |= HeaderField.FROM;
+        if (json_member_present (o, "toRecipients"))
+            present |= HeaderField.TO;
+        if (json_member_present (o, "receivedDateTime"))
+            present |= HeaderField.DATE;
+        if (json_member_present (o, "isRead"))
+            present |= HeaderField.SEEN;
+        if (json_member_present (o, "flag"))
+            present |= HeaderField.FLAGGED;
+        if (json_member_present (o, "hasAttachments"))
+            present |= HeaderField.ATTACH;
+        if (json_member_present (o, "bodyPreview"))
+            present |= HeaderField.PREVIEW;
+        if (json_member_present (o, "internetMessageId"))
+            present |= HeaderField.MSGID;
+        if (json_member_present (o, "conversationId"))
+            present |= HeaderField.CONVERSATION;
         return new MessageHeader () {
             id = o.get_string_member ("id"),
             subject = string_member_or_null (o, "subject"),
@@ -646,7 +723,14 @@ public class LetterGraph.Client : Object {
             internet_message_id = string_member_or_null (o, "internetMessageId"),
             conversation_id = string_member_or_null (o, "conversationId"),
             preview = string_member_or_null (o, "bodyPreview"),
+            present = present,
         };
+    }
+
+    private static bool json_member_present (Json.Object o, string name) {
+        return o.has_member (name)
+            && o.get_member (name) != null
+            && !o.get_member (name).is_null ();
     }
 
     public void set_message_read_sync (
@@ -989,14 +1073,17 @@ public class LetterGraph.Client : Object {
         string filename,
         string mime_type,
         Bytes data,
-        Cancellable? cancellable = null
+        Cancellable? cancellable = null,
+        bool is_inline = false,
+        string? content_id = null
     ) throws GLib.Error {
         unowned uint8[] raw = data.get_data ();
         var body = ("{\"@odata.type\":\"#microsoft.graph.fileAttachment\","
-            + "\"name\":\"%s\",\"contentType\":\"%s\",\"contentBytes\":\"%s\"}").printf (
+            + "\"name\":\"%s\",\"contentType\":\"%s\",\"contentBytes\":\"%s\"%s}").printf (
             escape_json_string (filename),
             escape_json_string (mime_type),
-            Base64.encode (raw)
+            Base64.encode (raw),
+            inline_attachment_json (is_inline, content_id)
         );
         post_json_sync (
             "https://graph.microsoft.com/v1.0/me/messages/%s/attachments".printf (
@@ -1017,7 +1104,9 @@ public class LetterGraph.Client : Object {
         string filename,
         string mime_type,
         Bytes data,
-        Cancellable? cancellable = null
+        Cancellable? cancellable = null,
+        bool is_inline = false,
+        string? content_id = null
     ) throws GLib.Error {
         unowned uint8[] raw = data.get_data ();
         if (raw.length == 0)
@@ -1026,10 +1115,11 @@ public class LetterGraph.Client : Object {
             + "\"attachmentType\":\"file\","
             + "\"name\":\"%s\","
             + "\"size\":%d,"
-            + "\"contentType\":\"%s\"}}").printf (
+            + "\"contentType\":\"%s\"%s}}").printf (
             escape_json_string (filename),
             raw.length,
-            escape_json_string (mime_type)
+            escape_json_string (mime_type),
+            inline_attachment_json (is_inline, content_id)
         );
         var created = post_json_object_sync (
             "https://graph.microsoft.com/v1.0/me/messages/%s/attachments/createUploadSession".printf (
@@ -1102,6 +1192,14 @@ public class LetterGraph.Client : Object {
                 "Graph upload PUT HTTP %u: %s".printf (msg.status_code, detail)
             );
         }
+    }
+
+    private static string inline_attachment_json (bool is_inline, string? content_id) {
+        if (!is_inline || content_id == null || content_id.length == 0)
+            return "";
+        return ",\"isInline\":true,\"contentId\":\"%s\"".printf (
+            escape_json_string (content_id)
+        );
     }
 
     /**

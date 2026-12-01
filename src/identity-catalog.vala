@@ -255,7 +255,28 @@ public class Mail.IdentityCatalog : Object {
     }
 
     public IdentityAccount add_oauth_google (string email, string display_name) {
-        var id = take_orphan_id (email) ?? Uuid.string_random ();
+        var want = email.down ();
+        for (uint i = 0; i < this.accounts.length; i++) {
+            var existing = this.accounts[i];
+            if ((existing.kind ?? "").down () != "google")
+                continue;
+            if (existing.email == null || existing.email.down () != want)
+                continue;
+            existing.auth_method = "oauth2";
+            existing.display_name = display_name;
+            existing.sender_name = display_name;
+            existing.username = email;
+            existing.enabled = true;
+            return existing;
+        }
+        string id;
+        var reclaimed = take_orphan_id (email);
+        if (reclaimed != null) {
+            message ("Identity: reclaimed local library for %s", email);
+            id = reclaimed;
+        } else {
+            id = Uuid.string_random ();
+        }
         var acc = new IdentityAccount () {
             id = id,
             kind = "google",

@@ -273,11 +273,17 @@ public class LetterSmtp.MimeBuilder : Object {
             sb.append ("Importance: high\r\n");
         }
 
-        var has_html = html != null && html.strip ().length > 0;
+        var inlines = new GenericArray<Mail.Attachment> ();
+        var use_html = html;
+        if (html != null && html.contains ("data:image/"))
+            use_html = Mail.MailSession.extract_inline_data_images (html, inlines);
+
+        var has_html = use_html != null && use_html.strip ().length > 0;
         var has_files = attachments != null && attachments.length > 0;
+        var has_inline = inlines.length > 0;
         var plain_body = plain ?? "";
 
-        if (!has_html && !has_files) {
+        if (!has_html && !has_files && !has_inline) {
             sb.append ("Content-Type: text/plain; charset=UTF-8\r\n");
             sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
             sb.append (plain_body);
@@ -290,8 +296,10 @@ public class LetterSmtp.MimeBuilder : Object {
             var mixed = "letter-mixed-%s".printf (Uuid.string_random ());
             sb.append ("Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n".printf (mixed));
             sb.append ("--%s\r\n".printf (mixed));
-            append_body_part (sb, plain_body, html);
+            append_related_or_body (sb, plain_body, use_html, inlines);
             for (uint i = 0; i < attachments.length; i++) {
+                if (attachments[i].inline_part)
+                    continue;
                 sb.append ("--%s\r\n".printf (mixed));
                 append_attachment (sb, attachments[i]);
             }
@@ -299,8 +307,29 @@ public class LetterSmtp.MimeBuilder : Object {
             return sb.str;
         }
 
-        append_body_headers_and_content (sb, plain_body, html);
+        append_related_or_body (sb, plain_body, use_html, inlines);
         return sb.str;
+    }
+
+    private static void append_related_or_body (
+        StringBuilder sb,
+        string plain,
+        string? html,
+        GenericArray<Mail.Attachment> inlines
+    ) {
+        if (inlines.length == 0) {
+            append_body_headers_and_content (sb, plain, html);
+            return;
+        }
+        var rel = "letter-rel-%s".printf (Uuid.string_random ());
+        sb.append ("Content-Type: multipart/related; boundary=\"%s\"\r\n\r\n".printf (rel));
+        sb.append ("--%s\r\n".printf (rel));
+        append_body_headers_and_content (sb, plain, html);
+        for (uint i = 0; i < inlines.length; i++) {
+            sb.append ("--%s\r\n".printf (rel));
+            append_inline (sb, inlines[i]);
+        }
+        sb.append ("--%s--\r\n".printf (rel));
     }
 
     private static void append_body_part (StringBuilder sb, string plain, string? html) {
@@ -334,6 +363,19 @@ public class LetterSmtp.MimeBuilder : Object {
         sb.append ("\r\n--%s--\r\n".printf (alt));
     }
 
+    private static void append_inline (StringBuilder sb, Mail.Attachment att) {
+        var name = att.save_filename;
+        var type = att.mime_type ?? "image/png";
+        var cid = att.content_id ?? name;
+        sb.append ("Content-Type: %s; name=\"%s\"\r\n".printf (type, escape_quote (name)));
+        sb.append ("Content-Transfer-Encoding: base64\r\n");
+        sb.append ("Content-ID: <%s>\r\n".printf (cid));
+        sb.append ("Content-Disposition: inline; filename=\"%s\"\r\n\r\n".printf (
+            escape_quote (name)
+        ));
+        append_base64 (sb, att);
+    }
+
     private static void append_attachment (StringBuilder sb, Mail.Attachment att) {
         var name = att.save_filename;
         var type = att.mime_type ?? "application/octet-stream";
@@ -342,6 +384,12 @@ public class LetterSmtp.MimeBuilder : Object {
         sb.append ("Content-Disposition: attachment; filename=\"%s\"\r\n\r\n".printf (
             escape_quote (name)
         ));
+        append_base64 (sb, att);
+    }
+
+    private static void append_base64 (StringBuilder sb, Mail.Attachment att) {
+        if (att.data == null || att.data.get_size () == 0)
+            return;
         unowned uint8[] raw = att.data.get_data ();
         var b64 = Base64.encode (raw);
         for (int i = 0; i < b64.length; i += 76) {

@@ -53,6 +53,7 @@ public class Mail.GoaEdsAccountSource : Object, AccountSource {
 
         this.loading = true;
         this._error_message = null;
+        ensure_camel_types ();
 
         try {
             try {

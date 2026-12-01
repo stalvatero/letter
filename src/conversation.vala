@@ -167,6 +167,17 @@ public class Mail.Conversation : Object {
         return null;
     }
 
+    /* Sent rows name the recipient. list_address falls back to the sender
+     * when a partial header omitted To, while `to` still has the recipient. */
+    public static string? outgoing_correspondent (Message message) {
+        if (message.to != null && message.to.length > 0)
+            return message.to;
+        if (message.list_address != null && message.list_address.length > 0
+            && message.list_address != message.from)
+            return message.list_address;
+        return message.to;
+    }
+
     public bool in_list_folder (Message message) {
         if (this.list_folder == null || this.list_folder.length == 0)
             return true;
@@ -217,7 +228,7 @@ public class Mail.Conversation : Object {
             if (!message.seen)
                 this.unread++;
 
-            var name = message.list_address;
+            var name = message.outgoing ? outgoing_correspondent (message) : message.list_address;
             if (name == null || name.length == 0)
                 name = message.from;
             name = message.outgoing
@@ -900,7 +911,10 @@ public class Mail.ThreadRow : Gtk.ListBoxRow {
     public void update () {
         if (this.message.outgoing) {
             add_css_class ("outgoing");
-            this.from_label.label = _("From me");
+            /* Reply and forward rows name the sender, not the recipient list. */
+            this.from_label.label = Conversation.is_forward_subject (this.message.subject)
+                ? _("Forwarded by me")
+                : _("Sent by me");
             this.from_label.attributes = null;
         } else {
             remove_css_class ("outgoing");

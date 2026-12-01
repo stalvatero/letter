@@ -951,7 +951,7 @@ button.recipient-more label {
   box-shadow: none;
   background: var(--accent-bg-color);
   color: var(--accent-fg-color);
-  -gtk-icon-source: -gtk-icontheme("letter-object-select");
+  -gtk-icon-source: -gtk-icontheme("letter-object-select-symbolic");
 }
 
 .theme-selector checkbutton:not(:checked) check,

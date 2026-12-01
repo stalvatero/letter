@@ -1664,6 +1664,12 @@ msgstr "Allegato"
 msgid "From me"
 msgstr "Da me"
 
+msgid "Sent by me"
+msgstr "Inviata da me"
+
+msgid "Forwarded by me"
+msgstr "Inoltrata da me"
+
 #: src/conversation.vala:885
 msgid "Forwarded"
 msgstr "Inoltrata"

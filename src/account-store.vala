@@ -7,6 +7,8 @@ public class Mail.AccountStore : Object {
     public uint calendar_count { get; private set; }
     public uint contact_count { get; private set; }
     public bool loaded { get; private set; }
+    /** Identity catalog is in `items`. GOA/EDS may still be pending. */
+    public bool identity_ready { get; private set; }
     public string? error_message { get; private set; }
     public bool using_goa { get; private set; }
 
@@ -137,9 +139,26 @@ public class Mail.AccountStore : Object {
         return false;
     }
 
+    /** Publish the on-disk Identity catalog. Does not touch EDS or Camel. */
+    public void prepare_identity () {
+        if (this.identity_ready)
+            return;
+
+        for (uint i = 0; i < this.sources.length; i++) {
+            var identity = this.sources[i] as LetterIdentityAccountSource;
+            if (identity != null)
+                identity.load_from_disk ();
+        }
+        collect_errors ();
+        rebuild ();
+        this.identity_ready = true;
+        changed ();
+    }
+
     public async void load () {
+        /* Below any in-flight load, so a second caller cannot cut ahead of EDS. */
         while (this.loading) {
-            Idle.add (load.callback);
+            Idle.add (load.callback, Priority.LOW);
             yield;
         }
         if (this.loaded)
@@ -149,8 +168,13 @@ public class Mail.AccountStore : Object {
         this.error_message = null;
 
         try {
-            for (uint i = 0; i < this.sources.length; i++)
+            prepare_identity ();
+
+            for (uint i = 0; i < this.sources.length; i++) {
+                if (this.sources[i] is LetterIdentityAccountSource)
+                    continue;
                 yield this.sources[i].load ();
+            }
 
             collect_errors ();
             rebuild ();

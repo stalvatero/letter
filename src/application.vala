@@ -69,10 +69,9 @@ public class Mail.Application : Adw.Application {
     }
 
     public override void startup () {
-        Camel.init ("", true);
-        Camel.Provider.init ();
-        E.SourceCamel.register_types ();
-
+        /* Camel and EDS stay off this path. They block the main thread for
+         * seconds; the window maps first and ensure_camel_types() runs after
+         * the first frame, when GOA or a Camel session is actually needed. */
         base.startup ();
 
         /* Letter chrome symbolics (GResource) — reliable on KDE/Cinnamon/Flatpak
@@ -89,14 +88,10 @@ public class Mail.Application : Adw.Application {
         migrate_settings_from_mail ();
         migrate_welcome_tour_version ();
         normalize_body_cache_days ();
-        this.accounts.load.begin ((obj, res) => {
-            this.accounts.load.end (res);
-            queue_goa_accounts_prompt ();
-            /* Drop Sent-harvested addresses that already live in rubriche. */
-            this.contacts.refresh_book_email_index.begin ();
-        });
         this.accounts.changed.connect (on_accounts_changed);
         this.accounts.changed.connect (on_accounts_changed_ui);
+        /* Identity JSON only. GOA/EDS starts after the first painted frame. */
+        this.accounts.prepare_identity ();
         Environment.set_application_name (Utils.app_display_name ());
         Gtk.Window.set_default_icon_name (Config.APP_ID);
 
@@ -159,18 +154,22 @@ public class Mail.Application : Adw.Application {
             ? "io.github.stalvatero.Mail.Devel"
             : "io.github.stalvatero.Mail";
 
-        try {
+        /* g_settings_get_value() calls g_error() — and abort() — when the
+         * schema is missing or the key is not in it. Vala catch cannot stop
+         * that. welcome-tour-version exists only on the Letter schema. */
+        var source = SettingsSchemaSource.get_default ();
+        SettingsSchema? from_schema = null;
+        if (source != null)
+            from_schema = source.lookup (old_app_id, true);
+        SettingsSchema? to_schema = this.settings.settings_schema;
+        if (from_schema != null && to_schema != null) {
             var old = new Settings (old_app_id);
             for (uint i = 0; i < keys.length; i++) {
                 var key = keys[i];
-                try {
-                    this.settings.set_value (key, old.get_value (key));
-                } catch (Error e) {
-                    // Best-effort migration: skip keys/types that don't match.
-                }
+                if (!from_schema.has_key (key) || !to_schema.has_key (key))
+                    continue;
+                this.settings.set_value (key, old.get_value (key));
             }
-        } catch (Error e) {
-            // Previous schema might not exist (fresh install, no old version, etc.)
         }
 
         this.settings.set_boolean ("settings-migrated", true);
@@ -208,8 +207,19 @@ public class Mail.Application : Adw.Application {
         this.activate_pending = true;
         hold ();
         try {
-            if (!this.accounts.loaded)
+            /* Letter Identity is already in the store. Paint that mailbox now.
+             * GOA/EDS starts only after the first frame. */
+            if (this.accounts.identity_ready && this.accounts.has_mail_accounts ()) {
+                show_window_for_accounts ();
+                if (!this.accounts.loaded)
+                    continue_account_load_after_first_frame ();
+                if (!this.accounts.loaded)
+                    return;
+            }
+            if (!this.accounts.loaded) {
                 yield this.accounts.load ();
+                finish_account_load ();
+            }
             /* Recover existing GOA mail when preference was left on “Letter only”
              * (common in Flatpak sandbox settings) but Online Accounts has mail. */
             yield maybe_reenable_goa_for_existing_mail ();
@@ -218,6 +228,44 @@ public class Mail.Application : Adw.Application {
             this.activate_pending = false;
             release ();
         }
+    }
+
+    /** EDS/Camel run on the idle after the first frame, so the cached
+     *  mailbox is on screen before that work blocks the main thread. */
+    private bool account_load_started;
+
+    private void continue_account_load_after_first_frame () {
+        var window = main_window ();
+        if (window == null) {
+            Idle.add (() => {
+                start_remaining_account_load ();
+                return Source.REMOVE;
+            });
+            return;
+        }
+        window.add_tick_callback (() => {
+            Idle.add (() => {
+                start_remaining_account_load ();
+                return Source.REMOVE;
+            });
+            return Source.REMOVE;
+        });
+    }
+
+    private void start_remaining_account_load () {
+        if (this.account_load_started || this.accounts.loaded)
+            return;
+        this.account_load_started = true;
+        this.accounts.load.begin ((obj, res) => {
+            this.accounts.load.end (res);
+            finish_account_load ();
+        });
+    }
+
+    private void finish_account_load () {
+        queue_goa_accounts_prompt ();
+        /* Drop Sent-harvested addresses that already live in rubriche. */
+        this.contacts.refresh_book_email_index.begin ();
     }
 
     private async void maybe_reenable_goa_for_existing_mail () {

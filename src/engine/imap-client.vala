@@ -394,7 +394,13 @@ public class LetterImap.Client : Object {
         public bool flagged { get; set; }
         /* Envelope heuristic (multipart/mixed, filename, …) — not BODYSTRUCTURE. */
         public bool has_attachment { get; set; }
+        /* First body section, partial. List snippet — not the full message. */
+        public string? preview { get; set; }
     }
+
+    /* Enough for a nested multipart preamble plus the first readable line.
+     * Servers must honor the octet limit (RFC 3501 partial FETCH). */
+    private const uint HEADER_SNIPPET_OCTETS = 1200;
 
     public GenericArray<Header> fetch_headers (
         uint from_seq,
@@ -411,8 +417,8 @@ public class LetterImap.Client : Object {
         var headers = new GenericArray<Header> ();
         var cmd = ("FETCH %u:%u (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS " +
             "(FROM SUBJECT DATE TO MESSAGE-ID IN-REPLY-TO REFERENCES " +
-            "CONTENT-TYPE CONTENT-DISPOSITION)])").printf (
-            from_seq, to_seq
+            "CONTENT-TYPE CONTENT-DISPOSITION)] BODY.PEEK[1]<0.%u>)").printf (
+            from_seq, to_seq, HEADER_SNIPPET_OCTETS
         );
 
         var resp = command_collect (cmd, cancellable, (line) => {
@@ -710,14 +716,29 @@ public class LetterImap.Client : Object {
         header.internal_date = extract_quoted_after (line, "INTERNALDATE ");
         apply_flags (header, line);
 
-        size_t lit = literal_size_at_end (line);
-        if (lit > 0) {
+        /* HEADER.FIELDS literal, then the partial BODY[1] literal. The line
+         * after each literal is the rest of the FETCH (or the closing ')'). */
+        var pending = line;
+        var literal_index = 0;
+        while (true) {
+            size_t lit = 0;
+            if (!try_literal_size (pending, out lit))
+                break;
             try {
-                var raw = read_exact (lit, cancellable);
-                apply_header_fields (header, raw);
-                read_line (cancellable);
+                string raw;
+                if (literal_index == 0)
+                    raw = read_exact (lit, cancellable);
+                else
+                    raw = read_literal_keep (lit, 4096, cancellable);
+                if (literal_index == 0)
+                    apply_header_fields (header, raw);
+                else if ((header.preview == null || header.preview.length == 0) && raw.length > 0)
+                    header.preview = raw;
+                literal_index++;
+                pending = read_line (cancellable) ?? "";
             } catch (GLib.Error e) {
                 warning ("Header literal read failed: %s", e.message);
+                break;
             }
         }
 
@@ -834,16 +855,49 @@ public class LetterImap.Client : Object {
     }
 
     private static size_t literal_size_at_end (string line) {
-        if (!line.has_suffix ("}"))
+        size_t n = 0;
+        if (!try_literal_size (line, out n))
             return 0;
+        return n;
+    }
+
+    /* `{0}` is an empty literal and must still be consumed. A line with no
+     * trailing brace is not a literal. */
+    private static bool try_literal_size (string line, out size_t n) {
+        n = 0;
+        if (!line.has_suffix ("}"))
+            return false;
         var brace = line.last_index_of_char ('{');
         if (brace < 0)
-            return 0;
+            return false;
         var num = line.substring (brace + 1, line.length - brace - 2);
-        uint64 n = 0;
-        if (!uint64.try_parse (num, out n))
-            return 0;
-        return (size_t) n;
+        uint64 parsed = 0;
+        if (num.length == 0 || !uint64.try_parse (num, out parsed))
+            return false;
+        n = (size_t) parsed;
+        return true;
+    }
+
+    /* Read a literal. Keep only the head when the server ignores the partial
+     * range and sends the whole section — the rest is discarded so the next
+     * FETCH line stays aligned. */
+    private string read_literal_keep (size_t length, size_t keep, Cancellable? cancellable) throws GLib.Error {
+        if (length == 0)
+            return "";
+        if (length <= keep)
+            return read_exact (length, cancellable);
+        var kept = read_exact (keep, cancellable);
+        var left = length - keep;
+        var buf = new uint8[8192];
+        while (left > 0) {
+            var chunk = left > buf.length ? buf.length : left;
+            var n = this.input.read (buf[0:chunk], cancellable);
+            if (n <= 0) {
+                throw new LetterImap.Error.IO ("Short IMAP literal read");
+            }
+            left -= n;
+        }
+        return kept;
     }
 
     private static string quote (string value) {

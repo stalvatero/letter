@@ -553,31 +553,29 @@ public class Mail.ContactStore : Object {
             return;
 
         var changed = false;
-        var saw_address_field = false;
+        var pending_address = false;
         for (uint i = 0; i < messages.length; i++) {
             var message = messages[i];
             if (!message.outgoing)
                 continue;
             /* Prefer raw To/Cc (with addresses). Fall back to to/cc when they
-             * already carry mailboxes (Graph list headers / disk cache) —
-             * display-only name lists without @ are still skipped. */
+             * already carry mailboxes. A display name with no mailbox is not
+             * collected yet — keep the scan open until to_header is stored. */
             var to_raw = harvest_address_field (message.to_header, message.to);
             var cc_raw = harvest_address_field (message.cc_header, message.cc);
-            if (to_raw.length > 0 || cc_raw.length > 0)
-                saw_address_field = true;
+            if (to_raw.length == 0 && cc_raw.length == 0
+                && ((message.to != null && message.to.strip ().length > 0)
+                    || (message.cc != null && message.cc.strip ().length > 0)))
+                pending_address = true;
             if (remember_header_field (to_raw, account, message.date, true))
                 changed = true;
             if (remember_header_field (cc_raw, account, message.date, true))
                 changed = true;
         }
-        /* Seal the one-shot only after a useful scan. If Sent tip/disk lacked
-         * address fields (old Graph rows without to_header), retry later. */
-        if (changed) {
-            this.harvested_sent.set (key, 1);
+        if (changed)
             queue_save ();
-        } else if (saw_address_field) {
+        if (!pending_address)
             this.harvested_sent.set (key, 1);
-        }
     }
 
     private static string harvest_address_field (string? preferred, string? fallback) {

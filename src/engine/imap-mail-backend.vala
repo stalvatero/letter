@@ -548,6 +548,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 seen = h.seen,
                 flagged = h.flagged,
                 has_attachment = h.has_attachment,
+                preview = preview_from_imap_section (h.preview),
                 folder_name = folder.name,
                 folder_full_name = folder.full_name,
                 outgoing = outgoing_folder,
@@ -971,6 +972,59 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         Folder dest,
         string new_uid
     ) {
+        /* IMAP UIDs are per mailbox. An optimistic move keeps the source UID
+         * until the server COPY/MOVE assigns a new one. The body already on
+         * disk must follow the header, or opening the destination row FETCHes
+         * that UID in the wrong mailbox and comes back empty. */
+        if (old_uid.length == 0 || new_uid.length == 0)
+            return;
+        if (from.full_name == dest.full_name && old_uid == new_uid)
+            return;
+
+        var from_key = body_key (account, from, old_uid);
+        var dest_old_key = body_key (account, dest, old_uid);
+        var dest_key = body_key (account, dest, new_uid);
+        var content = this.body_ram.get (from_key);
+        if (content == null && dest_old_key != from_key)
+            content = this.body_ram.get (dest_old_key);
+        if (content != null) {
+            if (from_key != dest_key)
+                this.body_ram.remove (from_key);
+            if (dest_old_key != dest_key)
+                this.body_ram.remove (dest_old_key);
+            content.uid = new_uid;
+            this.body_ram.set (dest_key, content);
+            index_body_content (account, dest, new_uid, content);
+        }
+
+        File? src = null;
+        var from_file = body_file (account, from, old_uid);
+        if (from_file.query_exists (null))
+            src = from_file;
+        else if (old_uid != new_uid) {
+            var dest_old_file = body_file (account, dest, old_uid);
+            if (dest_old_file.query_exists (null))
+                src = dest_old_file;
+        }
+        if (src == null)
+            return;
+        var dst = body_file (account, dest, new_uid);
+        if (src.get_path () == dst.get_path ())
+            return;
+        try {
+            var parent = dst.get_parent ();
+            if (parent != null && !parent.query_exists (null))
+                parent.make_directory_with_parents (null);
+            src.move (dst, FileCopyFlags.OVERWRITE, null, null);
+        } catch (Error e) {
+            warning (
+                "ImapMailBackend: rekey body %s → %s/%s: %s",
+                old_uid,
+                dest.full_name,
+                new_uid,
+                e.message
+            );
+        }
     }
 
     public async MessageContent load_message (
@@ -1007,8 +1061,12 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         yield;
         if (fetch_error != null)
             throw fetch_error;
-        if (raw == null)
-            throw new IOError.FAILED (_("Empty IMAP body"));
+        /* NIL BODY: the UID is not in this mailbox. Optimistic moves still
+         * carry the source UID until the destination header arrives. */
+        if (raw == null || raw.length == 0)
+            throw new IOError.NOT_FOUND (
+                _("This message is still syncing with the server. Try again in a moment.")
+            );
 
         try {
             var file = body_file (account, folder, uid);
@@ -3429,6 +3487,10 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     continue;
                 if (previous[p].has_attachment)
                     message.has_attachment = true;
+                if ((message.preview == null || message.preview.length == 0)
+                    && previous[p].preview != null
+                    && previous[p].preview.length > 0)
+                    message.preview = previous[p].preview;
                 break;
             }
             by_uid.set (message.uid, message);
@@ -3798,6 +3860,263 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return sb.str;
     }
 
+    /* BODY[1]<0.N> is the first MIME section, still encoded, and truncated.
+     * A leaf is text or HTML. A nested multipart starts with the boundary. */
+    private static string? preview_from_imap_section (string? raw) {
+        if (raw == null || raw.length == 0 || !section_looks_like_text (raw))
+            return null;
+
+        string? snippet = null;
+        if (raw.has_prefix ("--") && raw_has_content_type (raw)) {
+            snippet = snippet_from_mime_fragment (raw);
+            if (snippet != null)
+                snippet = promote_western_text (snippet);
+            if (snippet == null || snippet.strip ().length == 0)
+                return null;
+        } else {
+            var decoded = transfer_decode_preview (raw);
+            decoded = promote_western_text (decoded);
+            snippet = snippet_from_leaf (decoded.strip ());
+        }
+        if (snippet == null || snippet_is_mime_noise (snippet))
+            return null;
+        var preview = Utils.sanitize_message_preview (snippet);
+        if (preview != null && preview.contains ("\uFFFD")) {
+            preview = Utils.replace_literal (preview, "\uFFFD", "");
+            preview = Utils.sanitize_message_preview (preview);
+        }
+        if (preview != null && preview.length > 180)
+            preview = preview.substring (0, 180).strip ();
+        return preview;
+    }
+
+    /* Quoted-printable and base64 are ASCII. Legacy 8bit mail (Windows-1252
+     * middle dot in “25 nov 2026 · 12:53”) is not valid UTF-8. */
+    private static string transfer_decode_preview (string raw) {
+        if (!raw.validate ())
+            return raw;
+        if (looks_like_base64_body (raw)) {
+            var cleaned = replace_literal_imap (
+                replace_literal_imap (replace_literal_imap (raw, "\r", ""), "\n", ""),
+                " ",
+                ""
+            );
+            var mod = cleaned.length % 4;
+            if (mod != 0)
+                cleaned = cleaned.substring (0, cleaned.length - mod);
+            if (cleaned.length < 16)
+                return raw;
+            var bytes = Base64.decode (cleaned);
+            if (bytes == null || bytes.length == 0)
+                return raw;
+            return (string) bytes;
+        }
+        if (looks_like_qp (raw))
+            return decode_quoted_printable (raw);
+        return raw;
+    }
+
+    /* Keep real UTF-8 sequences. Lone high bytes are Windows-1252 (Western
+     * European mail), not U+FFFD. A lead byte cut off by the peek is dropped. */
+    private static string promote_western_text (string raw) {
+        if (raw.length == 0 || raw.validate ())
+            return raw;
+        unowned uint8[] bytes = raw.data;
+        int n = raw.length;
+        var sb = new StringBuilder ();
+        int i = 0;
+        while (i < n) {
+            uint8 b = bytes[i];
+            int need = utf8_seq_len (b);
+            if (need == 1) {
+                sb.append_c ((char) b);
+                i++;
+                continue;
+            }
+            if (need > 1 && i + need <= n && utf8_seq_ok (bytes, i, need)) {
+                for (int k = 0; k < need; k++)
+                    sb.append_c ((char) bytes[i + k]);
+                i += need;
+                continue;
+            }
+            if (need > 1 && i + need > n)
+                break;
+            unichar c = windows1252_char (b);
+            if (c != 0)
+                sb.append_unichar (c);
+            i++;
+        }
+        return sb.str;
+    }
+
+    private static int utf8_seq_len (uint8 b) {
+        if (b < 0x80)
+            return 1;
+        if (b >= 0xC2 && b <= 0xDF)
+            return 2;
+        if (b >= 0xE0 && b <= 0xEF)
+            return 3;
+        if (b >= 0xF0 && b <= 0xF4)
+            return 4;
+        return 0;
+    }
+
+    private static bool utf8_seq_ok (uint8[] bytes, int i, int need) {
+        for (int k = 1; k < need; k++) {
+            uint8 c = bytes[i + k];
+            if (c < 0x80 || c > 0xBF)
+                return false;
+        }
+        return true;
+    }
+
+    private static unichar windows1252_char (uint8 b) {
+        if (b == '\t' || b == '\n' || b == '\r')
+            return (unichar) b;
+        if (b < 0x20 || b == 0x7F)
+            return 0;
+        if (b < 0x80 || b >= 0xA0)
+            return (unichar) b;
+        const unichar[] map = {
+            0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+            0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+        };
+        return map[b - 0x80];
+    }
+
+    private static bool raw_has_content_type (string raw) {
+        return raw.contains ("Content-Type:")
+            || raw.contains ("content-type:")
+            || raw.contains ("CONTENT-TYPE:");
+    }
+
+    private static bool section_looks_like_text (string raw) {
+        if (raw.has_prefix ("%PDF") || raw.has_prefix ("PK"))
+            return false;
+        unowned uint8[] bytes = raw.data;
+        int sample = (int) bytes.length;
+        if (sample > 240)
+            sample = 240;
+        if (sample == 0)
+            return false;
+        int bad = 0;
+        for (int i = 0; i < sample; i++) {
+            uint8 c = bytes[i];
+            if (c == '\t' || c == '\n' || c == '\r' || c == 0)
+                continue;
+            if (c < 0x20)
+                bad++;
+        }
+        return bad * 5 < sample;
+    }
+
+    private static string? snippet_from_mime_fragment (string trimmed) {
+        var nl = trimmed.index_of_char ('\n');
+        var marker = (nl > 2 ? trimmed.substring (0, nl) : trimmed).strip ();
+        if (marker.has_suffix ("--") && marker.length > 4)
+            marker = marker.substring (0, marker.length - 2);
+        if (!marker.has_prefix ("--") || marker.length < 3)
+            return null;
+        var boundary = marker.substring (2).strip ();
+        if (boundary.length == 0)
+            return null;
+        var headers = "Content-Type: multipart/mixed; boundary=\"%s\"".printf (boundary);
+        string? plain = null;
+        string? html = null;
+        var attachments = new GenericArray<Attachment> ();
+        var images = new GenericArray<InlineImage> ();
+        walk_mime_tree (headers, trimmed, ref plain, ref html, attachments, images, 0);
+        if (plain != null && plain.strip ().length > 0)
+            return plain.strip ();
+        if (html != null && html.strip ().length > 0)
+            return rough_html_text (html);
+        return null;
+    }
+
+    private static string? snippet_from_leaf (string trimmed) {
+        var text = trimmed;
+        if (text.length == 0 || snippet_is_mime_noise (text))
+            return null;
+        if (looks_like_html (text))
+            text = rough_html_text (text);
+        return text.length > 0 ? text : null;
+    }
+
+    private static bool snippet_is_mime_noise (string text) {
+        var t = text.strip ().down ();
+        return t.has_prefix ("content-type:")
+            || t.has_prefix ("content-transfer-encoding:")
+            || t.has_prefix ("content-disposition:")
+            || t.has_prefix ("mime-version:")
+            || t.has_prefix ("--");
+    }
+
+    private static bool looks_like_html (string text) {
+        var t = text.strip ().down ();
+        return t.has_prefix ("<html")
+            || t.has_prefix ("<!doctype")
+            || t.has_prefix ("<div")
+            || t.has_prefix ("<p")
+            || t.has_prefix ("<br")
+            || t.has_prefix ("<span")
+            || t.has_prefix ("<table")
+            || t.has_prefix ("<body")
+            || (t.has_prefix ("<") && t.contains (">"));
+    }
+
+    private static bool looks_like_qp (string text) {
+        if (text.contains ("=\n") || text.contains ("=\r"))
+            return true;
+        int hits = 0;
+        for (int i = 0; i + 2 < text.length; i++) {
+            if (text[i] != '=')
+                continue;
+            if (hex_val (text[i + 1]) >= 0 && hex_val (text[i + 2]) >= 0)
+                hits++;
+            if (hits >= 2)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool looks_like_base64_body (string text) {
+        int n = 0;
+        int bad = 0;
+        for (int i = 0; i < text.length; i++) {
+            unichar c = text[i];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                continue;
+            n++;
+            bool ok = (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '+' || c == '/' || c == '=';
+            if (!ok)
+                bad++;
+        }
+        return n >= 48 && bad == 0;
+    }
+
+    private static string rough_html_text (string html) {
+        var text = html.make_valid ();
+        try {
+            var re = new Regex ("<[^>]*>", RegexCompileFlags.OPTIMIZE);
+            text = re.replace (text, text.length, 0, " ");
+        } catch (Error e) {
+        }
+        var lt = text.last_index_of_char ('<');
+        if (lt >= 0 && text.index_of_char ('>', lt) < 0)
+            text = text.substring (0, lt);
+        text = replace_literal_imap (text, "&nbsp;", " ");
+        text = replace_literal_imap (text, "&amp;", "&");
+        text = replace_literal_imap (text, "&lt;", "<");
+        text = replace_literal_imap (text, "&gt;", ">");
+        text = replace_literal_imap (text, "&quot;", "\"");
+        return text.strip ();
+    }
+
     private static string? decode_rfc2047_word (string charset, string encoding, string data) {
         uint8[] bytes;
         if (encoding == "B") {
@@ -3900,8 +4219,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             from_email = from_email,
             to = to,
             cc = cc,
-            to_recipients = new GenericArray<Recipient> (),
-            cc_recipients = new GenericArray<Recipient> (),
+            to_recipients = Utils.parse_recipient_list (to),
+            cc_recipients = Utils.parse_recipient_list (cc),
             bcc_recipients = new GenericArray<Recipient> (),
             date = date,
             html = display_html,

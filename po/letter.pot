@@ -1571,6 +1571,12 @@ msgstr ""
 msgid "From me"
 msgstr ""
 
+msgid "Sent by me"
+msgstr ""
+
+msgid "Forwarded by me"
+msgstr ""
+
 #: src/conversation.vala:885
 msgid "Forwarded"
 msgstr ""

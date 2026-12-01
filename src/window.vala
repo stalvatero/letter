@@ -406,7 +406,13 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.folder_pane_split.notify["collapsed"].connect (on_folder_pane_collapsed);
         var gtk_settings = Gtk.Settings.get_default ();
         if (gtk_settings != null) {
+            /* KDE puts the app icon in the header via gtk-decoration-layout
+             * (“icon:…”). Drop that token so Letter matches clients that do
+             * not draw a second mark inside the window. */
+            hide_header_app_icon ();
             gtk_settings.notify["gtk-decoration-layout"].connect (() => {
+                if (hide_header_app_icon ())
+                    return;
                 sync_folder_pane_for_start_controls ();
                 sync_window_controls ();
                 update_window_width_request ();
@@ -880,12 +886,22 @@ public class Mail.Window : Adw.ApplicationWindow {
             return;
         }
 
-        /* Already open — rebind if GOA was toggled and the shape no longer matches. */
+        /* Already open — rebind if GOA was toggled and the shape no longer matches.
+         * A routing backend opened before EDS existed still needs its Camel session. */
         var want_routing = has_engine;
         var want_camel = store.registry != null && !has_engine;
         var have_routing = this.mail_session is RoutingMailBackend;
         var have_camel = this.mail_session is MailSession && !have_routing;
-        if ((want_routing && have_routing) || (want_camel && have_camel))
+        if (want_routing && have_routing) {
+            var routing = this.mail_session as RoutingMailBackend;
+            if (routing != null && store.registry != null && routing.attach_registry (store.registry)) {
+                routing.foreach_queued_move_hide ((account, from, uid) => {
+                    this.hidden_uids.set (hide_key (account, from, uid), 1);
+                });
+            }
+            return;
+        }
+        if (want_camel && have_camel)
             return;
         release_mail_backend ();
         ensure_mail_backend (store);
@@ -1108,6 +1124,10 @@ public class Mail.Window : Adw.ApplicationWindow {
         var cached = this.message_cache.get (message_cache_key (account, folder));
         if (cached != null && cached.length > 0)
             return cached;
+        /* Cold start paints the open folder first. A disk read here walks
+         * Archive (tens of MB) on the main thread and KDE grays the window. */
+        if (this.mailbox_bootstrapping)
+            return null;
         return load_header_list_cache (account, folder);
     }
 
@@ -1199,6 +1219,8 @@ public class Mail.Window : Adw.ApplicationWindow {
             visible = ensure_optimistic_dest_headers (account, folder, visible);
         }
         if (account.backend_name == "letter-graph") {
+            if (previous != null)
+                preserve_local_thread_refs (previous, visible);
             visible = dedupe_graph_headers_by_msgid (visible);
             visible = drop_resolved_local_sends (visible);
         }
@@ -1287,7 +1309,12 @@ public class Mail.Window : Adw.ApplicationWindow {
         if (persist_disk && account.backend_name == "letter-graph"
             && (accept_empty || accept_server_shrink)
             && folder.server_total >= 0) {
-            save_graph_synced_total (account, folder, folder.server_total);
+            var close = folder.server_total == 0
+                || (int) visible.length + LARGE_HEADER_GAP >= folder.server_total;
+            /* A finished delta used to record totalItemCount here while the
+             * list still held a few hundred headers. That froze Archive. */
+            if (accept_empty || close)
+                save_graph_synced_total (account, folder, folder.server_total);
         }
         if (accept_empty && visible.length == 0)
             clear_header_high_water (account, folder);
@@ -1507,6 +1534,57 @@ public class Mail.Window : Adw.ApplicationWindow {
                 return true;
         }
         return false;
+    }
+
+    /* Graph sendMail (forwards) assigns a new conversationId and the header
+     * tip does not carry References. The local-sent row still points at the
+     * parent Message-ID; keep that link on the server row, including across
+     * a later full refresh that builds new header objects. */
+    private static void preserve_local_thread_refs (
+        GenericArray<Message> previous,
+        GenericArray<Message> incoming
+    ) {
+        var by_uid = new HashTable<string, Message> (str_hash, str_equal);
+        for (uint i = 0; i < previous.length; i++) {
+            var uid = previous[i].uid;
+            if (uid != null && uid.length > 0)
+                by_uid.set (uid, previous[i]);
+        }
+        for (uint i = 0; i < incoming.length; i++) {
+            var uid = incoming[i].uid;
+            if (uid == null || uid.length == 0)
+                continue;
+            var prior = by_uid.get (uid);
+            if (prior != null)
+                copy_thread_refs_if_empty (prior, incoming[i]);
+        }
+        for (uint i = 0; i < previous.length; i++) {
+            var local = previous[i];
+            if (local.uid == null || !local.uid.has_prefix ("local-sent-"))
+                continue;
+            if (local.msgid_refs == null || local.msgid_refs.length == 0)
+                continue;
+            for (uint j = 0; j < incoming.length; j++) {
+                var other = incoming[j];
+                if (other.uid != null && other.uid.has_prefix ("local-sent-"))
+                    continue;
+                if (!Conversation.same_outgoing_send (local, other))
+                    continue;
+                copy_thread_refs_if_empty (local, other);
+                break;
+            }
+        }
+    }
+
+    private static void copy_thread_refs_if_empty (Message from, Message into) {
+        if (into.msgid_refs != null && into.msgid_refs.length > 0)
+            return;
+        if (from.msgid_refs == null || from.msgid_refs.length == 0)
+            return;
+        uint64[] refs = new uint64[from.msgid_refs.length];
+        for (uint i = 0; i < from.msgid_refs.length; i++)
+            refs[i] = from.msgid_refs[i];
+        into.msgid_refs = refs;
     }
 
     /* local-sent-* after the Graph Sent row arrives — keep the server UID. */
@@ -1921,6 +1999,16 @@ public class Mail.Window : Adw.ApplicationWindow {
                 accept_authoritative || accept_important
             );
             var stored = this.message_cache.get (key);
+            if (account.backend_name == "letter-graph"
+                && stored != null
+                && !this.mail_session.last_list_refresh_incomplete
+                && !this.mail_session.last_list_refresh_failed)
+                note_graph_catalog_floor (
+                    account,
+                    folder,
+                    messages.length,
+                    stored.length
+                );
             Utils.sync_log_detail ("align “%s” ok %s → %u headers (stored %u)".printf (
                 folder.name,
                 Utils.sync_ms (t0),
@@ -3525,7 +3613,8 @@ public class Mail.Window : Adw.ApplicationWindow {
         return this.conversation_header;
     }
 
-    /* gtk-decoration-layout start segment non-empty → Tweaks put controls left. */
+    /* gtk-decoration-layout start segment non-empty → Tweaks put controls left.
+     * The “icon” token is only the app mark, not a window button. */
     private static bool window_controls_on_start () {
         var settings = Gtk.Settings.get_default ();
         if (settings == null)
@@ -3534,7 +3623,51 @@ public class Mail.Window : Adw.ApplicationWindow {
         var colon = layout.index_of_char (':');
         if (colon <= 0)
             return false;
-        return layout.substring (0, colon).strip ().length > 0;
+        return decoration_side_has_controls (layout.substring (0, colon));
+    }
+
+    /* True when the setting changed and a follow-up notify will run the sync. */
+    private static bool hide_header_app_icon () {
+        var settings = Gtk.Settings.get_default ();
+        if (settings == null)
+            return false;
+        var layout = settings.gtk_decoration_layout ?? "";
+        var stripped = decoration_layout_without_icon (layout);
+        if (stripped == layout)
+            return false;
+        settings.gtk_decoration_layout = stripped;
+        return true;
+    }
+
+    private static string decoration_layout_without_icon (string layout) {
+        var colon = layout.index_of_char (':');
+        if (colon < 0)
+            return strip_decoration_icon_tokens (layout);
+        var start = strip_decoration_icon_tokens (layout.substring (0, colon));
+        var end = strip_decoration_icon_tokens (layout.substring (colon + 1));
+        return "%s:%s".printf (start, end);
+    }
+
+    private static string strip_decoration_icon_tokens (string side) {
+        var builder = new StringBuilder ();
+        foreach (var part in side.split (",")) {
+            var token = part.strip ();
+            if (token.length == 0 || token == "icon")
+                continue;
+            if (builder.len > 0)
+                builder.append_c (',');
+            builder.append (token);
+        }
+        return builder.str;
+    }
+
+    private static bool decoration_side_has_controls (string side) {
+        foreach (var part in side.split (",")) {
+            var token = part.strip ();
+            if (token.length > 0 && token != "icon")
+                return true;
+        }
+        return false;
     }
 
     /* With left-side window controls the folder pane must stay docked: if it
@@ -4087,7 +4220,7 @@ public class Mail.Window : Adw.ApplicationWindow {
 
         if (account.has_mail) {
             this.mailbox_bootstrapping = true;
-            present_mailbox_from_cache.begin (account, cancellable);
+            schedule_mailbox_after_first_frame (account, cancellable);
         } else {
             restore_folder_selection ();
             set_conversation_heading (
@@ -4095,6 +4228,28 @@ public class Mail.Window : Adw.ApplicationWindow {
                 null
             );
         }
+    }
+
+    /* Header files for Archive and Sent are tens of thousands of rows.
+     * Reading them inside the constructor, or on an idle queued before the
+     * first frame, kept the window invisible for several seconds. */
+    private void schedule_mailbox_after_first_frame (Account account, Cancellable cancellable) {
+        if (this.get_mapped ()) {
+            present_mailbox_from_cache.begin (account, cancellable);
+            return;
+        }
+        ulong hook = 0;
+        hook = this.map.connect (() => {
+            this.disconnect (hook);
+            add_tick_callback (() => {
+                Idle.add (() => {
+                    if (!cancellable.is_cancelled () && is_current_account (account))
+                        present_mailbox_from_cache.begin (account, cancellable);
+                    return Source.REMOVE;
+                });
+                return Source.REMOVE;
+            });
+        });
     }
 
     private async void present_mailbox_from_cache (Account account, Cancellable cancellable) {
@@ -4136,6 +4291,12 @@ public class Mail.Window : Adw.ApplicationWindow {
         uint messages = 0;
         var t0 = Utils.sync_tick ();
 
+        /* Let the just-mapped window answer the compositor before the first
+         * large index. A multi-second parse with no iteration is what KDE
+         * paints as “not responding”. */
+        Idle.add (preload_all_header_lists_from_disk.callback);
+        yield;
+
         for (uint i = 0; i < folders.length; i++) {
             if (cancellable.is_cancelled ())
                 return;
@@ -4151,7 +4312,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 continue;
             }
 
-            var disk = load_header_list_cache (account, folder);
+            var disk = yield load_header_list_cache_paced (account, folder, cancellable);
             if (disk == null || disk.length == 0)
                 continue;
 
@@ -4166,15 +4327,21 @@ public class Mail.Window : Adw.ApplicationWindow {
             loaded++;
             messages += disk.length;
 
-            if (i % 2 == 1) {
-                Idle.add (preload_all_header_lists_from_disk.callback);
-                yield;
-            }
+            Idle.add (preload_all_header_lists_from_disk.callback);
+            yield;
         }
 
         sync_bookmarks_folder ();
         sync_important_markers ();
         enforce_message_cache_ceiling ();
+        /* Indexes are in RAM now. Regroup the open folder so Sent/Archive
+         * siblings join without another disk walk. */
+        var open = this.selected_folder;
+        if (open != null && is_current_account (account) && is_current_folder (open)) {
+            var shown = this.message_cache.get (message_cache_key (account, open));
+            if (shown != null && shown.length > 0)
+                display_messages (account, open, shown);
+        }
         Utils.sync_log ("preload header-lists: %u folders, %u messages %s (ceiling %s)".printf (
             loaded,
             messages,
@@ -4595,6 +4762,68 @@ public class Mail.Window : Adw.ApplicationWindow {
         }
     }
 
+    /* Primary mailbox retention (Online Archive) removes the oldest mail.
+     * When Letter holds more headers than totalItemCount, drop rows older
+     * than the oldest message still on the server. Newer rows stay; the
+     * delta tip still picks up a head that moved. */
+    private async void trim_graph_retention_tail (
+        Account account,
+        Folder folder,
+        GenericArray<Message> cached
+    ) {
+        if (!(this.mail_session is RoutingMailBackend))
+            return;
+        GraphFolderEdge? edge = null;
+        try {
+            edge = yield ((RoutingMailBackend) this.mail_session).graph_folder_edges (
+                account,
+                folder,
+                this.idle_cancellable
+            );
+        } catch (Error e) {
+            if (!(e is IOError.CANCELLED) && !Utils.is_cancelled_error (e))
+                Utils.sync_log (
+                    "%s tail “%s” failed: %s".printf (this.sync_log_name, folder.name, e.message)
+                );
+            return;
+        }
+        if (edge == null)
+            return;
+        string? local_newest = null;
+        int64 local_newest_date = 0;
+        var kept = new GenericArray<Message> ();
+        uint dropped = 0;
+        for (uint i = 0; i < cached.length; i++) {
+            var message = cached[i];
+            if (message.date > local_newest_date) {
+                local_newest_date = message.date;
+                local_newest = message.uid;
+            }
+            if (!message.local_only
+                && message.uid != edge.oldest_id
+                && message.date > 0
+                && message.date < edge.oldest_unix) {
+                dropped++;
+                continue;
+            }
+            kept.add (message);
+        }
+        if (dropped == 0)
+            return;
+        var head_same = local_newest != null && local_newest == edge.newest_id;
+        Utils.sync_log (
+            "graph tail “%s” — drop %u older than server tail (local %u → %u, Graph %d, head %s)".printf (
+                folder.name,
+                dropped,
+                cached.length,
+                kept.length,
+                folder.server_total,
+                head_same ? "same" : "moved"
+            )
+        );
+        store_folder_messages (account, folder, kept, null, true, false, true);
+    }
+
     private async bool align_folder_headers_inner (
         Account account,
         Folder folder,
@@ -4619,10 +4848,20 @@ public class Mail.Window : Adw.ApplicationWindow {
         }
         var cached = this.message_cache.get (message_cache_key (account, folder));
         var warm = cached != null && cached.length > 0;
-        /* Graph: msgid dedupe can leave local count under totalItemCount after
-         * a finished walk (Sent 3207 vs 3212). A .graph-synced marker records
-         * the totalItemCount we already walked so I1 does not re-download
-         * 27k headers every launch. IMAP still uses LARGE_HEADER_GAP slop. */
+        /* Online Archive drops the oldest mail from the primary mailbox.
+         * A surplus against totalItemCount is that tail, not a reason to
+         * page the folder again. A page cursor still in progress is a
+         * first walk: leave it alone. */
+        if (letter_graph && warm && folder.server_total > 0
+            && (int) cached.length > folder.server_total
+            && !user_force
+            && !graph_next_link_exists (account, folder)) {
+            yield trim_graph_retention_tail (account, folder, cached);
+            cached = this.message_cache.get (message_cache_key (account, folder));
+            warm = cached != null && cached.length > 0;
+        }
+        /* Graph: a finished catalog plus a delta checkpoint stays incremental.
+         * IMAP still uses LARGE_HEADER_GAP slop. */
         var graph_already_walked = letter_graph
             && warm
             && folder.server_total >= 0
@@ -4638,14 +4877,12 @@ public class Mail.Window : Adw.ApplicationWindow {
         /* Letter’s index is far ahead of STATUS — another client deleted mail
          * (or Empty Trash). Force until-done so the finished walk can replace
          * the cache; tip-merge alone never drops vanished UIDs.
-         * Graph totalItemCount is real (unlike Camel FolderInfo): any local
-         * surplus vs Graph means until-done, not a 500-UID slop. */
+         * Graph surplus is the Online Archive tail, cut above. */
         var server_shrunk = is_letter_imap_account (account)
+            && !letter_graph
             && folder.server_total >= 0
             && warm
-            && (letter_graph
-                ? (int) cached.length > folder.server_total
-                : (int) cached.length > folder.server_total + LARGE_HEADER_GAP);
+            && (int) cached.length > folder.server_total + LARGE_HEADER_GAP;
         /* asctime Date (Findomestic etc.) used to store unix=0 — re-walk once. */
         var undated_repair = is_letter_imap_account (account)
             && warm
@@ -4664,7 +4901,14 @@ public class Mail.Window : Adw.ApplicationWindow {
             && !graph_has_resume
             && (this.sync_log_name == "startup sync"
                 || this.sync_log_name == "scheduled sync");
-        if (graph_soft_i1_i3 && (lag_status || server_shrunk) && !undated_repair) {
+        var graph_headers_short = letter_graph
+            && cached != null
+            && folder.server_total > 0
+            && (int) cached.length + LARGE_HEADER_GAP < folder.server_total
+            && !graph_catalog_capped (account, folder, cached)
+            && !graph_dedupe_gap_sealed (account, folder, cached.length);
+        if (graph_soft_i1_i3 && (lag_status || server_shrunk) && !undated_repair
+            && !graph_headers_short) {
             Utils.sync_log_detail (
                 graph_has_delta
                     ? "%s headers “%s” delta tip (checkpoint — lag/shrink via Graph delta, local %u Graph %d)".printf (
@@ -4800,7 +5044,8 @@ public class Mail.Window : Adw.ApplicationWindow {
             /* Warm Graph already caught up (!force_full): tip may still report
              * more pages (folder > 300). Do not escalate — that re-downloaded
              * Sent/Archive from the head every launch after msgid-dedupe migrate. */
-            if (first_pass && use_tip && letter_graph && !force_full) {
+            if (first_pass && use_tip && letter_graph && !force_full
+                && !graph_address_header_repair ()) {
                 Utils.sync_log_detail (
                     "%s headers “%s” tip done (letter-graph warm — no until-done)".printf (
                         this.sync_log_name,
@@ -6285,7 +6530,52 @@ public class Mail.Window : Adw.ApplicationWindow {
             || folder.kind == FolderKind.DRAFTS
             || folder.kind == FolderKind.OUTBOX;
         var messages = new GenericArray<Message> ();
-        for (int i = 1; i < lines.length; i++) {
+        append_header_cache_lines (messages, folder, lines, outgoing, 1, lines.length);
+        /* Valid file with no rows is a known empty folder. null means the
+         * index is missing — the next open must not treat those the same. */
+        return messages;
+    }
+
+    /* Parse off the main thread. The compositor ping is answered while
+     * Archive's index is read, so KDE does not gray the window. */
+    private async GenericArray<Message>? load_header_list_cache_paced (
+        Account account,
+        Folder folder,
+        Cancellable cancellable
+    ) {
+        var path = MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        );
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return null;
+
+        GenericArray<Message>? parsed = null;
+        SourceFunc resume = load_header_list_cache_paced.callback;
+        new Thread<void*> ("letter-header-index", () => {
+            if (!cancellable.is_cancelled ())
+                parsed = load_header_list_cache (account, folder);
+            Idle.add (() => {
+                resume ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        if (cancellable.is_cancelled ())
+            return null;
+        return parsed;
+    }
+
+    private static void append_header_cache_lines (
+        GenericArray<Message> messages,
+        Folder folder,
+        string[] lines,
+        bool outgoing,
+        int start,
+        int end
+    ) {
+        for (int i = start; i < end; i++) {
             var line = lines[i];
             if (line.length == 0)
                 continue;
@@ -6301,10 +6591,6 @@ public class Mail.Window : Adw.ApplicationWindow {
             if (message != null)
                 messages.add (message);
         }
-
-        /* Valid file with no rows is a known empty folder. null means the
-         * index is missing — the next open must not treat those the same. */
-        return messages;
     }
 
     private static string graph_next_link_path (Account account, Folder folder) {
@@ -6319,6 +6605,121 @@ public class Mail.Window : Adw.ApplicationWindow {
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-delta";
+    }
+
+    private static string graph_catalog_ceiling_path (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-ceiling";
+    }
+
+    /* Plain /messages paging already stopped, still under totalItemCount. */
+    private static bool graph_catalog_capped (
+        Account account,
+        Folder folder,
+        GenericArray<Message>? cached
+    ) {
+        if (cached == null)
+            return false;
+        var path = graph_catalog_ceiling_path (account, folder);
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return false;
+        string contents;
+        try {
+            FileUtils.get_contents (path, out contents);
+        } catch (Error e) {
+            return false;
+        }
+        var ceiling = int.parse (contents.strip ());
+        return ceiling > 0
+            && (int) cached.length + LARGE_HEADER_GAP >= ceiling;
+    }
+
+    /* Finished catalog whose stored list stays under totalItemCount because
+     * several Graph ids share one Message-ID. Mirrors
+     * GraphMailBackend.graph_dedupe_gap_sealed (that one also writes the
+     * floor the first time). An open nextLink is a walk still in progress. */
+    private static bool graph_dedupe_gap_sealed (
+        Account account,
+        Folder folder,
+        uint have
+    ) {
+        if (have == 0 || folder.server_total < 0)
+            return false;
+        if (!graph_delta_link_exists (account, folder))
+            return false;
+        if (graph_next_link_exists (account, folder))
+            return false;
+        var floor = load_graph_floor (account, folder);
+        if (floor >= 0)
+            return (int) have + LARGE_HEADER_GAP >= floor;
+        return (int) have * 2 >= folder.server_total;
+    }
+
+    /* After a finished Graph round, remember the deduped length. A raw list
+     * that already matched totalItemCount may shrink here; that shorter
+     * floor is the catalog, not a hole. Later deltas only raise the floor. */
+    private static void note_graph_catalog_floor (
+        Account account,
+        Folder folder,
+        uint raw,
+        uint stored
+    ) {
+        if (stored == 0 || folder.server_total < 0)
+            return;
+        var raw_closed = (int) raw + LARGE_HEADER_GAP >= folder.server_total;
+        var floor = load_graph_floor (account, folder);
+        var synced = load_graph_synced_total (account, folder);
+        var follow = floor >= 0
+            && synced > 0
+            && (int) stored + LARGE_HEADER_GAP >= floor;
+        if (!raw_closed && !follow)
+            return;
+        if (floor < 0)
+            Utils.sync_log (
+                "graph headers “%s” dedupe gap sealed (local %u, Graph %d)".printf (
+                    folder.name,
+                    stored,
+                    folder.server_total
+                )
+            );
+        save_graph_synced_total (account, folder, folder.server_total);
+        if (raw_closed || floor < 0 || (int) stored > floor)
+            save_graph_floor (account, folder, (int) stored);
+    }
+
+    private static string graph_floor_path (Account account, Folder folder) {
+        return MailSession.header_list_cache_file (
+            account.source_uid ?? account.uid,
+            folder.full_name
+        ) + ".graph-floor";
+    }
+
+    private static int load_graph_floor (Account account, Folder folder) {
+        var path = graph_floor_path (account, folder);
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return -1;
+        string contents;
+        try {
+            FileUtils.get_contents (path, out contents);
+        } catch (Error e) {
+            return -1;
+        }
+        return int.parse (contents.strip ());
+    }
+
+    private static void save_graph_floor (Account account, Folder folder, int count) {
+        if (count < 0)
+            return;
+        var path = graph_floor_path (account, folder);
+        var dir = Path.get_dirname (path);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_contents (path, "%d\n".printf (count));
+        } catch (Error e) {
+            warning ("Graph header floor save “%s”: %s", folder.name, e.message);
+        }
     }
 
     private static string graph_synced_total_path (Account account, Folder folder) {
@@ -6374,11 +6775,18 @@ public class Mail.Window : Adw.ApplicationWindow {
     ) {
         if (cached == null || cached.length == 0 || folder.server_total < 0)
             return false;
+        /* An open nextLink is a walk still in progress — including the delta
+         * token round that follows a full header catalog. */
+        if (graph_next_link_exists (account, folder))
+            return false;
+        if (graph_dedupe_gap_sealed (account, folder, cached.length))
+            return true;
+        var close = (int) cached.length + LARGE_HEADER_GAP >= folder.server_total;
         if (graph_delta_link_exists (account, folder)
-            && !graph_next_link_exists (account, folder))
+            && (close || graph_catalog_capped (account, folder, cached)))
             return true;
         var synced = load_graph_synced_total (account, folder);
-        if (synced >= folder.server_total)
+        if (synced >= folder.server_total && close)
             return true;
         if (synced >= 0)
             return false;
@@ -6426,6 +6834,9 @@ public class Mail.Window : Adw.ApplicationWindow {
             var synced = path + ".graph-synced";
             if (FileUtils.test (synced, FileTest.IS_REGULAR))
                 move_aside_cache_file (synced, synced + ".corrupt");
+            var floor = path + ".graph-floor";
+            if (FileUtils.test (floor, FileTest.IS_REGULAR))
+                move_aside_cache_file (floor, floor + ".corrupt");
         } catch (Error e) {
             warning ("Could not quarantine header list cache %s: %s", path, e.message);
             try {
@@ -6544,9 +6955,15 @@ public class Mail.Window : Adw.ApplicationWindow {
             builder.append_c ('\t');
             builder.append (header_cache_escape (message.from));
             builder.append_c ('\t');
-            builder.append (header_cache_escape (message.to));
+            /* List rows show the display name. The raw To/Cc (with the
+             * mailbox) stays in this column so Sent harvest can suggest it. */
+            builder.append (header_cache_escape (
+                header_cache_address (message.to_header, message.to)
+            ));
             builder.append_c ('\t');
-            builder.append (header_cache_escape (message.cc));
+            builder.append (header_cache_escape (
+                header_cache_address (message.cc_header, message.cc)
+            ));
             builder.append_c ('\t');
             builder.append (header_cache_escape (message.preview));
             builder.append_c ('\t');
@@ -6565,6 +6982,13 @@ public class Mail.Window : Adw.ApplicationWindow {
         } catch (Error e) {
             debug ("Could not write header list cache: %s", e.message);
         }
+    }
+
+    /* Prefer the hidden raw header. Display names alone have no mailbox. */
+    private static string header_cache_address (string? stored, string? display) {
+        if (stored != null && stored.strip ().length > 0)
+            return stored;
+        return display ?? "";
     }
 
     internal static string header_cache_escape (string? raw) {
@@ -6881,8 +7305,19 @@ public class Mail.Window : Adw.ApplicationWindow {
     ) {
         if (folder.kind != FolderKind.SENT || messages.length == 0)
             return;
+        var routing = this.mail_session as RoutingMailBackend;
+        if (routing != null
+            && routing.restore_sent_address_headers (account, folder, messages))
+            queue_header_list_cache_save (account, folder, messages);
         var app = get_application () as Application;
         app?.contacts.harvest_sent_messages (account, messages);
+    }
+
+    /* Sent/Drafts is paging once so stripped rows get their mailbox back.
+     * A warm tip must not stop that walk after the first page. */
+    private bool graph_address_header_repair () {
+        var routing = this.mail_session as RoutingMailBackend;
+        return routing != null && routing.address_header_repair;
     }
 
     private void display_messages (Account account, Folder folder, GenericArray<Message> messages) {
@@ -7991,7 +8426,10 @@ public class Mail.Window : Adw.ApplicationWindow {
         try {
             MessageContent? content = null;
             var letter_graph = account.backend_name == "letter-graph";
-            for (int attempt = 0; attempt < 8 && content == null; attempt++) {
+            /* A just-moved IMAP row keeps the source UID until the server
+             * copy lands. That FETCH is empty for several seconds. */
+            var attempts = message.local_only ? 24 : 8;
+            for (int attempt = 0; attempt < attempts && content == null; attempt++) {
                 if (cancellable.is_cancelled () || this.open_message_uid != message.uid)
                     return;
 
@@ -8074,12 +8512,12 @@ public class Mail.Window : Adw.ApplicationWindow {
                         return;
                     var busy = this.camel_align_busy || this.folder_sync_active
                         || this.startup_sync_active || this.scheduled_sync_active;
-                    if (syncing && busy && attempt + 1 < 8) {
-                        Timeout.add (400, load_message_body.callback);
+                    if (syncing && (message.local_only || busy) && attempt + 1 < attempts) {
+                        Timeout.add (500, load_message_body.callback);
                         yield;
                         continue;
                     }
-                    if (syncing)
+                    if (syncing && !message.local_only)
                         e = new IOError.NOT_FOUND (
                             _("This copy is no longer on the server.")
                         );
@@ -8089,7 +8527,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 if (content == null) {
                     var busy = this.camel_align_busy || this.folder_sync_active
                         || this.startup_sync_active || this.scheduled_sync_active;
-                    if (busy && attempt + 1 < 8) {
+                    if ((message.local_only || busy) && attempt + 1 < attempts) {
                         Timeout.add (400, load_message_body.callback);
                         yield;
                         continue;
@@ -9202,10 +9640,15 @@ public class Mail.Window : Adw.ApplicationWindow {
         fill_thread_list (this.open_conversation ?? conversation, this.open_message ?? shown);
     }
 
-    /* Copy thread keys both ways so Archive↔Sent extras match without a Sent click. */
+    /* Fill missing thread keys only when this send is already a reply of the
+     * open message. A new compose has no keys — copying the open message's
+     * conversation onto it made the send look like part of that thread until
+     * the next folder open rebuilt from the real ids. */
     private void link_sent_to_open_message (Message shown) {
         var parent = this.open_message;
-        if (parent == null)
+        if (parent == null || parent == shown)
+            return;
+        if (!sent_belongs_with (shown, parent))
             return;
 
         if ((shown.conversation_key == null || shown.conversation_key.length == 0)
@@ -9219,6 +9662,19 @@ public class Mail.Window : Adw.ApplicationWindow {
         if ((shown.msgid_refs == null || shown.msgid_refs.length == 0)
             && parent.msgid_hash != 0)
             shown.msgid_refs = { parent.msgid_hash };
+    }
+
+    private static bool sent_belongs_with (Message shown, Message parent) {
+        if (shown.conversation_key != null && shown.conversation_key.length > 0
+            && shown.conversation_key == parent.conversation_key)
+            return true;
+        if (parent.msgid_hash != 0 && shown.msgid_refs != null) {
+            for (uint i = 0; i < shown.msgid_refs.length; i++) {
+                if (shown.msgid_refs[i] == parent.msgid_hash)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static bool sent_links_conversation (Message sent, Conversation conversation) {
