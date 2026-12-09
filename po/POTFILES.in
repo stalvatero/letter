@@ -27,6 +27,17 @@ src/account-row.vala
 src/account-store.vala
 src/conversation.vala
 src/mail-session.vala
+src/mail-session-bodies.vala
+src/mail-session-camel.vala
+src/mail-session-flags.vala
+src/mail-session-list.vala
+src/mail-session-mutations.vala
+src/mail-session-refresh.vala
+src/mail-session-send.vala
+src/mail-session-storage.vala
+src/mail-session-transfer.vala
+src/mail-session-watch.vala
+src/mail-content-types.vala
 src/notifier.vala
 src/message-reader.vala
 src/attachment-chip.vala
