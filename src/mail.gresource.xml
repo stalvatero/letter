@@ -10,7 +10,9 @@
     <file alias="icons/scalable/actions/letter-bookmark-new-symbolic.svg">letter-bookmark-new-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-checkbox-checked-symbolic.svg">letter-checkbox-checked-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-color-select-symbolic.svg">letter-color-select-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-all-in-one-pc-symbolic.svg">letter-all-in-one-pc-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-computer-symbolic.svg">letter-computer-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-contact-book-symbolic.svg">letter-contact-book-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-content-loading-symbolic.svg">letter-content-loading-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-document-edit-symbolic.svg">letter-document-edit-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-document-open-recent-symbolic.svg">letter-document-open-recent-symbolic.svg</file>
@@ -30,7 +32,10 @@
     <file alias="icons/scalable/actions/letter-format-text-strikethrough-symbolic.svg">letter-format-text-strikethrough-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-format-text-underline-symbolic.svg">letter-format-text-underline-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-go-next-symbolic.svg">letter-go-next-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-heart-symbolic.svg">letter-heart-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-heart-circle-users-symbolic.svg">letter-heart-circle-users-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-help-about-symbolic.svg">letter-help-about-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-id-card-symbolic.svg">letter-id-card-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-image-x-generic-symbolic.svg">letter-image-x-generic-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-insert-link-symbolic.svg">letter-insert-link-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-list-add-symbolic.svg">letter-list-add-symbolic.svg</file>
@@ -52,6 +57,7 @@
     <file alias="icons/scalable/actions/letter-non-starred-symbolic.svg">letter-non-starred-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-object-select-symbolic.svg">letter-object-select-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-open-menu-symbolic.svg">letter-open-menu-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-office-building-symbolic.svg">letter-office-building-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-package-x-generic-symbolic.svg">letter-package-x-generic-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-pan-down-symbolic.svg">letter-pan-down-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-pan-end-symbolic.svg">letter-pan-end-symbolic.svg</file>
@@ -61,7 +67,10 @@
     <file alias="icons/scalable/actions/letter-starred-symbolic.svg">letter-starred-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-start-here-symbolic.svg">letter-start-here-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-system-search-symbolic.svg">letter-system-search-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-user-arrow-right-symbolic.svg">letter-user-arrow-right-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-user-bookmarks-symbolic.svg">letter-user-bookmarks-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-user-circle-plus-symbolic.svg">letter-user-circle-plus-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-user-circle-symbolic.svg">letter-user-circle-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-user-trash-symbolic.svg">letter-user-trash-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-view-list-bullet-symbolic.svg">letter-view-list-bullet-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-view-list-ordered-symbolic.svg">letter-view-list-ordered-symbolic.svg</file>
@@ -70,5 +79,9 @@
     <file alias="icons/scalable/actions/letter-window-close-symbolic.svg">letter-window-close-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-x-office-address-book-symbolic.svg">letter-x-office-address-book-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-x-office-calendar-symbolic.svg">letter-x-office-calendar-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-calendar-plus-symbolic.svg">letter-calendar-plus-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-month-view-symbolic.svg">letter-month-view-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-week-view-symbolic.svg">letter-week-view-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-day-view-symbolic.svg">letter-day-view-symbolic.svg</file>
   </gresource>
 </gresources>

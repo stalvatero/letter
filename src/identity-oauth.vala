@@ -53,7 +53,8 @@ public class Mail.IdentityOAuth : Object {
     public const string MICROSOFT_GRAPH_SCOPE =
         "offline_access openid email profile "
         + "User.Read Mail.ReadWrite Mail.Send "
-        + "Contacts.Read People.Read User.ReadBasic.All";
+        + "Contacts.Read Contacts.ReadWrite People.Read User.ReadBasic.All "
+        + "Calendars.ReadWrite.Shared";
     /** Fixed loopback — register this exact URI on the Letter Azure app. */
     public const uint16 MICROSOFT_REDIRECT_PORT = 8743;
     public const string MICROSOFT_REDIRECT_URI =
@@ -261,8 +262,10 @@ public class Mail.IdentityOAuth : Object {
             "Mail.ReadWrite",
             "Mail.Send",
             "Contacts.Read",
+            "Contacts.ReadWrite",
             "People.Read",
             "User.ReadBasic.All",
+            "Calendars.ReadWrite.Shared",
         };
     }
 
@@ -273,8 +276,10 @@ public class Mail.IdentityOAuth : Object {
     public static string[] microsoft_graph_upgrade_delegated_scopes () {
         return {
             "Contacts.Read",
+            "Contacts.ReadWrite",
             "People.Read",
             "User.ReadBasic.All",
+            "Calendars.ReadWrite.Shared",
         };
     }
 
@@ -282,10 +287,14 @@ public class Mail.IdentityOAuth : Object {
         switch (scope) {
         case "Contacts.Read":
             return _("Read contacts");
+        case "Contacts.ReadWrite":
+            return _("Create, edit, and delete contacts");
         case "People.Read":
             return _("Read people");
         case "User.ReadBasic.All":
             return _("Read global address list");
+        case "Calendars.ReadWrite.Shared":
+            return _("Read and write your calendars and those shared with you");
         case "User.Read":
             return _("Read user profile");
         case "Mail.ReadWrite":
@@ -435,7 +444,7 @@ public class Mail.IdentityOAuth : Object {
         if (access_token_is_jwt (profile.tokens.access_token)
             && jwt_access_missing_required_scopes (profile.tokens.access_token)) {
             throw new IdentityOAuthError.TOKEN (
-                _("Signed in as “%s”, but Microsoft still did not issue the new permissions (contacts / directory).\n\nAsk IT to open the Letter app in Azure → API permissions → “Grant admin consent for …”, then use Sign in again in Letter as “%s”.")
+                _("Signed in as “%s”, but Microsoft still did not issue the new permissions (contacts / directory / calendar).\n\nAsk IT to open the Letter app in Azure → API permissions → “Grant admin consent for …”, then use Sign in again in Letter as “%s”.")
                     .printf (account.email ?? "", account.email ?? "")
             );
         }

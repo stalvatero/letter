@@ -3508,13 +3508,13 @@ msgstr ""
 #, c-format
 msgid ""
 "Signed in as “%s”, but Microsoft still did not issue the new permissions "
-"(contacts / directory).\n"
+"(contacts / directory / calendar).\n"
 "\n"
 "Ask IT to open the Letter app in Azure → API permissions → “Grant admin "
 "consent for …”, then use Sign in again in Letter as “%s”."
 msgstr ""
 "Accesso effettuato come «%s», ma Microsoft non ha ancora emesso i nuovi "
-"permessi (contatti / directory).\n"
+"permessi (contatti / directory / calendario).\n"
 "\n"
 "Chiedi a IT di aprire l’app Letter in Azure → Autorizzazioni API → "
 "«Concedi consenso amministratore per …», poi usa di nuovo Accedi in Letter "
@@ -4434,3 +4434,331 @@ msgstr "Download degli allegati…"
 
 #~ msgid "Every 2 minutes"
 #~ msgstr "Ogni 2 minuti"
+
+msgid "Calendar"
+msgstr "Calendario"
+
+msgid "Contacts"
+msgstr "Contatti"
+
+msgid "The calendar will sit here, in the same window. Contacts come first."
+msgstr "Il calendario arriverà in questa stessa finestra. Prima sistemiamo i contatti."
+
+msgid "No address books yet"
+msgstr "Nessuna rubrica"
+
+msgid "Microsoft 365 accounts show their contacts here."
+msgstr "Gli account Microsoft 365 mostrano qui i loro contatti."
+
+msgid "Loading contacts…"
+msgstr "Caricamento dei contatti…"
+
+msgid "No contacts in this address book"
+msgstr "Nessun contatto in questa rubrica"
+
+msgid "Could not load contacts"
+msgstr "Impossibile caricare i contatti"
+
+msgid "%u contact"
+msgid_plural "%u contacts"
+msgstr[0] "%u contatto"
+msgstr[1] "%u contatti"
+
+msgid "No matching contacts"
+msgstr "Nessun contatto corrisponde alla ricerca"
+
+msgid "Details"
+msgstr "Recapiti"
+
+msgid "Company"
+msgstr "Società"
+
+msgid "Favorite contacts"
+msgstr "Contatti preferiti"
+
+msgid "New contact"
+msgstr "Nuovo contatto"
+
+msgid "Export contacts"
+msgstr "Esporta contatti"
+
+msgid "Export"
+msgstr "Esporta"
+
+msgid "Contact card"
+msgstr "Scheda contatto"
+
+msgid "Job title"
+msgstr "Ruolo"
+
+msgid "Phone"
+msgstr "Telefono"
+
+msgid "Department"
+msgstr "Reparto"
+
+msgid "Address"
+msgstr "Indirizzo"
+
+msgid "Notes"
+msgstr "Note"
+
+msgid "No favorite contacts yet"
+msgstr "Nessun contatto preferito"
+
+msgid "Choose an address book first"
+msgstr "Scegli prima una rubrica"
+
+msgid "Could not save the contact"
+msgstr "Impossibile salvare il contatto"
+
+msgid "Microsoft still shares this address book for reading."
+msgstr "Microsoft condivide ancora questa rubrica solo in lettura."
+
+msgid "CSV"
+msgstr "CSV"
+
+msgid "Exported %u contact"
+msgid_plural "Exported %u contacts"
+msgstr[0] "Esportato %u contatto"
+msgstr[1] "Esportati %u contatti"
+
+msgid "Local address book"
+msgstr "Rubrica Locale"
+
+msgid "Personal"
+msgstr "Personale"
+
+msgid "Work"
+msgstr "Lavoro"
+
+msgid "New address book"
+msgstr "Nuova rubrica"
+
+msgid "Hide"
+msgstr "Nascondi"
+
+msgid "Color"
+msgstr "Colore"
+
+msgid "Export vCard"
+msgstr "Esporta vCard"
+
+msgid "Delete address book?"
+msgstr "Eliminare la rubrica?"
+
+msgid "vCard"
+msgstr "vCard"
+
+msgctxt "contact button"
+msgid "New"
+msgstr "Nuovo"
+
+msgid "Set as preferred"
+msgstr "Imposta preferita"
+
+msgid "Choose picture"
+msgstr "Scegli immagine"
+
+msgid "Choose file…"
+msgstr "Scegli file…"
+
+msgid "Use initials"
+msgstr "Usa le iniziali"
+
+msgid "Pictures"
+msgstr "Immagini"
+
+msgid "Crop picture"
+msgstr "Ritaglia la foto"
+
+msgid "Drag to frame the picture"
+msgstr "Trascina per inquadrare"
+
+msgid "Zoom"
+msgstr "Zoom"
+
+msgid "Set picture"
+msgstr "Imposta immagine"
+
+msgid "Mobile"
+msgstr "Cellulare"
+
+msgid "Personal details"
+msgstr "Dati anagrafici"
+
+msgid "Contact details"
+msgstr "Recapiti"
+
+msgid "Other information"
+msgstr "Altre informazioni"
+
+msgid "Surname"
+msgstr "Cognome"
+
+msgid "Select"
+msgstr "Seleziona"
+
+msgid "Add field"
+msgstr "Aggiungi campo"
+
+msgid "Field label"
+msgstr "Etichetta"
+
+msgid "Contact picture"
+msgstr "Immagine di contatto"
+
+msgid "Categories"
+msgstr "Categorie"
+
+msgid "Add category"
+msgstr "Aggiungi categoria"
+
+msgid "Category"
+msgstr "Categoria"
+
+msgid "No contacts with this category"
+msgstr "Nessun contatto in questa categoria"
+
+msgid "Assign category"
+msgstr "Assegna categoria"
+
+msgid "+ New"
+msgstr "+ Nuova"
+
+msgid "Delete this contact?"
+msgstr "Eliminare questo contatto?"
+
+msgid "Delete %u contacts?"
+msgstr "Eliminare %u contatti?"
+
+msgid "Global Address List"
+msgstr "Elenco indirizzi globale"
+
+msgid "The organization directory is read-only."
+msgstr "La rubrica dell'organizzazione è in sola lettura."
+
+msgid "This account has no organization directory."
+msgstr "Questo account non ha una rubrica dell'organizzazione."
+
+msgid "This contact belongs to your organization and cannot be edited."
+msgstr "Questo contatto fa parte della tua organizzazione e non può essere modificato."
+
+msgid "Read and write your calendars and those shared with you"
+msgstr "Leggere e modificare i tuoi calendari e quelli condivisi con te"
+
+msgid "Create, edit, and delete contacts"
+msgstr "Creare, modificare ed eliminare i contatti"
+
+msgid "This calendar cannot be edited."
+msgstr "Questo calendario non può essere modificato."
+
+msgid "Could not save the event."
+msgstr "Impossibile salvare l'impegno."
+
+msgid "Could not delete the event."
+msgstr "Impossibile eliminare l'impegno."
+
+msgid "Microsoft has not granted calendar access yet. Sign in again after the permission is added in Azure."
+msgstr "Microsoft non ha ancora concesso l'accesso al calendario. Accedi di nuovo dopo aver aggiunto il permesso in Azure."
+
+msgid "Today"
+msgstr "Oggi"
+
+msgid "Previous"
+msgstr "Precedente"
+
+msgid "Month"
+msgstr "Mese"
+
+msgid "Week"
+msgstr "Settimana"
+
+msgid "Agenda"
+msgstr "Agenda"
+
+msgid "Search events"
+msgstr "Cerca impegni"
+
+msgid "Personal calendar"
+msgstr "Calendario personale"
+
+msgid "Local calendars"
+msgstr "Calendari locali"
+
+msgid "New calendar"
+msgstr "Nuovo calendario"
+
+msgid "Set as default"
+msgstr "Imposta come predefinito"
+
+msgid "Show"
+msgstr "Mostra"
+
+msgid "No events"
+msgstr "Nessun impegno"
+
+msgid "No matching events"
+msgstr "Nessun impegno corrispondente"
+
+msgid "All day"
+msgstr "Tutto il giorno"
+
+msgid "New event"
+msgstr "Nuovo impegno"
+
+msgid "Edit event"
+msgstr "Modifica impegno"
+
+msgid "Event"
+msgstr "Impegno"
+
+msgid "Title"
+msgstr "Titolo"
+
+msgid "Start date"
+msgstr "Data di inizio"
+
+msgid "Start time"
+msgstr "Ora di inizio"
+
+msgid "End date"
+msgstr "Data di fine"
+
+msgid "End time"
+msgstr "Ora di fine"
+
+msgid "Location"
+msgstr "Luogo"
+
+msgid "This calendar belongs to the computer and cannot be edited here."
+msgstr "Questo calendario appartiene al computer e qui non può essere modificato."
+
+msgctxt "calendar toolbar"
+msgid "New event"
+msgstr "Nuovo evento"
+
+msgid "Hide the panel"
+msgstr "Nascondi il pannello"
+
+msgid "Show the panel"
+msgstr "Mostra il pannello"
+
+msgctxt "calendar all day"
+msgid "All day"
+msgstr "Tutto il g."
+
+msgid "Delete calendar"
+msgstr "Elimina calendario"
+
+msgid "Delete this calendar?"
+msgstr "Eliminare questo calendario?"
+
+msgid "Events in this calendar are deleted on the server as well."
+msgstr "Anche gli impegni di questo calendario vengono eliminati sul server."
+
+msgid "Could not create the calendar."
+msgstr "Impossibile creare il calendario."
+
+msgid "Could not delete the calendar."
+msgstr "Impossibile eliminare il calendario."

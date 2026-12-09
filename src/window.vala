@@ -45,6 +45,14 @@ public class Mail.Window : Adw.ApplicationWindow {
     [GtkChild]
     private unowned Gtk.Box account_rail_list;
     [GtkChild]
+    private unowned Gtk.Separator account_rail_separator;
+    [GtkChild]
+    private unowned Gtk.Box account_rail_modes;
+    [GtkChild]
+    private unowned Gtk.ToggleButton calendar_mode_button;
+    [GtkChild]
+    private unowned Gtk.ToggleButton contacts_mode_button;
+    [GtkChild]
     private unowned Adw.ToolbarView account_pane;
     [GtkChild]
     private unowned Adw.HeaderBar account_header;
@@ -162,6 +170,13 @@ public class Mail.Window : Adw.ApplicationWindow {
     private MailBackend? mail_session;
     private Account? selected_account;
     private bool selecting_account;
+    private bool shell_mode_guard;
+    private Gtk.Stack? shell_stack;
+    private Gtk.WindowControls end_window_controls;
+    private Gtk.WindowControls start_window_controls;
+    private Gtk.Box controls_pad;
+    private ContactsView? contacts_view;
+    private CalendarView? calendar_view;
     private Folder? selected_folder;
     private Folder? bookmarks_folder;
     private Folder? outbox_folder;
@@ -711,6 +726,7 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.message_search.bind_contacts (app.contacts);
         this.settings.changed["mark-as-read"].connect (on_mark_as_read_setting);
 
+        install_shell_modes ();
         app.accounts.changed.connect (on_accounts_changed);
         on_accounts_changed ();
 
@@ -735,6 +751,207 @@ public class Mail.Window : Adw.ApplicationWindow {
         restart_sync_timer ();
 
         close_request.connect (on_close_request);
+    }
+
+    private void install_shell_modes () {
+        var shell = this.folder_split.get_parent () as Gtk.Box;
+        if (shell == null)
+            return;
+        shell.remove (this.folder_split);
+        this.shell_stack = new Gtk.Stack () {
+            hexpand = true,
+            vexpand = true,
+            hhomogeneous = false,
+            vhomogeneous = false,
+            transition_type = Gtk.StackTransitionType.NONE,
+        };
+        this.shell_stack.add_named (this.folder_split, "mail");
+        this.contacts_view = new ContactsView ();
+        this.contacts_view.compose_to.connect ((name, email) => {
+            on_compose_to (new Recipient () {
+                name = name,
+                email = email,
+            });
+        });
+        this.shell_stack.add_named (this.contacts_view, "contacts");
+        this.calendar_view = new CalendarView ();
+        this.shell_stack.add_named (this.calendar_view, "calendar");
+        shell.append (this.shell_stack);
+        install_window_controls ();
+
+        this.contacts_mode_button.toggled.connect (on_contacts_mode_toggled);
+        this.calendar_mode_button.toggled.connect (on_calendar_mode_toggled);
+    }
+
+    private void on_contacts_mode_toggled () {
+        if (this.shell_mode_guard)
+            return;
+        if (this.contacts_mode_button.active)
+            show_shell_mode ("contacts");
+        else if (!this.calendar_mode_button.active)
+            show_shell_mode ("mail");
+    }
+
+    private void on_calendar_mode_toggled () {
+        if (this.shell_mode_guard)
+            return;
+        if (this.calendar_mode_button.active)
+            show_shell_mode ("calendar");
+        else if (!this.contacts_mode_button.active)
+            show_shell_mode ("mail");
+    }
+
+    private void show_shell_mode (string mode) {
+        if (this.shell_stack == null)
+            return;
+        this.shell_mode_guard = true;
+        this.contacts_mode_button.active = mode == "contacts";
+        this.calendar_mode_button.active = mode == "calendar";
+        this.shell_mode_guard = false;
+        this.shell_stack.visible_child_name = mode;
+        place_main_menu (mode);
+        if (mode == "mail") {
+            if (this.selected_account != null)
+                sync_account_selection (this.selected_account);
+        } else {
+            this.selecting_account = true;
+            for (var child = this.account_rail_list.get_first_child (); child != null; child = child.get_next_sibling ()) {
+                var button = rail_button_from_child (child);
+                if (button != null)
+                    button.active = false;
+            }
+            this.selecting_account = false;
+            if (mode == "contacts")
+                this.contacts_view?.ensure_open ();
+            else if (mode == "calendar")
+                this.calendar_view?.ensure_open ();
+        }
+        reserve_window_controls ();
+    }
+
+    /* The three window buttons sit on the window itself. Header bars stay
+     * inside panes that KDE can clip; these do not. */
+    private void install_window_controls () {
+        var shell = this.toast_overlay.child;
+        if (shell == null)
+            return;
+        this.toast_overlay.child = null;
+        var layer = new Gtk.Overlay () {
+            hexpand = true,
+            vexpand = true,
+        };
+        layer.child = shell;
+        this.end_window_controls = new Gtk.WindowControls (Gtk.PackType.END) {
+            halign = Gtk.Align.END,
+            valign = Gtk.Align.START,
+            margin_top = 9,
+            margin_end = 8,
+        };
+        this.end_window_controls.add_css_class ("letter-window-controls");
+        this.start_window_controls = new Gtk.WindowControls (Gtk.PackType.START) {
+            halign = Gtk.Align.START,
+            valign = Gtk.Align.START,
+            margin_top = 9,
+        };
+        this.start_window_controls.add_css_class ("letter-window-controls");
+        layer.add_overlay (this.end_window_controls);
+        layer.add_overlay (this.start_window_controls);
+        this.toast_overlay.child = layer;
+        this.controls_pad = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
+            width_request = 108,
+        };
+        this.end_window_controls.notify["width"].connect (() => reserve_window_controls ());
+        this.start_window_controls.notify["width"].connect (() => reserve_window_controls ());
+        map.connect (() => reserve_window_controls ());
+        place_main_menu (this.shell_stack.visible_child_name ?? "mail");
+        reserve_window_controls ();
+    }
+
+    /* Natural width is valid before the first allocation. The allocated
+     * width is used only when it is a real button cluster: the overlay can
+     * report the whole window on the first pass, and that is what shoves
+     * the menu away from minimize / maximize / close until a mode switch. */
+    private int end_controls_reserve () {
+        if (this.end_window_controls == null)
+            return 108;
+        int min_w = 0;
+        int nat_w = 0;
+        this.end_window_controls.measure (Gtk.Orientation.HORIZONTAL, -1,
+            out min_w, out nat_w, null, null);
+        int px = nat_w > 8 ? nat_w : min_w;
+        int allocated = this.end_window_controls.get_width ();
+        if (allocated > 8 && allocated < 200 && (px < 8 || allocated <= px + 8))
+            px = allocated;
+        if (px < 8 || px > 180)
+            px = 108;
+        return px + 6;
+    }
+
+    private void reserve_window_controls () {
+        if (this.end_window_controls == null)
+            return;
+        int end_px = end_controls_reserve ();
+        if (this.controls_pad != null)
+            this.controls_pad.width_request = end_px;
+        int start_px = this.start_window_controls.get_width ();
+        if (start_px > 8)
+            start_px += 8;
+        else
+            start_px = 0;
+        int rail = this.account_rail.visible ? this.account_rail.get_width () : 0;
+        if (rail < 8)
+            rail = this.account_rail.visible ? 48 : 0;
+        this.start_window_controls.margin_start = rail + 8;
+
+        this.account_header.margin_start = 0;
+        this.account_header.margin_end = 0;
+        this.folder_header.margin_start = 0;
+        this.folder_header.margin_end = 0;
+        this.list_header.margin_start = 0;
+        this.list_header.margin_end = 0;
+        this.reader_header.margin_start = 0;
+        this.reader_header.margin_end = 0;
+        this.conversation_header.margin_start = 0;
+        this.conversation_header.margin_end = 0;
+        /* The pad lives inside the header. A margin is clipped by the
+         * toolbar and the menu ends up on the close button. */
+        this.account_header.show_start_title_buttons = false;
+        this.account_header.show_end_title_buttons = false;
+        this.folder_header.show_start_title_buttons = false;
+        this.folder_header.show_end_title_buttons = false;
+        this.list_header.show_start_title_buttons = false;
+        this.list_header.show_end_title_buttons = false;
+        this.reader_header.show_start_title_buttons = false;
+        this.reader_header.show_end_title_buttons = false;
+        this.conversation_header.show_start_title_buttons = false;
+        this.conversation_header.show_end_title_buttons = false;
+
+        var mode = this.shell_stack != null ? this.shell_stack.visible_child_name : "mail";
+        this.calendar_view?.reserve_window_controls (mode == "calendar" ? start_px : 0, end_px);
+        this.contacts_view?.reserve_window_controls (mode == "contacts" ? start_px : 0, end_px);
+        var left = leftmost_chrome_header ();
+        if (left != null)
+            left.margin_start = start_px;
+    }
+
+    /* One hamburger for mail, contacts and calendar. */
+    private void place_main_menu (string mode) {
+        header_detach (this.menu_button);
+        if (mode == "contacts") {
+            this.contacts_view?.attach_main_menu (this.menu_button);
+            return;
+        }
+        if (mode == "calendar") {
+            this.calendar_view?.attach_main_menu (this.menu_button);
+            return;
+        }
+        header_detach (this.conversation_sync_spinner);
+        header_detach (this.controls_pad);
+        var header = this.reading_pane_split ? this.reader_header : this.conversation_header;
+        if (this.controls_pad != null)
+            header.pack_end (this.controls_pad);
+        header.pack_end (this.menu_button);
+        header.pack_end (this.conversation_sync_spinner);
     }
 
     /** Called from Application after GOA preference changes. */
@@ -765,6 +982,16 @@ public class Mail.Window : Adw.ApplicationWindow {
             this.account_list.append (new AccountRow (accounts[i]));
 
         fill_account_rail ();
+        this.contacts_view?.set_accounts (accounts);
+        this.calendar_view?.set_accounts (accounts);
+        var letter_accounts = store_has_letter_engine (store);
+        this.account_rail_separator.visible = letter_accounts;
+        this.account_rail_modes.visible = letter_accounts;
+        if (!letter_accounts && this.shell_stack != null) {
+            var mode = this.shell_stack.visible_child_name;
+            if (mode == "contacts" || mode == "calendar")
+                show_shell_mode ("mail");
+        }
 
         if (this.account_list.get_row_at_index (0) == null) {
             if (store.error_message != null)
@@ -861,6 +1088,8 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.search_toggle_button.icon_name = Utils.icon ("system-search-symbolic");
         this.menu_button.icon_name = Utils.icon ("open-menu-symbolic");
         this.compose_icon.icon_name = Utils.icon_compose_new_on_accent ();
+        this.calendar_mode_button.icon_name = Utils.icon ("x-office-calendar-symbolic");
+        this.contacts_mode_button.icon_name = Utils.icon ("x-office-address-book-symbolic");
     }
 
     private void ensure_mail_backend (AccountStore store) {
@@ -3511,6 +3740,7 @@ public class Mail.Window : Adw.ApplicationWindow {
             button.toggled.connect (() => {
                 if (!button.active || this.selecting_account)
                     return;
+                show_shell_mode ("mail");
                 if (this.selected_account != null && accounts_are_same (this.selected_account, account))
                     return;
                 activate_account (account);
@@ -3582,15 +3812,10 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.conversation_header.show_start_title_buttons = false;
         this.conversation_header.show_end_title_buttons = false;
 
-        var left = leftmost_chrome_header ();
-        var right = rightmost_chrome_header ();
-        if (left != null)
-            left.show_start_title_buttons = true;
-        if (right != null)
-            right.show_end_title_buttons = true;
+        reserve_window_controls ();
 
         if (!this.folder_pane_split.collapsed) {
-            this.folder_pane_split.min_sidebar_width = left == this.folder_header
+            this.folder_pane_split.min_sidebar_width = window_controls_on_start ()
                 ? FOLDER_PANE_MIN_WITH_CONTROLS
                 : FOLDER_PANE_MIN;
         }
@@ -5397,6 +5622,7 @@ public class Mail.Window : Adw.ApplicationWindow {
     }
 
     private async void startup_refresh (Cancellable cancellable) {
+        this.calendar_view?.sync_with_mail ();
         var account = this.selected_account;
         if (this.mail_session == null || account == null || account.kind == AccountKind.LOCAL || !account.has_mail)
             return;
@@ -9203,6 +9429,8 @@ public class Mail.Window : Adw.ApplicationWindow {
                 enter_unified_reading_headers ();
             this.reading_pane_split = split;
             sync_toolbar_header_sizes ();
+            if (this.shell_stack != null && this.shell_stack.visible_child_name != "mail")
+                place_main_menu (this.shell_stack.visible_child_name);
         }
 
         if (mode == "bottom") {
@@ -9346,6 +9574,8 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.list_header.pack_end (this.conversation_button);
 
         this.reader_header.pack_start (this.compose_button);
+        if (this.controls_pad != null)
+            this.reader_header.pack_end (this.controls_pad);
         this.reader_header.pack_end (this.menu_button);
         this.reader_header.pack_end (this.conversation_sync_spinner);
 
@@ -9369,6 +9599,8 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.conversation_header.pack_start (this.unread_filter_button);
         this.conversation_header.pack_start (this.search_toggle_button);
         this.conversation_header.title_widget = this.conversation_title;
+        if (this.controls_pad != null)
+            this.conversation_header.pack_end (this.controls_pad);
         this.conversation_header.pack_end (this.menu_button);
         this.conversation_header.pack_end (this.conversation_sync_spinner);
 
@@ -9387,6 +9619,7 @@ public class Mail.Window : Adw.ApplicationWindow {
         header_detach (this.search_toggle_button);
         header_detach (this.menu_button);
         header_detach (this.conversation_sync_spinner);
+        header_detach (this.controls_pad);
         if (this.conversation_header.title_widget == this.conversation_title)
             this.conversation_header.title_widget = null;
         if (this.list_header.title_widget == this.conversation_title)
@@ -9395,7 +9628,9 @@ public class Mail.Window : Adw.ApplicationWindow {
             this.reader_header.title_widget = null;
     }
 
-    private static void header_detach (Gtk.Widget widget) {
+    private static void header_detach (Gtk.Widget? widget) {
+        if (widget == null)
+            return;
         var parent = widget.get_parent ();
         if (parent == null)
             return;
@@ -13540,6 +13775,7 @@ public class Mail.Window : Adw.ApplicationWindow {
     }
 
     private async void schedule_mail_check (bool force_tree) {
+        this.calendar_view?.sync_with_mail ();
         var account = this.selected_account;
         if (this.mail_session == null || account == null || account.kind == AccountKind.LOCAL || !account.has_mail)
             return;

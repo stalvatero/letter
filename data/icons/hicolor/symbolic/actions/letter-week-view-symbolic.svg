@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Letter chrome — IconOven Stroke round (week-view.svg). MIT: data/icons/third_party/iconoven/LICENSE -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <g id="letter-optical-scale" transform="translate(12.0 12.0) scale(1.12) translate(-12.0 -12.0)">
+  <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="2.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M3.25 8.25h17.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M9 8.25v4.25M9 14.5v6.25M15 8.25v4.25M15 14.5v6.25" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <rect x="9" y="11.5" width="6" height="4" rx="1" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  </g>
+</svg>

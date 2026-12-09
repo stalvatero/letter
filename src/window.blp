@@ -74,17 +74,62 @@ template $MailWindow: Adw.ApplicationWindow {
           "account-rail",
         ]
 
-        Gtk.Box account_rail_list {
-          orientation: vertical;
-          spacing: 2;
+        Gtk.ScrolledWindow {
+          hscrollbar-policy: never;
+          vscrollbar-policy: automatic;
           hexpand: true;
           vexpand: true;
-          halign: fill;
-          valign: start;
+          propagate-natural-height: false;
 
-          styles [
-            "account-rail-list",
-          ]
+          Gtk.Box account_rail_list {
+            orientation: vertical;
+            spacing: 2;
+            hexpand: true;
+            halign: fill;
+            valign: start;
+
+            styles [
+              "account-rail-list",
+            ]
+          }
+        }
+
+        Gtk.Separator account_rail_separator {
+          margin-top: 6;
+          margin-bottom: 4;
+          margin-start: 10;
+          margin-end: 10;
+        }
+
+        Gtk.Box account_rail_modes {
+          orientation: vertical;
+          spacing: 2;
+          halign: center;
+          margin-bottom: 2;
+
+          Gtk.ToggleButton calendar_mode_button {
+            tooltip-text: _("Calendar");
+            valign: center;
+            halign: center;
+            icon-name: "letter-x-office-calendar-symbolic";
+
+            styles [
+              "flat",
+              "account-rail-icon",
+            ]
+          }
+
+          Gtk.ToggleButton contacts_mode_button {
+            tooltip-text: _("Contacts");
+            valign: center;
+            halign: center;
+            icon-name: "letter-x-office-address-book-symbolic";
+
+            styles [
+              "flat",
+              "account-rail-icon",
+            ]
+          }
         }
       }
 
@@ -262,7 +307,7 @@ template $MailWindow: Adw.ApplicationWindow {
             [top]
             Adw.HeaderBar conversation_header {
               show-start-title-buttons: false;
-              show-end-title-buttons: true;
+              show-end-title-buttons: false;
 
               styles [
                 "letter-toolbar",
@@ -449,7 +494,7 @@ template $MailWindow: Adw.ApplicationWindow {
               [top]
               Adw.HeaderBar reader_header {
                 show-start-title-buttons: false;
-                show-end-title-buttons: true;
+                show-end-title-buttons: false;
 
                 styles [
                   "letter-toolbar",

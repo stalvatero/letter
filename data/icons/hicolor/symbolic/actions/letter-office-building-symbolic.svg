@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Letter chrome — IconOven Stroke round (office-building.svg → letter-office-building). MIT: data/icons/third_party/iconoven/LICENSE -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <g id="letter-optical-scale" transform="translate(12.0 12.0) scale(1.12) translate(-12.0 -12.0)">
+  <path d="M6.75 21.25a2 2 0 0 1-2-2v-9.5a2 2 0 0 1 2-2h1.5v-2a2 2 0 0 1 2-2h3.5a2 2 0 0 1 2 2v2h1.5a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2Z" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M8.25 11.25v3.5M12 11.25v3.5M15.75 11.25v3.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M10 21.25v-3h4v3" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  </g>
+</svg>

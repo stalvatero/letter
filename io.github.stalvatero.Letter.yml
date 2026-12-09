@@ -42,6 +42,9 @@ finish-args:
   # partial Archive and a :ro mount cannot commit a finished delta.
   - --filesystem=xdg-download:rw
   - --filesystem=/tmp
+  # Stock faces live under the host /usr. Flatpak reserves /usr, so a direct
+  # mount is ignored; host-os exposes it read-only at /run/host/usr.
+  - --filesystem=host-os
   - --metadata=X-DConf=migrate-path=/io/github/stalvatero/Letter/
   # Microsoft Letter Identity (public client — safe in git).
   # Google LETTER_GOOGLE_* are NOT committed; scripts/build-flatpak.sh injects them.

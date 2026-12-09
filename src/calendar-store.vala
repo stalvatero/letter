@@ -47,6 +47,24 @@ public class Mail.Invitation : Object {
     }
 }
 
+public class Mail.SystemCalendar : Object {
+    public string uid = "";
+    public string name = "";
+    public string account_name = "";
+    public string color = "#3584e4";
+}
+
+public class Mail.SystemEvent : Object {
+    public string uid = "";
+    public string title = "";
+    public int64 start_unix;
+    public int64 end_unix;
+    public bool all_day;
+    public string location = "";
+    public string notes = "";
+    public string calendar_key = "";
+}
+
 public class Mail.CalendarStore : Object {
     private E.SourceRegistry? registry;
     private HashTable<string, ECal.Client> clients;
@@ -58,6 +76,92 @@ public class Mail.CalendarStore : Object {
     public void bind_registry (E.SourceRegistry? registry) {
         this.registry = registry;
         this.clients.remove_all ();
+    }
+
+    public GenericArray<SystemCalendar> system_calendars () {
+        var list = new GenericArray<SystemCalendar> ();
+        if (this.registry == null)
+            return list;
+        foreach (var source in this.registry.list_sources (E.SOURCE_EXTENSION_CALENDAR)) {
+            var calendar = (E.SourceCalendar) source.get_extension (E.SOURCE_EXTENSION_CALENDAR);
+            var color = calendar.dup_color ();
+            if (color == null || color.length == 0)
+                color = "#3584e4";
+            var account = _("On this computer");
+            var parent = this.registry.ref_source (source.get_parent ());
+            if (parent != null) {
+                var parent_name = parent.dup_display_name ();
+                if (parent_name != null && parent_name.strip ().length > 0)
+                    account = parent_name.strip ();
+            }
+            var name = source.dup_display_name ();
+            list.add (new SystemCalendar () {
+                uid = source.get_uid (),
+                name = name != null && name.strip ().length > 0 ? name.strip () : source.get_uid (),
+                account_name = account,
+                color = color,
+            });
+        }
+        list.sort_with_data ((a, b) => {
+            var accounts = a.account_name.collate (b.account_name);
+            if (accounts != 0)
+                return accounts;
+            return a.name.collate (b.name);
+        });
+        return list;
+    }
+
+    public void collect_instances_sync (
+        string uid,
+        time_t start,
+        time_t end,
+        GenericArray<SystemEvent> into
+    ) throws GLib.Error {
+        var client = open_ephemeral_sync (uid);
+        client.generate_instances_sync (start, end, null, (comp, instance_start, instance_end) => {
+            var title = text_or (comp.get_summary (), _("Event"));
+            var hit = new SystemEvent () {
+                uid = text_or (comp.get_uid (), ""),
+                title = title,
+                start_unix = local_stamp (instance_start),
+                end_unix = local_stamp (instance_end),
+                all_day = instance_start.is_date (),
+                location = text_or (comp.get_location (), ""),
+                notes = text_or (comp.get_description (), ""),
+                calendar_key = "eds:" + uid,
+            };
+            into.add (hit);
+            return true;
+        });
+    }
+
+    private ECal.Client open_ephemeral_sync (string uid) throws GLib.Error {
+        if (this.registry == null)
+            throw new IOError.NOT_FOUND (_("No calendar is available for this account."));
+        var source = this.registry.ref_source (uid);
+        if (source == null)
+            throw new IOError.NOT_FOUND (_("No calendar is available for this account."));
+        var raw = ECal.Client.connect_sync (source, ECal.ClientSourceType.EVENTS, 3, null);
+        var client = raw as ECal.Client;
+        if (client == null)
+            throw new IOError.FAILED (_("Could not open the calendar."));
+        return client;
+    }
+
+    private static string text_or (string? value, string fallback) {
+        if (value == null)
+            return fallback;
+        var trimmed = value.strip ();
+        return trimmed.length > 0 ? trimmed : fallback;
+    }
+
+    private static int64 local_stamp (ICal.Time time) {
+        var hour = time.is_date () ? 0 : time.get_hour ();
+        var minute = time.is_date () ? 0 : time.get_minute ();
+        var local = new DateTime.local (time.get_year (), time.get_month (), time.get_day (), hour, minute, 0);
+        if (local == null)
+            return time.as_timet ();
+        return local.to_unix ();
     }
 
     public async void respond (

@@ -9,6 +9,90 @@ public errordomain LetterGraph.ApiError {
     DELTA_GONE
 }
 
+public class LetterGraph.ContactFolder : Object {
+    public string id { get; set; default = ""; }
+    public string display_name { get; set; default = ""; }
+}
+
+public class LetterGraph.ContactDetail : Object {
+    public string label { get; set; default = ""; }
+    public string value { get; set; default = ""; }
+    /** "reach" or "other" — which card section shows this extra field. */
+    public string section { get; set; default = ""; }
+}
+
+public class LetterGraph.BookContact : Object {
+    public string id { get; set; default = ""; }
+    public string name { get; set; default = ""; }
+    public string given_name { get; set; default = ""; }
+    public string surname { get; set; default = ""; }
+    public string email { get; set; default = ""; }
+    public string phone { get; set; default = ""; }
+    public string company { get; set; default = ""; }
+    public string job_title { get; set; default = ""; }
+    public string department { get; set; default = ""; }
+    public string address { get; set; default = ""; }
+    public string notes { get; set; default = ""; }
+    /** Basename of a picture in letter/contact-avatars, kept on this machine. */
+    public string photo { get; set; default = ""; }
+    /** Extra emails, phones, and labels the user added. */
+    public GenericArray<ContactDetail> details = new GenericArray<ContactDetail> ();
+    /** Outlook categories. Each one can become a section next to Favorites. */
+    public GenericArray<string> categories = new GenericArray<string> ();
+
+    public void split_name_if_needed () {
+        if (this.given_name.strip ().length > 0 || this.surname.strip ().length > 0)
+            return;
+        var full = this.name.strip ();
+        var space = full.index_of_char (' ');
+        if (space > 0) {
+            this.given_name = full.substring (0, space);
+            this.surname = full.substring (space + 1).strip ();
+        } else {
+            this.given_name = full;
+        }
+    }
+
+    public void join_name () {
+        var given = this.given_name.strip ();
+        var family = this.surname.strip ();
+        if (given.length > 0 && family.length > 0)
+            this.name = "%s %s".printf (given, family);
+        else if (given.length > 0)
+            this.name = given;
+        else
+            this.name = family;
+    }
+
+    public void add_detail (string label, string value, string section = "") {
+        var text = value.strip ();
+        var kind = label.strip ();
+        if (text.length == 0 || kind.length == 0)
+            return;
+        for (uint i = 0; i < this.details.length; i++) {
+            if (this.details[i].label == kind && this.details[i].value == text)
+                return;
+        }
+        this.details.add (new ContactDetail () {
+            label = kind,
+            value = text,
+            section = section,
+        });
+    }
+
+    public void add_category (string raw) {
+        var tag = raw.strip ();
+        if (tag.length == 0)
+            return;
+        var key = tag.casefold ();
+        for (uint i = 0; i < this.categories.length; i++) {
+            if (this.categories[i].casefold () == key)
+                return;
+        }
+        this.categories.add (tag);
+    }
+}
+
 public class LetterGraph.FolderInfo : Object {
     public string id { get; set; }
     public string display_name { get; set; }
@@ -70,6 +154,27 @@ public class LetterGraph.MessageBody : Object {
 public class LetterGraph.PersonHit : Object {
     public string name { get; set; default = ""; }
     public string email { get; set; default = ""; }
+}
+
+public class LetterGraph.GraphCalendar : Object {
+    public string id = "";
+    public string name = "";
+    public string color = "#0078d4";
+    public bool can_edit = true;
+    public bool is_default;
+    /* Empty when Graph does not say. A different address is a shared calendar. */
+    public string owner_address = "";
+}
+
+public class LetterGraph.GraphEvent : Object {
+    public string id = "";
+    public string calendar_id = "";
+    public string title = "";
+    public int64 start_unix;
+    public int64 end_unix;
+    public bool all_day;
+    public string location = "";
+    public string notes = "";
 }
 
 public class LetterGraph.Client : Object {
@@ -338,6 +443,712 @@ public class LetterGraph.Client : Object {
             seen.set (email, 1);
             dest.add (src[i]);
         }
+    }
+
+    /**
+     * Personal contact folders (not the default Contacts folder).
+     * The default book is /me/contacts and is added by the caller.
+     */
+    public GenericArray<ContactFolder> list_contact_folders_sync (
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var folders = new GenericArray<ContactFolder> ();
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        string? url = "https://graph.microsoft.com/v1.0/me/contactFolders"
+            + "?$top=50&$select=id,displayName";
+        var pages = 0;
+        while (url != null && pages < 40) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var obj = get_json_sync (url, cancellable);
+            pages++;
+            if (obj.has_member ("value")) {
+                foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                    if (node.get_node_type () != Json.NodeType.OBJECT)
+                        continue;
+                    var o = node.get_object ();
+                    var id = string_member_or_null (o, "id");
+                    if (id == null || id.length == 0 || seen.contains (id))
+                        continue;
+                    seen.set (id, 1);
+                    var name = string_member_or_null (o, "displayName") ?? "";
+                    folders.add (new ContactFolder () {
+                        id = id,
+                        display_name = name.strip ().length > 0 ? name.strip () : id,
+                    });
+                }
+            }
+            url = string_member_or_null (obj, "@odata.nextLink");
+        }
+        folders.sort_with_data ((a, b) => a.display_name.collate (b.display_name));
+        return folders;
+    }
+
+    /**
+     * Contacts in the default folder (folder_id empty) or in one contactFolder.
+     * Phone-only cards are kept. Sorted by display name.
+     */
+    public GenericArray<BookContact> list_book_contacts_sync (
+        string folder_id,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var people = new GenericArray<BookContact> ();
+        var select = "id,displayName,givenName,surname,companyName,jobTitle,department,personalNotes,businessAddress,emailAddresses,businessPhones,mobilePhone,homePhones,categories";
+        string? url;
+        if (folder_id.length == 0) {
+            url = "https://graph.microsoft.com/v1.0/me/contacts?$top=100&$select=%s".printf (select);
+        } else {
+            url = "https://graph.microsoft.com/v1.0/me/contactFolders/%s/contacts?$top=100&$select=%s".printf (
+                Uri.escape_string (folder_id, null, false),
+                select
+            );
+        }
+        var pages = 0;
+        while (url != null && pages < 100) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var obj = get_json_sync (url, cancellable);
+            pages++;
+            if (obj.has_member ("value")) {
+                foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                    if (node.get_node_type () != Json.NodeType.OBJECT)
+                        continue;
+                    var card = book_contact_from_json (node.get_object ());
+                    if (card != null)
+                        people.add (card);
+                }
+            }
+            url = string_member_or_null (obj, "@odata.nextLink");
+        }
+        people.sort_with_data ((a, b) => a.name.collate (b.name));
+        return people;
+    }
+
+    /**
+     * Organization directory (GAL) as people cards. User.ReadBasic.All.
+     * Mailboxes only: guests without a real SMTP address are left out.
+     */
+    public GenericArray<BookContact> list_gal_contacts_sync (
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var people = new GenericArray<BookContact> ();
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        string? url = "https://graph.microsoft.com/v1.0/users"
+            + "?$top=100&$select=id,displayName,givenName,surname,mail,userPrincipalName";
+        var pages = 0;
+        while (url != null && pages < 100) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var obj = get_json_sync (url, cancellable);
+            pages++;
+            if (obj.has_member ("value")) {
+                foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                    if (node.get_node_type () != Json.NodeType.OBJECT)
+                        continue;
+                    var card = gal_contact_from_json (node.get_object ());
+                    if (card == null || seen.contains (card.email.down ()))
+                        continue;
+                    seen.set (card.email.down (), 1);
+                    people.add (card);
+                }
+            }
+            url = string_member_or_null (obj, "@odata.nextLink");
+        }
+        people.sort_with_data ((a, b) => a.name.collate (b.name));
+        return people;
+    }
+
+    /** Calendars on the signed-in mailbox. Calendars.ReadWrite. */
+    public GenericArray<GraphCalendar> list_calendars_sync (
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var list = new GenericArray<GraphCalendar> ();
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars"
+            + "?$top=50&$select=id,name,color,hexColor,isDefaultCalendar,canEdit,owner";
+        var pages = 0;
+        while (url != null && pages < 20) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var obj = get_json_sync_prefer (url, calendar_prefer (), cancellable);
+            pages++;
+            if (obj.has_member ("value")) {
+                foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                    if (node.get_node_type () != Json.NodeType.OBJECT)
+                        continue;
+                    var o = node.get_object ();
+                    var id = string_member_or_null (o, "id");
+                    if (id == null || id.length == 0 || seen.contains (id))
+                        continue;
+                    seen.set (id, 1);
+                    var name = (string_member_or_null (o, "name") ?? "").strip ();
+                    list.add (new GraphCalendar () {
+                        id = id,
+                        name = name.length > 0 ? name : _("Calendar"),
+                        color = graph_calendar_color (o),
+                        can_edit = bool_member (o, "canEdit", true),
+                        is_default = bool_member (o, "isDefaultCalendar", false),
+                        owner_address = calendar_owner_address (o),
+                    });
+                }
+            }
+            url = string_member_or_null (obj, "@odata.nextLink");
+        }
+        list.sort_with_data ((a, b) => {
+            if (a.is_default != b.is_default)
+                return a.is_default ? -1 : 1;
+            return a.name.collate (b.name);
+        });
+        return list;
+    }
+
+    /**
+     * Expanded instances in [start_iso, end_iso). Times are read in the
+     * computer's Outlook timezone (Prefer header).
+     */
+    public void list_calendar_view_sync (
+        string calendar_id,
+        string start_iso,
+        string end_iso,
+        GenericArray<GraphEvent> into,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled".printf (
+            Uri.escape_string (calendar_id, null, false),
+            Uri.escape_string (start_iso, null, false),
+            Uri.escape_string (end_iso, null, false)
+        );
+        var pages = 0;
+        while (url != null && pages < 30) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var obj = get_json_sync_prefer (url, calendar_prefer (), cancellable);
+            pages++;
+            if (obj.has_member ("value")) {
+                foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                    if (node.get_node_type () != Json.NodeType.OBJECT)
+                        continue;
+                    var hit = graph_event_from_json (node.get_object (), calendar_id);
+                    if (hit != null)
+                        into.add (hit);
+                }
+            }
+            url = string_member_or_null (obj, "@odata.nextLink");
+        }
+    }
+
+    /**
+     * Create or update one event. same_calendar patches the existing id;
+     * a different calendar creates a new event (caller deletes the old one).
+     */
+    public string save_calendar_event_sync (
+        string calendar_id,
+        string? event_id,
+        bool same_calendar,
+        string title,
+        DateTime start,
+        DateTime end,
+        bool all_day,
+        string location,
+        string notes,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var body = calendar_event_json (title, start, end, all_day, location, notes);
+        if (same_calendar && event_id != null && event_id.length > 0) {
+            var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
+                Uri.escape_string (event_id, null, false)
+            );
+            patch_json_sync (url, body, cancellable);
+            return event_id;
+        }
+        var url = "https://graph.microsoft.com/v1.0/me/calendars/%s/events".printf (
+            Uri.escape_string (calendar_id, null, false)
+        );
+        var created = post_json_object_sync (url, body, cancellable);
+        return string_member_or_null (created, "id") ?? "";
+    }
+
+    /** A calendar on the signed-in mailbox. The default calendar cannot be deleted. */
+    public string create_calendar_sync (
+        string name,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var body = new Json.Object ();
+        body.set_string_member ("name", name);
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (body);
+        var generator = new Json.Generator ();
+        generator.set_root (node);
+        var created = post_json_object_sync (
+            "https://graph.microsoft.com/v1.0/me/calendars",
+            generator.to_data (null),
+            cancellable
+        );
+        return string_member_or_null (created, "id") ?? "";
+    }
+
+    public void delete_calendar_sync (
+        string calendar_id,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/calendars/%s".printf (
+            Uri.escape_string (calendar_id, null, false)
+        );
+        request_json_sync ("DELETE", url, null, cancellable);
+    }
+
+    public void delete_calendar_event_sync (
+        string event_id,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
+            Uri.escape_string (event_id, null, false)
+        );
+        request_json_sync ("DELETE", url, null, cancellable);
+    }
+
+    private static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id) {
+        if (bool_member (o, "isCancelled", false))
+            return null;
+        var id = string_member_or_null (o, "id") ?? "";
+        if (id.length == 0)
+            return null;
+        var all_day = bool_member (o, "isAllDay", false);
+        var start = graph_clock (o, "start", all_day);
+        var end = graph_clock (o, "end", all_day);
+        if (start == null || end == null)
+            return null;
+        if (all_day)
+            end = end.add_minutes (-1);
+        var title = (string_member_or_null (o, "subject") ?? "").strip ();
+        var place = "";
+        if (o.has_member ("location") && o.get_member ("location") != null
+            && !o.get_member ("location").is_null ()
+            && o.get_member ("location").get_node_type () == Json.NodeType.OBJECT) {
+            place = (string_member_or_null (o.get_object_member ("location"), "displayName") ?? "").strip ();
+        }
+        return new GraphEvent () {
+            id = id,
+            calendar_id = calendar_id,
+            title = title.length > 0 ? title : _("Event"),
+            start_unix = start.to_unix (),
+            end_unix = end.to_unix (),
+            all_day = all_day,
+            location = place,
+            notes = (string_member_or_null (o, "bodyPreview") ?? "").strip (),
+        };
+    }
+
+    private static string calendar_event_json (
+        string title,
+        DateTime start,
+        DateTime end,
+        bool all_day,
+        string location,
+        string notes
+    ) {
+        var zone = outlook_timezone ();
+        var start_o = new Json.Object ();
+        var end_o = new Json.Object ();
+        if (all_day) {
+            var exclusive = end.add_minutes (1);
+            start_o.set_string_member ("dateTime", start.format ("%Y-%m-%dT00:00:00"));
+            end_o.set_string_member ("dateTime", exclusive.format ("%Y-%m-%dT00:00:00"));
+        } else {
+            start_o.set_string_member ("dateTime", start.format ("%Y-%m-%dT%H:%M:%S"));
+            end_o.set_string_member ("dateTime", end.format ("%Y-%m-%dT%H:%M:%S"));
+        }
+        start_o.set_string_member ("timeZone", zone);
+        end_o.set_string_member ("timeZone", zone);
+        var place = new Json.Object ();
+        place.set_string_member ("displayName", location);
+        var body = new Json.Object ();
+        body.set_string_member ("contentType", "text");
+        body.set_string_member ("content", notes);
+        var root = new Json.Object ();
+        root.set_string_member ("subject", title);
+        root.set_boolean_member ("isAllDay", all_day);
+        root.set_object_member ("start", start_o);
+        root.set_object_member ("end", end_o);
+        root.set_object_member ("location", place);
+        root.set_object_member ("body", body);
+        var generator = new Json.Generator ();
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (root);
+        generator.set_root (node);
+        size_t length;
+        return generator.to_data (out length);
+    }
+
+    private static DateTime? graph_clock (Json.Object parent, string member, bool all_day) {
+        if (!parent.has_member (member) || parent.get_member (member) == null
+            || parent.get_member (member).is_null ()
+            || parent.get_member (member).get_node_type () != Json.NodeType.OBJECT)
+            return null;
+        var raw = string_member_or_null (parent.get_object_member (member), "dateTime") ?? "";
+        if (raw.length < 16)
+            return null;
+        int year = 0, month = 0, day = 0, hour = 0, minute = 0;
+        if (!int.try_parse (raw.substring (0, 4), out year)
+            || !int.try_parse (raw.substring (5, 2), out month)
+            || !int.try_parse (raw.substring (8, 2), out day))
+            return null;
+        if (!all_day) {
+            if (!int.try_parse (raw.substring (11, 2), out hour)
+                || !int.try_parse (raw.substring (14, 2), out minute))
+                return null;
+        }
+        return new DateTime.local (year, month, day, hour, minute, 0);
+    }
+
+    private static string calendar_owner_address (Json.Object o) {
+        if (!o.has_member ("owner"))
+            return "";
+        var owner = o.get_member ("owner");
+        if (owner.get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        var card = owner.get_object ();
+        if (!card.has_member ("emailAddress"))
+            return "";
+        var email = card.get_member ("emailAddress");
+        if (email.get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        return (string_member_or_null (email.get_object (), "address") ?? "").strip ();
+    }
+
+    private static string graph_calendar_color (Json.Object o) {
+        var hex = (string_member_or_null (o, "hexColor") ?? "").strip ();
+        if (hex.length == 6)
+            hex = "#" + hex;
+        if (hex.length == 7 && hex.get_char (0) == '#')
+            return hex.down ();
+        switch ((string_member_or_null (o, "color") ?? "").down ()) {
+        case "lightgreen":
+            return "#498205";
+        case "lightorange":
+            return "#da3b01";
+        case "lightgray":
+        case "lightgrey":
+            return "#767676";
+        case "lightyellow":
+            return "#ffb900";
+        case "lightteal":
+            return "#00b7c3";
+        case "lightpink":
+            return "#e3008c";
+        case "lightbrown":
+            return "#8e562e";
+        case "lightred":
+            return "#d13438";
+        default:
+            return "#0078d4";
+        }
+    }
+
+    private static bool bool_member (Json.Object o, string name, bool fallback) {
+        if (!o.has_member (name) || o.get_member (name) == null || o.get_member (name).is_null ())
+            return fallback;
+        return o.get_boolean_member (name);
+    }
+
+    private static string calendar_prefer () {
+        return "outlook.timezone=\"%s\"".printf (outlook_timezone ());
+    }
+
+    private static string outlook_timezone () {
+        var id = new DateTime.now_local ().get_timezone ().get_identifier ();
+        switch (id) {
+        case "Europe/Rome":
+        case "Europe/Berlin":
+        case "Europe/Amsterdam":
+        case "Europe/Vienna":
+        case "Europe/Zurich":
+        case "Europe/Stockholm":
+        case "Europe/Oslo":
+        case "Europe/Copenhagen":
+        case "Europe/Paris":
+        case "Europe/Madrid":
+        case "Europe/Brussels":
+        case "Europe/Warsaw":
+            return "W. Europe Standard Time";
+        case "Europe/London":
+        case "Europe/Dublin":
+            return "GMT Standard Time";
+        case "America/New_York":
+            return "Eastern Standard Time";
+        case "America/Chicago":
+            return "Central Standard Time";
+        case "America/Denver":
+            return "Mountain Standard Time";
+        case "America/Los_Angeles":
+            return "Pacific Standard Time";
+        default:
+            return "UTC";
+        }
+    }
+
+    private static BookContact? gal_contact_from_json (Json.Object o) {
+        var mail = (string_member_or_null (o, "mail") ?? "").strip ();
+        var upn = (string_member_or_null (o, "userPrincipalName") ?? "").strip ();
+        var email = mail;
+        if (email.length == 0 && !upn.down ().contains ("#ext#"))
+            email = upn;
+        if (email.index_of_char ('@') <= 0)
+            return null;
+        var contact = new BookContact () {
+            id = string_member_or_null (o, "id") ?? "",
+            name = (string_member_or_null (o, "displayName") ?? "").strip (),
+            given_name = (string_member_or_null (o, "givenName") ?? "").strip (),
+            surname = (string_member_or_null (o, "surname") ?? "").strip (),
+            email = email,
+        };
+        contact.split_name_if_needed ();
+        if (contact.name.length == 0)
+            contact.join_name ();
+        if (contact.name.length == 0)
+            contact.name = email;
+        return contact;
+    }
+
+    private static BookContact? book_contact_from_json (Json.Object o) {
+        var contact = new BookContact () {
+            id = string_member_or_null (o, "id") ?? "",
+            name = (string_member_or_null (o, "displayName") ?? "").strip (),
+            given_name = (string_member_or_null (o, "givenName") ?? "").strip (),
+            surname = (string_member_or_null (o, "surname") ?? "").strip (),
+            company = (string_member_or_null (o, "companyName") ?? "").strip (),
+            job_title = (string_member_or_null (o, "jobTitle") ?? "").strip (),
+            department = (string_member_or_null (o, "department") ?? "").strip (),
+            notes = (string_member_or_null (o, "personalNotes") ?? "").strip (),
+            address = format_postal_address (o, "businessAddress"),
+        };
+        read_contact_channels (contact, o);
+        read_categories (contact, o);
+        contact.split_name_if_needed ();
+        if (contact.name.length == 0)
+            contact.join_name ();
+        if (contact.name.length == 0 && contact.email.length == 0
+            && contact.phone.length == 0 && contact.company.length == 0)
+            return null;
+        if (contact.name.length == 0)
+            contact.name = contact.email.length > 0 ? contact.email : contact.phone;
+        return contact;
+    }
+
+    private static void read_contact_channels (BookContact contact, Json.Object o) {
+        var emails = new GenericArray<string> ();
+        if (o.has_member ("emailAddresses")
+            && o.get_member ("emailAddresses") != null
+            && !o.get_member ("emailAddresses").is_null ()) {
+            foreach (var en in o.get_array_member ("emailAddresses").get_elements ()) {
+                if (en.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var addr = (string_member_or_null (en.get_object (), "address") ?? "").strip ();
+                if (addr.length > 0)
+                    emails.add (addr);
+            }
+        }
+        if (emails.length > 0)
+            contact.email = emails[0];
+        for (uint i = 1; i < emails.length; i++)
+            contact.add_detail ("email", emails[i]);
+
+        var phones = new GenericArray<string> ();
+        var mobile = (string_member_or_null (o, "mobilePhone") ?? "").strip ();
+        if (mobile.length > 0)
+            phones.add (mobile);
+        append_phone_array (phones, o, "businessPhones");
+        append_phone_array (phones, o, "homePhones");
+        if (phones.length > 0)
+            contact.phone = phones[0];
+        for (uint i = 1; i < phones.length; i++)
+            contact.add_detail ("phone", phones[i]);
+    }
+
+    private static void read_categories (BookContact contact, Json.Object o) {
+        if (!o.has_member ("categories") || o.get_member ("categories") == null
+            || o.get_member ("categories").is_null ())
+            return;
+        if (o.get_member ("categories").get_node_type () != Json.NodeType.ARRAY)
+            return;
+        foreach (var node in o.get_array_member ("categories").get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.VALUE)
+                continue;
+            contact.add_category (node.get_string () ?? "");
+        }
+    }
+
+    private static void append_phone_array (GenericArray<string> into, Json.Object o, string name) {
+        if (!o.has_member (name) || o.get_member (name) == null || o.get_member (name).is_null ())
+            return;
+        if (o.get_member (name).get_node_type () != Json.NodeType.ARRAY)
+            return;
+        foreach (var node in o.get_array_member (name).get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.VALUE)
+                continue;
+            var text = (node.get_string () ?? "").strip ();
+            if (text.length == 0)
+                continue;
+            var known = false;
+            for (uint i = 0; i < into.length; i++) {
+                if (into[i] == text) {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known)
+                into.add (text);
+        }
+    }
+
+    /**
+     * Create or update one personal contact. folder_id empty uses the
+     * default Contacts folder. An empty id creates; otherwise PATCH.
+     */
+    public BookContact save_book_contact_sync (
+        string folder_id,
+        BookContact contact,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var json = book_contact_to_json (contact);
+        if (contact.id.length == 0) {
+            string url;
+            if (folder_id.length == 0)
+                url = "https://graph.microsoft.com/v1.0/me/contacts";
+            else
+                url = "https://graph.microsoft.com/v1.0/me/contactFolders/%s/contacts".printf (
+                    Uri.escape_string (folder_id, null, false)
+                );
+            var created = post_json_object_sync (url, json, cancellable);
+            return book_contact_from_json (created) ?? contact;
+        }
+        var url = "https://graph.microsoft.com/v1.0/me/contacts/%s".printf (
+            Uri.escape_string (contact.id, null, false)
+        );
+        patch_json_sync (url, json, cancellable);
+        return contact;
+    }
+
+    public void delete_book_contact_sync (
+        string contact_id,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/contacts/%s".printf (
+            Uri.escape_string (contact_id, null, false)
+        );
+        request_json_sync ("DELETE", url, null, cancellable);
+    }
+
+    private static Json.Object email_json (string address, string name) {
+        var eo = new Json.Object ();
+        eo.set_string_member ("address", address);
+        if (name.length > 0)
+            eo.set_string_member ("name", name);
+        return eo;
+    }
+
+    private static string book_contact_to_json (BookContact contact) {
+        var obj = new Json.Object ();
+        contact.split_name_if_needed ();
+        contact.join_name ();
+        var name = contact.name.strip ();
+        obj.set_string_member ("displayName", name);
+        obj.set_string_member ("givenName", contact.given_name.strip ());
+        obj.set_string_member ("surname", contact.surname.strip ());
+        obj.set_string_member ("companyName", contact.company.strip ());
+        obj.set_string_member ("jobTitle", contact.job_title.strip ());
+        obj.set_string_member ("department", contact.department.strip ());
+        obj.set_string_member ("personalNotes", contact.notes.strip ());
+        obj.set_string_member ("mobilePhone", contact.phone.strip ());
+        var emails = new Json.Array ();
+        if (contact.email.strip ().length > 0)
+            emails.add_object_element (email_json (contact.email.strip (), name));
+        var phones = new Json.Array ();
+        if (contact.details != null) {
+            for (uint i = 0; i < contact.details.length; i++) {
+                var detail = contact.details[i];
+                var value = detail.value.strip ();
+                if (value.length == 0)
+                    continue;
+                if (detail.label == "email")
+                    emails.add_object_element (email_json (value, name));
+                else if (detail.label == "phone")
+                    phones.add_string_element (value);
+            }
+        }
+        obj.set_array_member ("emailAddresses", emails);
+        obj.set_array_member ("businessPhones", phones);
+        var categories = new Json.Array ();
+        for (uint i = 0; i < contact.categories.length; i++) {
+            var tag = contact.categories[i].strip ();
+            if (tag.length > 0)
+                categories.add_string_element (tag);
+        }
+        obj.set_array_member ("categories", categories);
+        if (contact.address.strip ().length > 0) {
+            var postal = new Json.Object ();
+            postal.set_string_member ("street", contact.address.strip ());
+            obj.set_object_member ("businessAddress", postal);
+        }
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (obj);
+        var gen = new Json.Generator ();
+        gen.set_root (node);
+        return gen.to_data (null);
+    }
+
+    private static string format_postal_address (Json.Object o, string member) {
+        if (!o.has_member (member) || o.get_member (member) == null || o.get_member (member).is_null ())
+            return "";
+        if (o.get_member (member).get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        var postal = o.get_object_member (member);
+        string[] keys = { "street", "city", "state", "postalCode", "countryOrRegion" };
+        var parts = new GenericArray<string> ();
+        foreach (var key in keys) {
+            var value = (string_member_or_null (postal, key) ?? "").strip ();
+            if (value.length > 0)
+                parts.add (value);
+        }
+        if (parts.length == 0)
+            return "";
+        var joined = new StringBuilder ();
+        for (uint i = 0; i < parts.length; i++) {
+            if (i > 0)
+                joined.append (", ");
+            joined.append (parts[i]);
+        }
+        return joined.str;
+    }
+
+    private static string first_contact_email (Json.Object o) {
+        if (!o.has_member ("emailAddresses")
+            || o.get_member ("emailAddresses") == null
+            || o.get_member ("emailAddresses").is_null ())
+            return "";
+        foreach (var en in o.get_array_member ("emailAddresses").get_elements ()) {
+            if (en.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var addr = string_member_or_null (en.get_object (), "address");
+            if (addr != null && addr.strip ().length > 0)
+                return addr.strip ();
+        }
+        return "";
+    }
+
+    private static string first_json_string (Json.Object o, string name) {
+        if (!o.has_member (name) || o.get_member (name) == null || o.get_member (name).is_null ())
+            return "";
+        if (o.get_member (name).get_node_type () != Json.NodeType.ARRAY)
+            return "";
+        foreach (var node in o.get_array_member (name).get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.VALUE)
+                continue;
+            var text = node.get_string ();
+            if (text != null && text.strip ().length > 0)
+                return text.strip ();
+        }
+        return "";
     }
 
     /**
@@ -1215,34 +2026,55 @@ public class LetterGraph.Client : Object {
     ) throws GLib.Error {
         file_attachments = new GenericArray<Mail.Attachment> ();
         inline_images = new GenericArray<Mail.InlineImage> ();
-        var url = ("https://graph.microsoft.com/v1.0/me/messages/%s/attachments"
-            + "?$select=id,name,contentType,size,isInline&$top=50").printf (
+        /* No $select: choosing file-only fields makes Graph drop, or reject,
+         * an attached mail (itemAttachment) and the whole list fails. */
+        string? url = ("https://graph.microsoft.com/v1.0/me/messages/%s/attachments?$top=50").printf (
             Uri.escape_string (message_id, null, false)
         );
-        var obj = get_json_sync (url, cancellable);
-        if (!obj.has_member ("value"))
-            return;
-        foreach (var node in obj.get_array_member ("value").get_elements ()) {
+        var pages = 0;
+        while (url != null && url.length > 0 && pages < 5) {
+            pages++;
+            var obj = get_json_sync (url, cancellable);
+            url = string_member_or_null (obj, "@odata.nextLink");
+            if (!obj.has_member ("value"))
+                continue;
+            foreach (var node in obj.get_array_member ("value").get_elements ()) {
             var o = node.get_object ();
             var odata_type = string_member_or_null (o, "@odata.type") ?? "";
-            var is_inline = o.has_member ("isInline") && o.get_boolean_member ("isInline");
             var att_id = string_member_or_null (o, "id");
             var name = string_member_or_null (o, "name") ?? "";
             var mime = string_member_or_null (o, "contentType") ?? "application/octet-stream";
             int64 size = o.has_member ("size") ? o.get_int_member ("size") : 0;
             if (att_id == null || att_id.length == 0)
                 continue;
-            /* referenceAttachment / itemAttachment have no /$value file bytes. */
-            var is_file = odata_type.contains ("fileAttachment")
-                || (!odata_type.contains ("itemAttachment")
-                    && !odata_type.contains ("referenceAttachment")
-                    && !mime.has_prefix ("message/"));
-            if (!is_file)
+            /* A cloud link has no bytes we can store. */
+            if (odata_type.contains ("referenceAttachment"))
                 continue;
 
-            string? content_id = null;
+            /* Attached mails are itemAttachment / message/rfc822. /$value
+             * returns their MIME; a chip is kept even if that GET fails. */
+            if (odata_type.contains ("itemAttachment")
+                || mime.has_prefix ("message/")
+                || name.down ().has_suffix (".eml")) {
+                file_attachments.add (load_item_attachment_sync (
+                    message_id, att_id, name, mime, size, cancellable
+                ));
+                continue;
+            }
+            if (odata_type.length > 0 && !odata_type.contains ("fileAttachment"))
+                continue;
+
+            string? content_id = string_member_or_null (o, "contentId");
+            bool is_inline = o.has_member ("isInline") && o.get_boolean_member ("isInline");
             try {
-                content_id = fetch_attachment_content_id_sync (message_id, att_id, cancellable);
+                string? fetched_id;
+                bool fetched_inline;
+                fetch_attachment_meta_sync (
+                    message_id, att_id, out fetched_id, out fetched_inline, cancellable
+                );
+                if (fetched_id != null && fetched_id.length > 0)
+                    content_id = fetched_id;
+                is_inline = fetched_inline;
             } catch (Error e) {
                 warning ("Graph attachment meta “%s”: %s", name, e.message);
             }
@@ -1254,13 +2086,12 @@ public class LetterGraph.Client : Object {
                 warning ("Graph attachment $value “%s”: %s", name.length > 0 ? name : att_id, e.message);
             }
 
-            var want_inline = is_inline
-                || (content_id != null && content_id.length > 0
-                    && mime.has_prefix ("image/"));
-            if (want_inline && content_id != null && content_id.length > 0
-                && data.get_size () > 0) {
+            /* A JPG/PNG file stays a chip. Only a real inline part (signature
+             * logo, pasted image) is held for cid: rewrite. */
+            var cid = content_id != null ? strip_content_id (content_id) : "";
+            if (is_inline && cid.length > 0 && data.get_size () > 0) {
                 inline_images.add (new Mail.InlineImage () {
-                    cid = strip_content_id (content_id),
+                    cid = cid,
                     mime_type = mime,
                     data = data,
                 });
@@ -1274,10 +2105,142 @@ public class LetterGraph.Client : Object {
                 mime_type = mime,
                 data = data,
                 size_bytes = size > 0 ? size : (int64) data.get_size (),
-                content_id = content_id,
+                content_id = cid.length > 0 ? cid : null,
                 inline_part = is_inline,
             });
+            }
         }
+    }
+
+    private Mail.Attachment load_item_attachment_sync (
+        string message_id,
+        string attachment_id,
+        string name,
+        string mime,
+        int64 size,
+        Cancellable? cancellable
+    ) {
+        Bytes data = new Bytes ({});
+        try {
+            data = fetch_attachment_bytes_sync (
+                message_id, attachment_id, cancellable, "message/rfc822"
+            );
+        } catch (Error e) {
+            warning (
+                "Graph item attachment $value “%s”: %s",
+                name.length > 0 ? name : attachment_id,
+                e.message
+            );
+            try {
+                data = mime_from_item_attachment (message_id, attachment_id, cancellable);
+            } catch (Error e2) {
+                warning (
+                    "Graph item attachment expand “%s”: %s",
+                    name.length > 0 ? name : attachment_id,
+                    e2.message
+                );
+            }
+        }
+        if (name.length == 0)
+            name = _("Forwarded message");
+        if (!mime.has_prefix ("message/"))
+            mime = "message/rfc822";
+        return new Mail.Attachment () {
+            filename = name,
+            mime_type = mime,
+            data = data,
+            size_bytes = size > 0 ? size : (int64) data.get_size (),
+        };
+    }
+
+    /* Fallback when /$value is refused: the expanded item is enough to open
+     * the attached mail’s text in the EML viewer. */
+    private Bytes mime_from_item_attachment (
+        string message_id,
+        string attachment_id,
+        Cancellable? cancellable
+    ) throws GLib.Error {
+        var url = ("https://graph.microsoft.com/v1.0/me/messages/%s/attachments/%s"
+            + "?$expand=microsoft.graph.itemAttachment/item").printf (
+            Uri.escape_string (message_id, null, false),
+            Uri.escape_string (attachment_id, null, false)
+        );
+        var o = get_json_sync (url, cancellable);
+        if (!o.has_member ("item")
+            || o.get_member ("item").get_node_type () != Json.NodeType.OBJECT)
+            return new Bytes ({});
+        return rfc822_from_graph_item (o.get_object_member ("item"));
+    }
+
+    private static Bytes rfc822_from_graph_item (Json.Object item) {
+        var subject = (string_member_or_null (item, "subject") ?? "").replace ("\r", " ").replace ("\n", " ");
+        var body = "";
+        var html = false;
+        if (item.has_member ("body")
+            && item.get_member ("body").get_node_type () == Json.NodeType.OBJECT) {
+            var b = item.get_object_member ("body");
+            body = string_member_or_null (b, "content") ?? "";
+            var kind = (string_member_or_null (b, "contentType") ?? "").down ();
+            html = kind.contains ("html");
+        }
+        var mime = new StringBuilder ();
+        mime.append ("MIME-Version: 1.0\r\n");
+        mime.append ("Subject: ").append (subject).append ("\r\n");
+        var from = graph_recipient_line (item, "from");
+        if (from.length == 0)
+            from = graph_recipient_line (item, "sender");
+        if (from.length > 0)
+            mime.append ("From: ").append (from).append ("\r\n");
+        var to = graph_recipient_line (item, "toRecipients");
+        if (to.length > 0)
+            mime.append ("To: ").append (to).append ("\r\n");
+        var cc = graph_recipient_line (item, "ccRecipients");
+        if (cc.length > 0)
+            mime.append ("Cc: ").append (cc).append ("\r\n");
+        var when = string_member_or_null (item, "sentDateTime")
+            ?? string_member_or_null (item, "receivedDateTime");
+        if (when != null && when.length > 0)
+            mime.append ("Date: ").append (when).append ("\r\n");
+        mime.append ("Content-Type: text/%s; charset=utf-8\r\n".printf (html ? "html" : "plain"));
+        mime.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
+        mime.append (body);
+        return new Bytes (mime.str.data);
+    }
+
+    private static string graph_recipient_line (Json.Object item, string field) {
+        if (!item.has_member (field))
+            return "";
+        var member = item.get_member (field);
+        if (member.get_node_type () == Json.NodeType.OBJECT) {
+            var o = member.get_object ();
+            if (o.has_member ("emailAddress")
+                && o.get_member ("emailAddress").get_node_type () == Json.NodeType.OBJECT)
+                return graph_email (o.get_object_member ("emailAddress"));
+            return "";
+        }
+        if (member.get_node_type () != Json.NodeType.ARRAY)
+            return "";
+        var builder = new StringBuilder ();
+        foreach (var node in member.get_array ().get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var o = node.get_object ();
+            if (!o.has_member ("emailAddress")
+                || o.get_member ("emailAddress").get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            if (builder.len > 0)
+                builder.append (", ");
+            builder.append (graph_email (o.get_object_member ("emailAddress")));
+        }
+        return builder.str;
+    }
+
+    private static string graph_email (Json.Object email) {
+        var addr = (string_member_or_null (email, "address") ?? "").replace ("\r", "").replace ("\n", "");
+        var name = (string_member_or_null (email, "name") ?? "").replace ("\r", " ").replace ("\n", " ");
+        if (name.length > 0 && addr.length > 0)
+            return "%s <%s>".printf (name, addr);
+        return addr.length > 0 ? addr : name;
     }
 
     /** Chip-only convenience (no cid split) — prefer fetch_message_parts_sync. */
@@ -1291,9 +2254,11 @@ public class LetterGraph.Client : Object {
         return files;
     }
 
-    private string? fetch_attachment_content_id_sync (
+    private void fetch_attachment_meta_sync (
         string message_id,
         string attachment_id,
+        out string? content_id,
+        out bool is_inline,
         Cancellable? cancellable
     ) throws GLib.Error {
         var url = "https://graph.microsoft.com/v1.0/me/messages/%s/attachments/%s".printf (
@@ -1301,7 +2266,8 @@ public class LetterGraph.Client : Object {
             Uri.escape_string (attachment_id, null, false)
         );
         var o = get_json_sync (url, cancellable);
-        return strip_content_id (string_member_or_null (o, "contentId"));
+        content_id = strip_content_id (string_member_or_null (o, "contentId"));
+        is_inline = o.has_member ("isInline") && o.get_boolean_member ("isInline");
     }
 
     private static string strip_content_id (string? cid) {
@@ -1320,7 +2286,8 @@ public class LetterGraph.Client : Object {
     private Bytes fetch_attachment_bytes_sync (
         string message_id,
         string attachment_id,
-        Cancellable? cancellable
+        Cancellable? cancellable,
+        string accept = "*/*"
     ) throws GLib.Error {
         var url = "https://graph.microsoft.com/v1.0/me/messages/%s/attachments/%s/$value".printf (
             Uri.escape_string (message_id, null, false),
@@ -1328,7 +2295,7 @@ public class LetterGraph.Client : Object {
         );
         var msg = new Soup.Message ("GET", url);
         msg.request_headers.append ("Authorization", "Bearer " + this.access_token);
-        msg.request_headers.append ("Accept", "*/*");
+        msg.request_headers.append ("Accept", accept);
         Bytes? bytes = null;
         Error? err = null;
         var loop = new MainLoop ();
@@ -1448,16 +2415,27 @@ public class LetterGraph.Client : Object {
         return get_json_sync_full (url, true, cancellable);
     }
 
+    private Json.Object get_json_sync_prefer (
+        string url,
+        string prefer,
+        Cancellable? cancellable
+    ) throws GLib.Error {
+        return get_json_sync_full (url, false, cancellable, prefer);
+    }
+
     private Json.Object get_json_sync_full (
         string url,
         bool eventual,
-        Cancellable? cancellable
+        Cancellable? cancellable,
+        string? prefer = null
     ) throws GLib.Error {
         var msg = new Soup.Message ("GET", url);
         msg.request_headers.append ("Authorization", "Bearer " + this.access_token);
         msg.request_headers.append ("Accept", "application/json");
         if (eventual)
             msg.request_headers.append ("ConsistencyLevel", "eventual");
+        if (prefer != null && prefer.length > 0)
+            msg.request_headers.append ("Prefer", prefer);
 
         Bytes? bytes = null;
         Error? err = null;

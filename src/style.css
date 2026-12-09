@@ -1100,6 +1100,321 @@ text.mail-search-input:focus-within {
   padding: 6px 8px;
 }
 
+.contacts-column-header {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+}
+
+.contacts-person-name {
+  font-weight: 600;
+}
+
+.contact-heart-on {
+  color: var(--accent-color);
+}
+
+.contacts-header-search {
+  min-width: 180px;
+}
+
+.contacts-menu-item {
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+
+/* Sidebar rows paint their labels bold; the popover lives inside the row. */
+list.navigation-sidebar popover.contacts-menu label,
+list.contacts-list popover.contacts-menu label,
+popover.contacts-menu label {
+  font-weight: 400;
+}
+
+list.navigation-sidebar row.contact-book-row button.contact-book-star {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px;
+  margin: 0;
+  opacity: 0;
+  background: none;
+  box-shadow: none;
+}
+
+list.navigation-sidebar row.contact-book-row:hover button.contact-book-star,
+list.navigation-sidebar row.contact-book-row button.contact-book-star.contact-book-star-on {
+  opacity: 1;
+}
+
+list.navigation-sidebar row.contact-book-row button.contact-book-star.contact-book-star-on {
+  color: var(--accent-color);
+}
+
+button.contact-avatar-button {
+  padding: 0;
+  min-width: 96px;
+  min-height: 96px;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+}
+
+button.contact-avatar-button:hover,
+button.contact-avatar-button:active {
+  background: none;
+  box-shadow: none;
+}
+
+button.contact-add-field {
+  color: var(--accent-color);
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+}
+
+button.contact-add-field:hover {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+}
+
+.contact-tag {
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  color: var(--accent-color);
+  border-radius: 999px;
+  padding: 2px 2px 2px 10px;
+}
+
+button.contact-tag-remove {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  color: var(--accent-color);
+}
+
+button.contact-tag-suggestion {
+  padding: 2px 10px;
+  color: var(--accent-color);
+}
+
+.contact-tag-icon {
+  color: var(--accent-color);
+}
+
+image.contact-picture-edit {
+  color: color-mix(in srgb, var(--window-fg-color) 70%, transparent);
+}
+
+label.contact-badge {
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  color: var(--accent-color);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+button.contact-face-tile {
+  padding: 6px;
+  min-width: 96px;
+  min-height: 96px;
+  border-radius: 18px;
+  background: none;
+  box-shadow: none;
+}
+
+button.contact-face-tile:hover {
+  background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+}
+
+button.contact-face-tile.contact-face-on {
+  background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+.calendar-mini-frame {
+  margin: 8px 12px 8px;
+  border-radius: 0 0 12px 12px;
+}
+
+calendar.calendar-mini {
+  background: transparent;
+  border: none;
+  margin: 0;
+  border-radius: 0 0 12px 12px;
+}
+
+button.calendar-span {
+  margin-start: 2px;
+  margin-end: 2px;
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+
+button.calendar-span:checked {
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  color: var(--accent-color);
+}
+
+.calendar-canvas,
+.calendar-range,
+.calendar-week {
+  background: var(--view-bg-color);
+}
+
+label.calendar-range-title {
+  font-weight: 700;
+  font-size: 1.7rem;
+}
+
+button.calendar-nav {
+  border-radius: 99px;
+  min-height: 32px;
+  padding: 0 12px;
+  background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+}
+
+button.calendar-nav.circular {
+  min-width: 32px;
+  padding: 0;
+}
+
+.calendar-week-head,
+.calendar-allday {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 14%, transparent);
+}
+
+.calendar-allday {
+  background: color-mix(in srgb, var(--window-fg-color) 4%, var(--view-bg-color));
+  min-height: 28px;
+}
+
+.calendar-week-head {
+  min-height: 0;
+}
+
+.calendar-vline {
+  background: color-mix(in srgb, var(--window-fg-color) 28%, transparent);
+  min-width: 1px;
+}
+
+.contacts-header-search {
+  max-width: 280px;
+}
+
+.calendar-hour-slot {
+  border-top: 1px solid color-mix(in srgb, var(--window-fg-color) 14%, transparent);
+  background-color: var(--view-bg-color);
+  background-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(50% - 0.5px),
+    color-mix(in srgb, var(--window-fg-color) 8%, transparent) calc(50% - 0.5px),
+    color-mix(in srgb, var(--window-fg-color) 8%, transparent) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.calendar-hour-slot.calendar-hour-today {
+  background-color: color-mix(in srgb, var(--error-color) 5%, var(--view-bg-color));
+}
+
+.calendar-allday .calendar-week-today {
+  background: color-mix(in srgb, var(--error-color) 7%, transparent);
+}
+
+label.calendar-today-badge {
+  background: var(--error-color);
+  color: white;
+  font-weight: 700;
+  border-radius: 99px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 1px 4px;
+}
+
+.calendar-now-line {
+  background: var(--error-color);
+  min-height: 2px;
+}
+
+label.calendar-now-badge {
+  background: var(--error-color);
+  color: white;
+  font-weight: 700;
+  font-size: 0.7rem;
+  border-radius: 99px;
+  padding: 1px 6px;
+}
+
+button.calendar-block {
+  padding: 1px 4px;
+  border-radius: 6px;
+  min-height: 0;
+}
+
+.calendar-agenda-day {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+}
+
+.calendar-agenda-row {
+  border-top: 1px solid color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+  padding: 2px 0;
+}
+
+.calendar-grid .calendar-day {
+  background: var(--view-bg-color);
+  border-radius: 0;
+}
+
+.calendar-swatch {
+  border-radius: 99px;
+  min-width: 12px;
+  min-height: 12px;
+}
+
+.calendar-bar {
+  border-radius: 99px;
+  min-width: 4px;
+}
+
+button.calendar-pill {
+  border-radius: 6px;
+  padding: 0 6px;
+  min-height: 0;
+}
+
+button.calendar-event {
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+
+.calendar-day {
+  border-radius: 10px;
+  padding: 2px;
+}
+
+.calendar-day-on {
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+
+.calendar-today {
+  color: var(--accent-color);
+  font-weight: 700;
+}
+
+button.calendar-star-on {
+  color: var(--accent-color);
+}
+
+.calendar-grid {
+  background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+}
+
+.contacts-list button.circular {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+
+.contacts-list row {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 6%, transparent);
+}
+
 /* Quiet idle update check — red dot on the native header MenuButton. */
 menubutton.has-update-badge > button {
   background-image: radial-gradient(

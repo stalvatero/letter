@@ -9,3 +9,6 @@ namespace Config {
     public const string VERSION;
     public const string PROFILE;
 }
+
+[CCode (cheader_filename = "week-start.h", cname = "letter_first_weekday")]
+public int letter_first_weekday ();

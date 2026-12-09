@@ -71,8 +71,12 @@ mail_sources = files(
   'search-field.vala',
   'contact-store.vala',
   'contact-picker.vala',
+  'contacts-view.vala',
+  'contact-card.vala',
+  'avatar-picker.vala',
   'collected-addresses-dialog.vala',
   'calendar-store.vala',
+  'calendar-view.vala',
   'invitation-bar.vala',
   'preferences-dialog.vala',
   'appearance-chrome.vala',
@@ -85,6 +89,7 @@ mail_sources = files(
   'format-toolbar.vala',
   'theme-selector.vala',
   'utils.vala',
+  'week-start.c',
 )
 
 executable(
