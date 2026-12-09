@@ -1,18 +1,13 @@
-identity_spike_deps = [
-  dependency('glib-2.0', version: '>= 2.80'),
-  dependency('gio-2.0', version: '>= 2.80'),
-  dependency('json-glib-1.0', version: '>= 1.6'),
-  dependency('libsecret-1', version: '>= 0.20'),
-]
-
+# The Identity catalog now reaches into IdentityOAuth (Graph scopes, token
+# refresh) and Utils, so the spike links the same sources as the app.
 executable(
   'letter-identity-spike',
-  files(
-    'main.vala',
-    meson.project_source_root() / 'src' / 'account.vala',
-    meson.project_source_root() / 'src' / 'identity-catalog.vala',
-    meson.project_source_root() / 'src' / 'identity-secrets.vala',
-  ),
-  dependencies: identity_spike_deps,
+  mail_sources + files('main.vala'),
+  mail_resources,
+  dependencies: mail_deps,
+  include_directories: config_h_dir,
+  vala_args: [
+    '--gresourcesdir', meson.project_build_root() / 'src',
+  ],
   install: false,
 )

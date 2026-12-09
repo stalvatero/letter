@@ -3,6 +3,7 @@ test_provider = executable(
   [
     meson.project_source_root() / 'src' / 'config.vapi',
     meson.project_source_root() / 'src' / 'account.vala',
+    'test-utils-stubs.vala',
     'test-provider.vala',
   ],
   dependencies: [
@@ -22,6 +23,7 @@ test_threading = executable(
     meson.project_source_root() / 'src' / 'account.vala',
     meson.project_source_root() / 'src' / 'conversation.vala',
     'test-threading-stubs.vala',
+    'test-utils-stubs.vala',
     'test-threading.vala',
   ],
   dependencies: [
@@ -60,6 +62,7 @@ test_rows = executable(
     meson.project_source_root() / 'src' / 'account-row.vala',
     meson.project_source_root() / 'src' / 'conversation.vala',
     'test-threading-stubs.vala',
+    'test-utils-stubs.vala',
     'test-rows.vala',
   ],
   dependencies: [
@@ -83,6 +86,7 @@ test_important_cache = executable(
     meson.project_source_root() / 'src' / 'config.vapi',
     meson.project_source_root() / 'src' / 'account.vala',
     meson.project_source_root() / 'src' / 'header-list-policy.vala',
+    'test-utils-stubs.vala',
     'test-important-cache.vala',
   ],
   dependencies: [
@@ -100,7 +104,7 @@ in_memory_settings_env = environment({
   'GSETTINGS_SCHEMA_DIR': meson.project_build_root() / 'data',
 })
 
-foreach name : ['content-policy', 'remote-content', 'text-replace']
+foreach name : ['account-avatars', 'content-policy', 'remote-content', 'text-replace']
   test(
     name,
     executable(
@@ -116,28 +120,3 @@ foreach name : ['content-policy', 'remote-content', 'text-replace']
     env: in_memory_settings_env,
   )
 endforeach
-
-test_account_avatars = executable(
-  'test-account-avatars',
-  [
-    meson.project_source_root() / 'src' / 'config.vapi',
-    meson.project_source_root() / 'src' / 'account.vala',
-    meson.project_source_root() / 'src' / 'account-avatars.vala',
-    'test-account-avatars.vala',
-  ],
-  dependencies: [
-    glib_dep,
-    gtk_dep,
-    eds_dep,
-    goa_dep,
-    soup_dep,
-    json_glib_dep,
-  ],
-  include_directories: config_h_dir,
-)
-
-test(
-  'account-avatars',
-  test_account_avatars,
-  env: in_memory_settings_env,
-)
