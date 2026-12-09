@@ -8,6 +8,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     /* Newest N headers for a brief tip. Until-done walks the rest in chunks. */
     public const uint LIST_HEADER_CAP = 2500;
     public const uint LIST_HEADER_CHUNK = 500;
+    /* First screen of a cold folder. The rest of the walk follows in larger slices. */
+    public const uint LIST_HEADER_PREVIEW = 40;
     /* Per align call (until-done): 4×500 so Window can paint/save between slices. */
     public const uint LIST_HEADER_UNTIL_DONE_SLICES = 4;
 
@@ -330,12 +332,12 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                         incomplete = true;
                         break;
                     }
-                    uint from_seq = to_seq > LIST_HEADER_CHUNK
-                        ? to_seq - LIST_HEADER_CHUNK + 1
-                        : tip_from;
+                    uint span = listed.length == 0 ? LIST_HEADER_PREVIEW : LIST_HEADER_CHUNK;
+                    uint from_seq = to_seq > span ? to_seq - span + 1 : tip_from;
                     if (from_seq < tip_from)
                         from_seq = tip_from;
                     append_header_range (client, folder, from_seq, to_seq, listed, cancellable);
+                    preview_headers (account, folder, listed);
                     if (from_seq <= tip_from)
                         break;
                     to_seq = from_seq - 1;
@@ -372,14 +374,14 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     set_header_walk_to_seq (walk_key, to_seq);
                     break;
                 }
-                uint from_seq = to_seq > LIST_HEADER_CHUNK
-                    ? to_seq - LIST_HEADER_CHUNK + 1
-                    : 1;
+                uint span = accum.length == 0 ? LIST_HEADER_PREVIEW : LIST_HEADER_CHUNK;
+                uint from_seq = to_seq > span ? to_seq - span + 1 : 1;
                 var slice = new GenericArray<Message> ();
                 append_header_range (client, folder, from_seq, to_seq, slice, cancellable);
                 fetched_this_call += slice.length;
                 accum = merge_tip_into_previous (accum, slice);
                 this.header_walk_accum.set (walk_key, accum);
+                preview_headers (account, folder, accum);
                 slices++;
                 if (from_seq <= 1) {
                     to_seq = 0;
@@ -432,6 +434,16 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             return accum;
         }
         return this.header_walk_accum.get (walk_key);
+    }
+
+    private void preview_headers (Account account, Folder folder, GenericArray<Message> listed) {
+        if (listed.length == 0)
+            return;
+        var snapshot = copy_message_array (listed);
+        Idle.add (() => {
+            this.headers_arrived (account, folder, snapshot);
+            return Source.REMOVE;
+        });
     }
 
     private static GenericArray<Message> copy_message_array (GenericArray<Message> source) {
@@ -2303,7 +2315,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         });
 
         /* Cache-first: paint Sent immediately (Window.on_message_sent). */
-        var local_uid = "local-sent-%lld".printf (new DateTime.now_utc ().to_unix ());
+        var local_uid = "local-sent-%lld".printf (get_real_time ());
         var sent = message_from_outgoing_rfc822 (
             local_uid, rfc822, identity, to, cc, subject, body, attachments, reply_of,
             high_priority, true, true
@@ -2420,7 +2432,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
 
         /* Cache-first: always return a local draft so compose can close.
          * Server APPEND runs with a wall-clock timeout in the background. */
-        var local_uid = "local-draft-%lld".printf (new DateTime.now_utc ().to_unix ());
+        var local_uid = "local-draft-%lld".printf (get_real_time ());
         var draft = message_from_outgoing_rfc822 (
             local_uid, rfc822, identity, to, cc, subject, body, attachments, reply_of,
             high_priority, true, true
@@ -2791,13 +2803,9 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             ? identity.name
             : identity.address;
         var to_disp = to.strip ();
-        uint64[] refs = {};
-        if (reply_of != null && reply_of.message_id != null && reply_of.message_id.length > 0) {
-            var rh = MailSession.hash_message_id_raw (angle_msgid (reply_of.message_id));
-            if (rh != 0)
-                refs = { rh };
-        }
-        return new Message () {
+        var in_reply = header_value (hdrs, "in-reply-to");
+        var references = header_value (hdrs, "references");
+        var sent = new Message () {
             uid = uid,
             subject = subj,
             from = from_disp,
@@ -2812,8 +2820,15 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             has_attachment = attachments != null && attachments.length > 0,
             important = high_priority,
             msgid_hash = MailSession.hash_message_id_raw (msgid),
-            msgid_refs = refs,
+            msgid_refs = MailSession.msgid_refs_from_raw_headers (in_reply, references),
+            conversation_key = MailSession.conversation_key_from_raw_headers (
+                header_value (hdrs, "conversation-id"),
+                header_value (hdrs, "x-gm-thrid"),
+                header_value (hdrs, "thread-index")
+            ),
         };
+        MailSession.apply_reply_thread (sent, reply_of);
+        return sent;
     }
 
     public async void reset_account_storage (Account account) throws Error {
@@ -3530,7 +3545,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 continue;
             if (message.msgid_hash != 0 && live_has_msgid (live, message.msgid_hash))
                 continue;
-            if (live_has_outgoing_send (live, message))
+            if (live_has_outgoing_send (live, previous, message))
                 continue;
             live.add (message);
             added = true;
@@ -3541,9 +3556,17 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return live;
     }
 
-    private static bool live_has_outgoing_send (GenericArray<Message> live, Message candidate) {
+    private static bool live_has_outgoing_send (
+        GenericArray<Message> live,
+        GenericArray<Message> locals,
+        Message candidate
+    ) {
         for (uint i = 0; i < live.length; i++) {
-            if (Conversation.same_outgoing_send (live[i], candidate))
+            if (candidate.msgid_hash != 0
+                && candidate.msgid_hash == live[i].msgid_hash
+                && !live[i].is_placeholder)
+                return true;
+            if (Conversation.server_replaces_local (candidate, live[i], locals, live))
                 return true;
         }
         return false;
@@ -3623,12 +3646,17 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         string time_tok;
         string? tz_tok = null;
 
-        /* asctime: Thu Sep 08 10:27:43 CEST 2016  (no comma after weekday) */
+        /* asctime: Thu Sep 08 10:27:43 CEST 2016  (weekday, month, day…).
+         * RFC after the optional weekday: 09 Dec 2026 03:10:37 -0600.
+         * Both start with a non-month token then a month, so the day in the
+         * third slot must be 1–31 — a four-digit year means RFC. */
+        int third = int.parse (tokens[2]);
         if (mail_month_number (tokens[0]) == 0
             && tokens.length >= 5
-            && mail_month_number (tokens[1]) > 0) {
+            && mail_month_number (tokens[1]) > 0
+            && third >= 1 && third <= 31) {
             month = mail_month_number (tokens[1]);
-            day = int.parse (tokens[2]);
+            day = third;
             time_tok = tokens[3];
             if (tokens.length >= 6) {
                 tz_tok = tokens[4];
@@ -3873,9 +3901,16 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 snippet = promote_western_text (snippet);
             if (snippet == null || snippet.strip ().length == 0)
                 return null;
+        } else if (looks_like_base64_body (raw)) {
+            var decoded = promote_western_text (transfer_decode_preview (raw));
+            /* A plain English sentence is also a base64 alphabet. Decoding it
+             * yields the mojibake that showed up on a just-sent Gmail row.
+             * A real encoded part decodes to words; a PNG does not. */
+            if (!Utils.preview_is_human_text (decoded))
+                return null;
+            snippet = snippet_from_leaf (decoded.strip ());
         } else {
-            var decoded = transfer_decode_preview (raw);
-            decoded = promote_western_text (decoded);
+            var decoded = promote_western_text (transfer_decode_preview (raw));
             snippet = snippet_from_leaf (decoded.strip ());
         }
         if (snippet == null || snippet_is_mime_noise (snippet))
@@ -4084,10 +4119,20 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     private static bool looks_like_base64_body (string text) {
         int n = 0;
         int bad = 0;
+        int run = 0;
+        int longest = 0;
+        bool spaced = false;
         for (int i = 0; i < text.length; i++) {
             unichar c = text[i];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (c == ' ')
+                    spaced = true;
+                if (run > longest)
+                    longest = run;
+                run = 0;
                 continue;
+            }
+            run++;
             n++;
             bool ok = (c >= 'A' && c <= 'Z')
                 || (c >= 'a' && c <= 'z')
@@ -4096,6 +4141,12 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             if (!ok)
                 bad++;
         }
+        if (run > longest)
+            longest = run;
+        /* MIME base64 is long lines. Prose has spaces and short words, and
+         * “This is a test email…” is entirely inside the base64 alphabet. */
+        if (spaced && longest < 48)
+            return false;
         return n >= 48 && bad == 0;
     }
 
@@ -4199,7 +4250,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         if (html != null && html.strip ().length > 0) {
             if (images.length > 0) {
                 inline_token = InlineImagePages.reserve ();
-                display_html = rewrite_cid_refs (html, images, inline_token);
+                display_html = MessageContent.rewrite_cid_html (html, images, inline_token);
             } else {
                 display_html = html;
             }
@@ -4337,7 +4388,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         var filename = mime_filename (headers, ct);
         var is_image = mime_type.has_prefix ("image/");
         var is_cid_image = is_image && cid.length > 0;
-        var is_attachment = disposition.has_prefix ("attachment")
+        var explicit_file = disposition.has_prefix ("attachment");
+        var is_attachment = explicit_file
             || (filename != null && filename.length > 0 && !is_cid_image);
         var is_calendar = mime_type == "text/calendar"
             || mime_type == "application/ics";
@@ -4348,7 +4400,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         if (is_signature)
             return;
 
-        if (is_cid_image) {
+        if (is_cid_image && !explicit_file) {
             var bytes = decode_part_bytes (headers, body);
             if (bytes != null && bytes.get_size () > 0) {
                 images.add (new InlineImage () {
@@ -4465,39 +4517,6 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             sb.append_c (ch);
         }
         return sb.str.strip ();
-    }
-
-    private static string rewrite_cid_refs (
-        string html,
-        GenericArray<InlineImage> images,
-        uint64 token
-    ) {
-        if (token == 0 || images.length == 0)
-            return html;
-        var done = new bool[images.length];
-        var result = html.make_valid ();
-        for (uint n = 0; n < images.length; n++) {
-            uint best = images.length;
-            for (uint i = 0; i < images.length; i++) {
-                if (done[i] || images[i].cid == null || images[i].cid.length == 0)
-                    continue;
-                if (best == images.length || images[i].cid.length > images[best].cid.length)
-                    best = i;
-            }
-            if (best == images.length)
-                break;
-            done[best] = true;
-            var uri = InlineImagePages.uri (token, best);
-            var cid = images[best].cid;
-            result = replace_literal_imap (result, "cid:" + cid, uri);
-            result = replace_literal_imap (result, "CID:" + cid, uri);
-            var unescaped = Uri.unescape_string (cid);
-            if (unescaped != null && unescaped.length > 0 && unescaped != cid) {
-                result = replace_literal_imap (result, "cid:" + unescaped, uri);
-                result = replace_literal_imap (result, "CID:" + unescaped, uri);
-            }
-        }
-        return result;
     }
 
     /* Literal substitute — never Vala string.replace() (GRegex + abort). */

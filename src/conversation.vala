@@ -52,6 +52,15 @@ public class Mail.Conversation : Object {
             }
             if (!same_outgoing_send (existing, message))
                 continue;
+            /* A later send shares the subject. It is not the server copy of
+             * the row already in this conversation. */
+            var msgid_twin = message.msgid_hash != 0
+                && message.msgid_hash == existing.msgid_hash;
+            if (!msgid_twin && message.is_placeholder && !existing.is_placeholder)
+                continue;
+            if (!msgid_twin && existing.is_placeholder && !message.is_placeholder
+                && !server_replaces_local (existing, message, this.messages))
+                continue;
             /* Optimistic move into this folder must win over a leftover
              * source-folder twin (same Message-ID). Otherwise group() drops
              * the destination row until F5. Gmail label twins are not
@@ -330,7 +339,7 @@ public class Mail.Conversation : Object {
             for (int j = 0; j < (int) n; j++) {
                 if (i == j)
                     continue;
-                if (same_outgoing_send (all[i], all[j]))
+                if (outgoing_same_row (all[i], all[j], all))
                     sets.merge (i, j);
             }
         }
@@ -385,7 +394,7 @@ public class Mail.Conversation : Object {
             for (int j = 0; j < (int) n; j++) {
                 if (i == j)
                     continue;
-                if (same_outgoing_send (all[i], all[j]))
+                if (outgoing_same_row (all[i], all[j], all))
                     sets.merge (i, j);
             }
             if (i % 32 == 31) {
@@ -439,8 +448,6 @@ public class Mail.Conversation : Object {
     }
 
     public static bool same_thread (Message a, Message b) {
-        if (same_outgoing_send (a, b))
-            return true;
         if (normalize_subject (a.subject) != normalize_subject (b.subject))
             return false;
         if (a.msgid_hash != 0 && a.msgid_hash == b.msgid_hash)
@@ -526,12 +533,13 @@ public class Mail.Conversation : Object {
             for (uint j = 0; j < messages.length; j++) {
                 if (j == i)
                     continue;
-                if (!same_outgoing_send (messages[i], messages[j]))
+                var twin = messages[i].msgid_hash != 0
+                    && messages[i].msgid_hash == messages[j].msgid_hash
+                    && !is_outgoing_placeholder (messages[j]);
+                if (!twin && !server_replaces_local (messages[i], messages[j], messages))
                     continue;
-                if (!messages[j].is_placeholder || j < i) {
-                    messages.remove_index (i);
-                    break;
-                }
+                messages.remove_index (i);
+                break;
             }
         }
     }
@@ -549,14 +557,98 @@ public class Mail.Conversation : Object {
          * destination local_only row is kept. */
         if (a.msgid_hash != 0 && a.msgid_hash == b.msgid_hash)
             return true;
+        if (!outgoing_date_window (a, b))
+            return false;
+        /* Two optimistic sends are different mails, even in the same minute. */
+        if (a.is_placeholder && b.is_placeholder && (a.uid ?? "") != (b.uid ?? ""))
+            return false;
+        return true;
+    }
+
+    /* True when `server` is the copy that should retire this local send:
+     * closest date, and this local is the earliest row at that distance. */
+    public static bool server_replaces_local (
+        Message local,
+        Message server,
+        GenericArray<Message> peers,
+        GenericArray<Message>? also = null
+    ) {
+        if (!is_outgoing_placeholder (local) || is_outgoing_placeholder (server))
+            return false;
+        if (local.msgid_hash != 0 && local.msgid_hash == server.msgid_hash)
+            return true;
+        if (!outgoing_date_window (local, server))
+            return false;
+        var delta = date_delta (local, server);
+        if (closer_outgoing_pair (local, server, delta, peers))
+            return false;
+        if (also != null && closer_outgoing_pair (local, server, delta, also))
+            return false;
+        return true;
+    }
+
+    private static bool outgoing_same_row (
+        Message a,
+        Message b,
+        GenericArray<Message> peers
+    ) {
+        if (a.msgid_hash != 0 && a.msgid_hash == b.msgid_hash)
+            return true;
+        if (is_outgoing_placeholder (a) && server_replaces_local (a, b, peers))
+            return true;
+        if (is_outgoing_placeholder (b) && server_replaces_local (b, a, peers))
+            return true;
+        return false;
+    }
+
+    private static bool outgoing_date_window (Message a, Message b) {
         if (!a.outgoing || !b.outgoing)
             return false;
         if (!a.is_placeholder && !b.is_placeholder)
             return false;
         if (normalize_subject (a.subject) != normalize_subject (b.subject))
             return false;
-        var delta = a.date > b.date ? a.date - b.date : b.date - a.date;
-        return delta <= 180;
+        return date_delta (a, b) <= 180;
+    }
+
+    private static int64 date_delta (Message a, Message b) {
+        return a.date > b.date ? a.date - b.date : b.date - a.date;
+    }
+
+    private static bool closer_outgoing_pair (
+        Message local,
+        Message server,
+        int64 delta,
+        GenericArray<Message> peers
+    ) {
+        for (uint i = 0; i < peers.length; i++) {
+            var peer = peers[i];
+            if (peer == local || peer == server)
+                continue;
+            if (is_outgoing_placeholder (peer)) {
+                if (!outgoing_date_window (peer, server))
+                    continue;
+                var peer_delta = date_delta (peer, server);
+                if (peer_delta < delta)
+                    return true;
+                if (peer_delta == delta && placeholder_stamp (peer) < placeholder_stamp (local))
+                    return true;
+            } else if (peer.outgoing && !peer.is_placeholder) {
+                if (!outgoing_date_window (local, peer))
+                    continue;
+                if (date_delta (local, peer) < delta)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static int64 placeholder_stamp (Message message) {
+        var uid = message.uid ?? "";
+        var dash = uid.last_index_of_char ('-');
+        if (dash < 0 || dash + 1 >= uid.length)
+            return message.date;
+        return int64.parse (uid.substring (dash + 1));
     }
 
     private static bool hash_in_refs (Message message, uint64 hash) {

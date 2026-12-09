@@ -162,6 +162,7 @@ public class Mail.MessageRow : Gtk.Box {
     private ulong flagged_id;
     private ulong important_id;
     private ulong attachment_id;
+    private ulong preview_id;
 
     private GenericArray<string>? highlight_tokens;
 
@@ -290,6 +291,7 @@ public class Mail.MessageRow : Gtk.Box {
         this.flagged_id = conversation.notify["flagged"].connect (() => apply_conversation ());
         this.important_id = conversation.notify["important"].connect (() => apply_conversation ());
         this.attachment_id = conversation.notify["has-attachment"].connect (() => apply_conversation ());
+        this.preview_id = conversation.notify["preview"].connect (() => apply_conversation ());
     }
 
     public override void dispose () {
@@ -302,11 +304,13 @@ public class Mail.MessageRow : Gtk.Box {
         var flagged = this.flagged_id;
         var important = this.important_id;
         var attachment = this.attachment_id;
+        var preview = this.preview_id;
         var conversation = this.conversation;
         this.unread_id = 0;
         this.flagged_id = 0;
         this.important_id = 0;
         this.attachment_id = 0;
+        this.preview_id = 0;
         this.conversation = null;
         if (unread != 0 && conversation != null && SignalHandler.is_connected (conversation, unread))
             conversation.disconnect (unread);
@@ -316,6 +320,8 @@ public class Mail.MessageRow : Gtk.Box {
             conversation.disconnect (important);
         if (attachment != 0 && conversation != null && SignalHandler.is_connected (conversation, attachment))
             conversation.disconnect (attachment);
+        if (preview != 0 && conversation != null && SignalHandler.is_connected (conversation, preview))
+            conversation.disconnect (preview);
     }
 
     public void apply_seen (bool seen) {
@@ -348,6 +354,8 @@ public class Mail.MessageRow : Gtk.Box {
         this.folder_label.label = folder_name ?? "";
         this.folder_label.visible = folder_name != null && folder_name.length > 0;
         var preview = Utils.sanitize_message_preview (conversation.preview);
+        if (preview != null && !Utils.preview_is_human_text (preview))
+            preview = null;
         set_highlighted (this.preview_label, preview ?? "");
         this.preview_label.visible = preview != null && preview.length > 0;
         this.count_label.label = conversation.messages.length.to_string ();

@@ -739,8 +739,13 @@ public class Mail.SearchField : Gtk.Widget {
         if (scroll)
             height = SUGGEST_MAX_HEIGHT;
 
+        /* Raise the ceiling before the floor. GTK rejects a min above the current max. */
+        if (this.suggest_scrolled.max_content_width < 0 || width > this.suggest_scrolled.max_content_width)
+            this.suggest_scrolled.max_content_width = width;
         this.suggest_scrolled.min_content_width = width;
         this.suggest_scrolled.max_content_width = width;
+        if (this.suggest_scrolled.max_content_height < 0 || height > this.suggest_scrolled.max_content_height)
+            this.suggest_scrolled.max_content_height = height;
         this.suggest_scrolled.min_content_height = height;
         this.suggest_scrolled.max_content_height = height;
         this.suggest_scrolled.vscrollbar_policy = scroll

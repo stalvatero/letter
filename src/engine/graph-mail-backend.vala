@@ -1761,6 +1761,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     ) throws Error {
         GenericArray<Attachment>? files = null;
         GenericArray<InlineImage>? inlines = null;
+        string? fresh_html = null;
+        var refresh_html = (content.html ?? "").contains ("letterimg:");
         Error? fetch_error = null;
         SourceFunc callback = fetch_and_store_graph_parts.callback;
         new Thread<void*> ("letter-graph-att", () => {
@@ -1771,6 +1773,17 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 client.fetch_message_parts_sync (uid, out f, out i, cancellable);
                 files = f;
                 inlines = i;
+                /* letterimg: URLs belong to a previous session. The server
+                 * body still has cid:, which the rewrite can paint. A body
+                 * failure must not drop the attachment list. */
+                if (refresh_html) {
+                    try {
+                        var body = client.fetch_message_body_sync (uid, cancellable);
+                        fresh_html = content_from_graph_body (body).html;
+                    } catch (Error e) {
+                        warning ("GraphMailBackend refresh html: %s", e.message);
+                    }
+                }
             } catch (Error e) {
                 fetch_error = e;
             }
@@ -1786,6 +1799,9 @@ public class Mail.GraphMailBackend : Object, MailBackend {
 
         content.attachments = (files != null && files.length > 0) ? files : null;
         content.inline_images = (inlines != null && inlines.length > 0) ? inlines : null;
+        if (fresh_html != null && fresh_html.length > 0)
+            content.html = fresh_html;
+        content.graph_parts_rev = MessageContent.GRAPH_PARTS_REV;
         persist_attachment_sidecars (account, folder, uid, content);
         drop_attachment_bytes_after_disk (content);
         /* Persist cid: HTML — letterimg: tokens are session-only. */
@@ -2766,7 +2782,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             }
             this.transfer_queue.remove_index (i);
             Error? push_error = null;
-            var failed = new GenericArray<string> ();
+            var gone = new GenericArray<string> ();
+            var retry = new GenericArray<string> ();
             SourceFunc callback = flush_transfer_queue_locked.callback;
             var acc = job.account;
             var dest_id = job.destination.full_name;
@@ -2782,14 +2799,18 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                             else
                                 client.copy_message_sync (uids[u], dest_id, null);
                         } catch (Error e) {
-                            failed.add (uids[u]);
-                            push_error = e;
+                            if (graph_item_gone (e))
+                                gone.add (uids[u]);
+                            else {
+                                retry.add (uids[u]);
+                                push_error = e;
+                            }
                         }
                     }
                 } catch (Error e) {
                     push_error = e;
                     for (uint u = 0; u < uids.length; u++)
-                        failed.add (uids[u]);
+                        retry.add (uids[u]);
                 }
                 Idle.add (() => {
                     callback ();
@@ -2798,29 +2819,39 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 return null;
             });
             yield;
-            if (failed.length > 0) {
-                job.uids = failed;
+            if (gone.length > 0) {
+                /* Same as a flag PATCH: the id is already gone, so retrying
+                 * it every sync blocks every transfer queued behind it. */
+                Utils.sync_log ("graph %s dropped — message gone “%s” → “%s” %u".printf (
+                    delete_original ? "move" : "copy",
+                    job.from.name,
+                    job.destination.name,
+                    gone.length
+                ));
+                transfer_failed (job.account, job.from, gone, "ErrorItemNotFound");
+            }
+            if (retry.length > 0) {
+                job.uids = retry;
                 this.transfer_queue.insert ((int) i, job);
                 warning ("GraphMailBackend %s push: %s".printf (
                     delete_original ? "move" : "copy",
                     push_error != null ? push_error.message : "partial failure"
                 ));
-                var fail_uids = new GenericArray<string> ();
-                for (uint u = 0; u < failed.length; u++)
-                    fail_uids.add (failed[u]);
-                transfer_failed (job.account, job.from, fail_uids,
+                transfer_failed (job.account, job.from, retry,
                     push_error != null ? push_error.message : _("Move failed"));
                 break;
             }
             /* Keep source UIDs retired after a successful Graph move. Tip-merge
              * would otherwise resurrect the pre-move id in the source folder
              * until an until-done walk replaces the Letter index. */
-            Utils.sync_log ("graph %s flushed “%s” → “%s” %u".printf (
-                delete_original ? "move" : "copy",
-                job.from.name,
-                job.destination.name,
-                uids.length
-            ));
+            var moved = uids.length - gone.length;
+            if (moved > 0)
+                Utils.sync_log ("graph %s flushed “%s” → “%s” %u".printf (
+                    delete_original ? "move" : "copy",
+                    job.from.name,
+                    job.destination.name,
+                    moved
+                ));
             try {
                 yield refresh_folder_counts (job.account, job.from, null);
             } catch (Error e) {
@@ -3032,12 +3063,14 @@ public class Mail.GraphMailBackend : Object, MailBackend {
 
         Utils.sync_log ("graph %s ok to=%s".printf (send_via, to));
 
-        var local_uid = "local-sent-%lld".printf (new DateTime.now_utc ().to_unix ());
+        var local_uid = "local-sent-%lld".printf (get_real_time ());
         var sent = message_from_outgoing (
             local_uid, identity, to, cc, subject, body, attachments, reply_of,
             high_priority, true, true
         );
-        var content = content_from_outgoing (local_uid, identity, to, cc, bcc, subject, body, html, attachments);
+        var content = content_from_outgoing (
+            local_uid, identity, to, cc, bcc, subject, body, html, attachments, reply_of
+        );
         this.local_outgoing_bodies.set (local_uid, content);
         try {
             var file = local_outgoing_body_file (account, local_uid);
@@ -3145,7 +3178,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         draft.folder_full_name = drafts.full_name;
 
         var content = content_from_outgoing (
-            server_uid, identity, to, cc, bcc, subject, body, html, attachments
+            server_uid, identity, to, cc, bcc, subject, body, html, attachments, reply_of
         );
         this.local_outgoing_bodies.set (server_uid, content);
         this.body_ram.set (body_key (account, drafts, server_uid), content);
@@ -3487,16 +3520,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             ? identity.name
             : identity.address;
         var to_disp = to.strip ();
-        uint64[] refs = {};
-        if (reply_of != null && reply_of.message_id != null && reply_of.message_id.length > 0) {
-            var rh = MailSession.hash_message_id_raw (reply_of.message_id);
-            if (rh != 0)
-                refs = { rh };
-        }
-        string? conv = null;
-        if (reply_of != null)
-            conv = graph_conversation_key (reply_of.conversation_id);
-        return new Message () {
+        var sent = new Message () {
             uid = uid,
             subject = subj,
             from = from_disp,
@@ -3512,10 +3536,11 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             preview = preview.length > 0 ? preview : null,
             has_attachment = attachments != null && attachments.length > 0,
             important = high_priority,
-            msgid_hash = 0,
-            msgid_refs = refs,
-            conversation_key = conv,
+            msgid_hash = MailSession.hash_message_id_raw ("<%s@letter.local>".printf (uid)),
+            msgid_refs = {},
         };
+        MailSession.apply_reply_thread (sent, reply_of);
+        return sent;
     }
 
     private static string? graph_conversation_key (string? conversation_id) {
@@ -3536,7 +3561,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         string subject,
         string body,
         string? html,
-        GenericArray<Attachment>? attachments
+        GenericArray<Attachment>? attachments,
+        MessageContent? reply_of
     ) {
         var content = new MessageContent ();
         content.uid = uid;
@@ -3564,6 +3590,21 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             content.attachments = new GenericArray<Attachment> ();
             for (uint i = 0; i < attachments.length; i++)
                 content.attachments.add (attachments[i]);
+        }
+        content.message_id = "<%s@letter.local>".printf (uid);
+        if (reply_of != null) {
+            content.conversation_id = reply_of.conversation_id;
+            content.thread_index = reply_of.thread_index;
+            content.thread_topic = reply_of.thread_topic;
+            var parent_id = (reply_of.message_id ?? "").strip ();
+            content.in_reply_to = parent_id.length > 0 ? parent_id : reply_of.in_reply_to;
+            var refs = (reply_of.references ?? "").strip ();
+            if (parent_id.length > 0 && refs.index_of (parent_id) < 0)
+                refs = refs.length > 0 ? "%s %s".printf (refs, parent_id) : parent_id;
+            content.references = refs.length > 0 ? refs : null;
+            var ancestors = MailSession.thread_refs_for_reply (reply_of);
+            if (ancestors.length > 0)
+                content.ancestor_refs = ancestors;
         }
         return content;
     }
@@ -3827,6 +3868,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         builder.add_boolean_value (content.rich_html);
         builder.set_member_name ("has_remote_images");
         builder.add_boolean_value (content.has_remote_images);
+        builder.set_member_name ("graph_parts_rev");
+        builder.add_int_value (content.graph_parts_rev);
         if (content.message_id != null && content.message_id.length > 0) {
             builder.set_member_name ("message_id");
             builder.add_string_value (content.message_id);
@@ -3834,6 +3877,24 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         if (content.conversation_id != null && content.conversation_id.length > 0) {
             builder.set_member_name ("conversation_id");
             builder.add_string_value (content.conversation_id);
+        }
+        if (content.in_reply_to != null && content.in_reply_to.length > 0) {
+            builder.set_member_name ("in_reply_to");
+            builder.add_string_value (content.in_reply_to);
+        }
+        if (content.references != null && content.references.length > 0) {
+            builder.set_member_name ("references");
+            builder.add_string_value (content.references);
+        }
+        if (content.ancestor_refs != null && content.ancestor_refs.length > 0) {
+            var packed = new StringBuilder ();
+            for (uint i = 0; i < content.ancestor_refs.length; i++) {
+                if (i > 0)
+                    packed.append_c (' ');
+                packed.append (content.ancestor_refs[i].to_string ());
+            }
+            builder.set_member_name ("ancestor_refs");
+            builder.add_string_value (packed.str);
         }
         if (content.attachments != null && content.attachments.length > 0) {
             builder.set_member_name ("attachments");
@@ -3911,12 +3972,34 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                     ? o.get_boolean_member ("has_remote_images")
                     : Utils.html_has_remote_images (html ?? ""),
                 message_id = o.has_member ("message_id") ? o.get_string_member ("message_id") : null,
+                in_reply_to = o.has_member ("in_reply_to") ? o.get_string_member ("in_reply_to") : null,
+                references = o.has_member ("references") ? o.get_string_member ("references") : null,
                 conversation_id = o.has_member ("conversation_id")
                     ? o.get_string_member ("conversation_id") : null,
                 to_recipients = Utils.parse_recipient_list (to_raw),
                 cc_recipients = Utils.parse_recipient_list (cc_raw),
                 bcc_recipients = new GenericArray<Recipient> (),
             };
+            content.graph_parts_rev = o.has_member ("graph_parts_rev")
+                ? (int) o.get_int_member ("graph_parts_rev") : 0;
+            if (o.has_member ("ancestor_refs")) {
+                var packed = o.get_string_member ("ancestor_refs").split (" ");
+                var hashes = new Array<uint64> ();
+                for (uint i = 0; i < packed.length; i++) {
+                    var token = packed[i].strip ();
+                    if (token.length == 0)
+                        continue;
+                    var hash = uint64.parse (token);
+                    if (hash != 0)
+                        hashes.append_val (hash);
+                }
+                if (hashes.length > 0) {
+                    uint64[] refs = new uint64[hashes.length];
+                    for (uint i = 0; i < hashes.length; i++)
+                        refs[i] = hashes.index (i);
+                    content.ancestor_refs = refs;
+                }
+            }
             if (o.has_member ("attachments")
                 && o.get_member ("attachments").get_node_type () == Json.NodeType.ARRAY) {
                 var atts = new GenericArray<Attachment> ();
@@ -4176,6 +4259,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         string uid,
         MessageContent content
     ) {
+        if (content.graph_parts_rev < MessageContent.GRAPH_PARTS_REV)
+            return false;
         var dir = attachment_dir (account, folder, uid);
         if (content.attachments != null && content.attachments.length > 0) {
             if (!dir.query_exists (null))
@@ -4200,7 +4285,13 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         if (content.inline_images != null && content.inline_images.length > 0) {
             if (content.inline_token == 0)
                 content.inline_token = InlineImagePages.reserve ();
-            content.html = rewrite_graph_cids (
+            if (content.html.contains ("letterimg:"))
+                content.html = InlineImagePages.retarget_html (
+                    content.html,
+                    content.inline_token,
+                    content.inline_images.length
+                );
+            content.html = MessageContent.rewrite_cid_html (
                 content.html,
                 content.inline_images,
                 content.inline_token
@@ -4208,39 +4299,6 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             InlineImagePages.publish (content);
         }
         content.has_remote_images = Utils.html_has_remote_images (content.html);
-    }
-
-    private static string rewrite_graph_cids (
-        string html,
-        GenericArray<InlineImage> images,
-        uint64 token
-    ) {
-        if (token == 0 || images.length == 0)
-            return html;
-        var done = new bool[images.length];
-        var result = html;
-        for (uint n = 0; n < images.length; n++) {
-            uint best = images.length;
-            for (uint i = 0; i < images.length; i++) {
-                if (done[i] || images[i].cid == null || images[i].cid.length == 0)
-                    continue;
-                if (best == images.length || images[i].cid.length > images[best].cid.length)
-                    best = i;
-            }
-            if (best == images.length)
-                break;
-            done[best] = true;
-            var uri = InlineImagePages.uri (token, best);
-            var cid = images[best].cid;
-            result = Utils.replace_literal (result, "cid:" + cid, uri);
-            result = Utils.replace_literal (result, "CID:" + cid, uri);
-            var unescaped = Uri.unescape_string (cid);
-            if (unescaped != null && unescaped.length > 0 && unescaped != cid) {
-                result = Utils.replace_literal (result, "cid:" + unescaped, uri);
-                result = Utils.replace_literal (result, "CID:" + unescaped, uri);
-            }
-        }
-        return result;
     }
 
     /** Drop body JSON + .att/ for messages older than body-cache-days. */

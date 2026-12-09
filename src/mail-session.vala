@@ -1299,6 +1299,77 @@ public class Mail.MailSession : Camel.Session, MailBackend {
         return hashes_from_id_headers (in_reply_to, references);
     }
 
+    /* Parent Message-ID plus every ancestor already known. A local sent copy
+     * often has no raw Message-ID until the folder is aligned; the hash chain
+     * is what keeps the next reply or forward in the conversation. */
+    public static uint64[] thread_refs_for_reply (MessageContent? reply_of) {
+        if (reply_of == null)
+            return {};
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        var list = new Array<uint64> ();
+        if (reply_of.ancestor_refs != null) {
+            for (uint i = 0; i < reply_of.ancestor_refs.length; i++)
+                append_msgid_ref (list, seen, reply_of.ancestor_refs[i]);
+        }
+        var header = msgid_refs_from_raw_headers (reply_of.in_reply_to, reply_of.references);
+        for (uint i = 0; i < header.length; i++)
+            append_msgid_ref (list, seen, header[i]);
+        append_msgid_ref (list, seen, hash_message_id_raw (reply_of.message_id));
+        return msgid_ref_list_copy (list);
+    }
+
+    public static uint64[] union_msgid_refs (uint64[]? a, uint64[]? b) {
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        var list = new Array<uint64> ();
+        if (a != null) {
+            for (uint i = 0; i < a.length; i++)
+                append_msgid_ref (list, seen, a[i]);
+        }
+        if (b != null) {
+            for (uint i = 0; i < b.length; i++)
+                append_msgid_ref (list, seen, b[i]);
+        }
+        return msgid_ref_list_copy (list);
+    }
+
+    public static void apply_reply_thread (Message message, MessageContent? reply_of) {
+        if (reply_of == null)
+            return;
+        var refs = thread_refs_for_reply (reply_of);
+        if (refs.length > 0)
+            message.msgid_refs = union_msgid_refs (message.msgid_refs, refs);
+        if (message.conversation_key == null || message.conversation_key.length == 0) {
+            var key = conversation_key_from_raw_headers (
+                reply_of.conversation_id, null, reply_of.thread_index
+            );
+            if (key != null && key.length > 0)
+                message.conversation_key = key;
+        }
+    }
+
+    private static void append_msgid_ref (
+        Array<uint64> list,
+        HashTable<string, uint8> seen,
+        uint64 hash
+    ) {
+        if (hash == 0)
+            return;
+        var key = hash.to_string ();
+        if (seen.contains (key))
+            return;
+        seen.set (key, 1);
+        list.append_val (hash);
+    }
+
+    private static uint64[] msgid_ref_list_copy (Array<uint64> list) {
+        if (list.length == 0)
+            return {};
+        var copy = new uint64[list.length];
+        for (uint i = 0; i < list.length; i++)
+            copy[i] = list.index (i);
+        return copy;
+    }
+
     public static string? conversation_key_from_raw_headers (
         string? conversation_id,
         string? gm_thrid,
@@ -2053,7 +2124,7 @@ public class Mail.MailSession : Camel.Session, MailBackend {
                 continue;
             if (message.msgid_hash != 0 && live_has_msgid (live, message.msgid_hash))
                 continue;
-            if (live_has_outgoing_send (live, message))
+            if (live_has_outgoing_send (live, previous, message))
                 continue;
             live.add (message);
             added = true;
@@ -2071,9 +2142,17 @@ public class Mail.MailSession : Camel.Session, MailBackend {
         return live;
     }
 
-    private static bool live_has_outgoing_send (GenericArray<Message> live, Message candidate) {
+    private static bool live_has_outgoing_send (
+        GenericArray<Message> live,
+        GenericArray<Message> locals,
+        Message candidate
+    ) {
         for (uint i = 0; i < live.length; i++) {
-            if (Conversation.same_outgoing_send (live[i], candidate))
+            if (candidate.msgid_hash != 0
+                && candidate.msgid_hash == live[i].msgid_hash
+                && !live[i].is_placeholder)
+                return true;
+            if (Conversation.server_replaces_local (candidate, live[i], locals, live))
                 return true;
         }
         return false;
@@ -6693,11 +6772,12 @@ public class Mail.MailSession : Camel.Session, MailBackend {
         if (sent_folder != null) {
             var id = uid != null && uid.length > 0
                 ? uid
-                : "local-sent-%lld".printf (new DateTime.now_utc ().to_unix ());
+                : "local-sent-%lld".printf (get_real_time ());
             var content = MessageContent.from_mime (id, mime);
             save_local_mime (account, id, mime);
             remember_body_cache (body_key (account, sent_folder, id), content);
             sent = message_from_mime (id, mime, sent_folder, content.plain_text ?? body);
+            apply_reply_thread (sent, reply_of);
         }
 
         message_sent (account, sent);
@@ -6749,7 +6829,7 @@ public class Mail.MailSession : Camel.Session, MailBackend {
 
         drafts_folder = drafts;
         if (uid == null || uid.length == 0)
-            uid = "local-draft-%lld".printf (new DateTime.now_utc ().to_unix ());
+            uid = "local-draft-%lld".printf (get_real_time ());
         var content = MessageContent.from_mime (uid, mime);
         save_local_mime (account, uid, mime);
         remember_body_cache (body_key (account, drafts, uid), content);
@@ -7636,6 +7716,65 @@ public class Mail.InlineImagePages {
         return "%s%s/%u/".printf (DOCUMENT, token.to_string (), index);
     }
 
+    /* A saved body may already point at letterimg://page/<old>/<index>/.
+     * Point those indexes at this session’s images. */
+    public static string retarget_html (string html, uint64 token, uint count) {
+        var builder = new StringBuilder ();
+        int i = 0;
+        while (i < html.length) {
+            var at = html.index_of (DOCUMENT, i);
+            if (at < 0) {
+                builder.append (html.substring (i));
+                break;
+            }
+            builder.append (html.substring (i, at - i));
+            int next;
+            uint index;
+            if (!letterimg_index (html, at, out index, out next)) {
+                builder.append (DOCUMENT);
+                i = at + DOCUMENT.length;
+                continue;
+            }
+            if (index < count)
+                builder.append (uri (token, index));
+            else
+                builder.append (html.substring (at, next - at));
+            i = next;
+        }
+        return builder.str;
+    }
+
+    private static bool letterimg_index (string html, int at, out uint index, out int next) {
+        index = 0;
+        next = at;
+        int p = at + DOCUMENT.length;
+        int token_end = p;
+        while (token_end < html.length && digit_at (html, token_end))
+            token_end++;
+        if (token_end == p || token_end >= html.length || !slash_at (html, token_end))
+            return false;
+        int index_start = token_end + 1;
+        int index_end = index_start;
+        while (index_end < html.length && digit_at (html, index_end))
+            index_end++;
+        if (index_end == index_start)
+            return false;
+        index = (uint) int.parse (html.substring (index_start, index_end - index_start));
+        next = index_end;
+        if (next < html.length && slash_at (html, next))
+            next++;
+        return true;
+    }
+
+    private static bool digit_at (string text, int index) {
+        unichar c = text.get_char (index);
+        return c >= '0' && c <= '9';
+    }
+
+    private static bool slash_at (string text, int index) {
+        return text.get_char (index) == '/';
+    }
+
     public static InlineImage? lookup (string? uri) {
         uint64 token;
         uint index;
@@ -7715,6 +7854,9 @@ public class Mail.MessageContent : Object {
     public uint64 inline_token { get; set; }
     public GenericArray<InlineImage>? inline_images { get; set; }
     public bool has_remote_images { get; set; }
+    /* Graph attachment classification. 3 keeps inline images in the body. */
+    public const int GRAPH_PARTS_REV = 3;
+    public int graph_parts_rev = 0;
 
     /* The reader keeps letterimg: so the text can paint first. A reply still
      * needs ordinary data: URIs, which the outgoing path turns back into parts. */
@@ -7784,6 +7926,9 @@ public class Mail.MessageContent : Object {
     public string? thread_index { get; set; }
     public string? thread_topic { get; set; }
     public string? conversation_id { get; set; }
+    /* Message-ID hashes this reply stays with. Field, not a property:
+     * uint64[] is not a valid GObject property type. */
+    public uint64[]? ancestor_refs;
     public bool high_priority { get; set; }
 
     public static bool mime_has_high_priority (Camel.MimeMessage mime) {
@@ -8057,7 +8202,14 @@ public class Mail.MessageContent : Object {
     }
 
     private static void collect_attachment (Camel.MimePart part, GenericArray<Attachment> attachments) {
-        if (is_protocol_part (part) || is_cid_image (part))
+        if (is_protocol_part (part))
+            return;
+        /* A real file (Content-Disposition: attachment) stays a chip even when
+         * the part also carries a Content-ID. Inline images are promoted later
+         * if the HTML never references that id. */
+        var disposition = part.get_disposition ();
+        var filed = disposition != null && disposition.down () == "attachment";
+        if (is_cid_image (part) && !filed)
             return;
         if (!is_opaque_message (part) && !is_file_attachment (part))
             return;
@@ -8160,8 +8312,13 @@ public class Mail.MessageContent : Object {
         return builder.str.strip ();
     }
 
-    /* Longer cid first, so a short id does not eat the start of a longer one. */
-    private static string rewrite_cids (string html, GenericArray<InlineImage> images, uint64 token) {
+    /* Longer cid first, so a short id does not eat the start of a longer one.
+     * Match is ASCII-case-insensitive and accepts cid: with @ encoded as %40. */
+    public static string rewrite_cid_html (
+        string html,
+        GenericArray<InlineImage> images,
+        uint64 token
+    ) {
         if (token == 0 || images.length == 0)
             return html;
 
@@ -8178,17 +8335,60 @@ public class Mail.MessageContent : Object {
             if (best == images.length)
                 break;
             done[best] = true;
-            var uri = InlineImagePages.uri (token, best);
-            var cid = images[best].cid;
-            result = Utils.replace_literal (result, "cid:" + cid, uri);
-            result = Utils.replace_literal (result, "CID:" + cid, uri);
-            var unescaped = Uri.unescape_string (cid);
-            if (unescaped != null && unescaped.length > 0 && unescaped != cid) {
-                result = Utils.replace_literal (result, "cid:" + unescaped, uri);
-                result = Utils.replace_literal (result, "CID:" + unescaped, uri);
-            }
+            result = replace_cid_form (
+                result,
+                images[best].cid,
+                InlineImagePages.uri (token, best)
+            );
         }
         return result;
+    }
+
+    private static string rewrite_cids (string html, GenericArray<InlineImage> images, uint64 token) {
+        return rewrite_cid_html (html, images, token);
+    }
+
+    private static string replace_cid_form (string html, string cid, string uri) {
+        var result = replace_ascii_ci (html, "cid:" + cid, uri);
+        var unescaped = Uri.unescape_string (cid);
+        if (unescaped != null && unescaped.length > 0 && unescaped != cid)
+            result = replace_ascii_ci (result, "cid:" + unescaped, uri);
+        if (cid.contains ("@"))
+            result = replace_ascii_ci (result, "cid:" + cid.replace ("@", "%40"), uri);
+        return result;
+    }
+
+    /* Content-IDs are ASCII. Walk bytes so a UTF-8 body keeps the same length. */
+    private static string ascii_down (string text) {
+        uint8[] raw = text.data;
+        var builder = new StringBuilder.sized (raw.length);
+        for (int i = 0; i < raw.length; i++) {
+            uint8 ch = raw[i];
+            if (ch >= 'A' && ch <= 'Z')
+                ch = (uint8) (ch + 32);
+            builder.append_c ((char) ch);
+        }
+        return builder.str;
+    }
+
+    private static string replace_ascii_ci (string html, string needle, string replacement) {
+        if (needle.length == 0)
+            return html;
+        var down_html = ascii_down (html);
+        var down_needle = ascii_down (needle);
+        var builder = new StringBuilder ();
+        int i = 0;
+        while (i < html.length) {
+            var at = down_html.index_of (down_needle, i);
+            if (at < 0) {
+                builder.append (html.substring (i));
+                break;
+            }
+            builder.append (html.substring (i, at - i));
+            builder.append (replacement);
+            i = at + needle.length;
+        }
+        return builder.str;
     }
 
     private static string decode_part_text (Camel.DataWrapper wrapper) {

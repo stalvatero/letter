@@ -35,6 +35,8 @@ public interface Mail.MailBackend : Object {
     public abstract bool last_list_refresh_authoritative { get; }
 
     public signal void folder_changed (string account_key, string folder_name);
+    /* Headers found so far. The folder list can paint before the walk ends. */
+    public signal void headers_arrived (Account account, Folder folder, GenericArray<Message> headers);
     public signal void send_starting ();
     public signal void send_finished ();
     public signal void message_sent (Account account, Message? sent);

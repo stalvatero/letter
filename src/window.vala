@@ -874,6 +874,7 @@ public class Mail.Window : Adw.ApplicationWindow {
             else
                 message ("Window: using Camel MailSession (GOA/EDS)");
             this.mail_session.folder_changed.connect (on_camel_folder_changed);
+            this.mail_session.headers_arrived.connect (on_headers_arrived);
             this.mail_session.send_starting.connect (on_send_starting);
             this.mail_session.send_finished.connect (on_send_finished);
             this.mail_session.message_sent.connect (on_message_sent);
@@ -1185,7 +1186,8 @@ public class Mail.Window : Adw.ApplicationWindow {
         HashTable<string, uint8>? known_uids = null,
         bool persist_disk = true,
         bool accept_empty = false,
-        bool accept_server_shrink = false
+        bool accept_server_shrink = false,
+        bool announce_arrivals = true
     ) {
         var key = message_cache_key (account, folder);
         var previous = this.message_cache.get (key);
@@ -1302,7 +1304,7 @@ public class Mail.Window : Adw.ApplicationWindow {
         maybe_harvest_sent_recipients (account, folder, visible);
         sync_bookmarks_folder ();
         sync_important_markers ();
-        if (known.length > 0)
+        if (announce_arrivals && known.length > 0)
             notify_new_arrivals (account, folder, visible, known);
         /* Finished Graph until-done: remember totalItemCount so msgid dedupe
          * (local count under Graph total) does not force a full re-walk. */
@@ -1517,7 +1519,7 @@ public class Mail.Window : Adw.ApplicationWindow {
             if (message.uid == null || message.uid.length == 0 || have.contains (message.uid))
                 continue;
             /* Server Sent/Drafts row already landed — drop local-sent-* twin. */
-            if (incoming_has_outgoing_send (incoming, message))
+            if (incoming_has_outgoing_send (incoming, previous, message))
                 continue;
             have.set (message.uid, 1);
             incoming.add (message);
@@ -1527,10 +1529,15 @@ public class Mail.Window : Adw.ApplicationWindow {
 
     private static bool incoming_has_outgoing_send (
         GenericArray<Message> incoming,
+        GenericArray<Message> locals,
         Message candidate
     ) {
         for (uint i = 0; i < incoming.length; i++) {
-            if (Conversation.same_outgoing_send (incoming[i], candidate))
+            if (candidate.msgid_hash != 0
+                && candidate.msgid_hash == incoming[i].msgid_hash
+                && !incoming[i].is_placeholder)
+                return true;
+            if (Conversation.server_replaces_local (candidate, incoming[i], locals, incoming))
                 return true;
         }
         return false;
@@ -1566,9 +1573,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 continue;
             for (uint j = 0; j < incoming.length; j++) {
                 var other = incoming[j];
-                if (other.uid != null && other.uid.has_prefix ("local-sent-"))
-                    continue;
-                if (!Conversation.same_outgoing_send (local, other))
+                if (!Conversation.server_replaces_local (local, other, previous, incoming))
                     continue;
                 copy_thread_refs_if_empty (local, other);
                 break;
@@ -1604,7 +1609,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 var other = messages[j];
                 if (other.is_placeholder)
                     continue;
-                if (!Conversation.same_outgoing_send (local, other))
+                if (!Conversation.server_replaces_local (local, other, messages))
                     continue;
                 if (local.uid != null)
                     drop.set (local.uid, 1);
@@ -7492,6 +7497,7 @@ public class Mail.Window : Adw.ApplicationWindow {
          * on screen — leftover Inbox ids must not block painting Sett. */
         if (showing_this_folder (folder) && same_conversation_ids (listed)) {
             apply_conversation_seen (listed);
+            schedule_garbled_preview_repair (folder);
             if (this.unread_only) {
                 var still = listed_conversations (listed);
                 if (still.length != listed.length) {
@@ -7510,6 +7516,86 @@ public class Mail.Window : Adw.ApplicationWindow {
         }
 
         show_conversation_list (listed, keep_scroll);
+        schedule_garbled_preview_repair (folder);
+    }
+
+    /* A just-sent Gmail row stored BODY[1] decoded as base64. The sentence
+     * was only letters and spaces, so the list showed symbol soup while the
+     * opened body was fine. Replace that snippet from the saved body. */
+    private void schedule_garbled_preview_repair (Folder folder) {
+        var account = this.selected_account;
+        if (account == null || this.mail_session == null)
+            return;
+        if (!showing_this_folder (folder))
+            return;
+        uint started = 0;
+        var n = this.message_store.n_items;
+        for (uint i = 0; i < n && started < 12; i++) {
+            var conversation = this.message_store.get_item (i) as Conversation;
+            if (conversation == null)
+                continue;
+            var message = conversation.latest;
+            if (message == null || message.uid == null || message.uid.length == 0)
+                continue;
+            if (message.preview == null || Utils.preview_is_human_text (message.preview))
+                continue;
+            started++;
+            repair_garbled_preview.begin (account, folder, conversation, message);
+        }
+    }
+
+    private async void repair_garbled_preview (
+        Account account,
+        Folder folder,
+        Conversation conversation,
+        Message message
+    ) {
+        if (this.mail_session == null || message.uid == null)
+            return;
+        if (message.preview != null && Utils.preview_is_human_text (message.preview))
+            return;
+        try {
+            var content = yield this.mail_session.try_load_body_from_disk (
+                account, folder, message.uid, null
+            );
+            if (content == null)
+                return;
+            apply_plain_preview (conversation, message, content.plain_text);
+        } catch (Error e) {
+        }
+    }
+
+    private void note_body_preview (Message message, MessageContent content) {
+        if (message.preview != null && Utils.preview_is_human_text (message.preview))
+            return;
+        var n = this.message_store.n_items;
+        for (uint i = 0; i < n; i++) {
+            var conversation = this.message_store.get_item (i) as Conversation;
+            if (conversation == null)
+                continue;
+            for (uint j = 0; j < conversation.messages.length; j++) {
+                var row_message = conversation.messages[j];
+                if (row_message.uid != message.uid)
+                    continue;
+                if ((row_message.folder_full_name ?? "") != (message.folder_full_name ?? ""))
+                    continue;
+                apply_plain_preview (conversation, row_message, content.plain_text);
+                return;
+            }
+        }
+    }
+
+    private void apply_plain_preview (Conversation? conversation, Message message, string? plain) {
+        if (message.preview != null && Utils.preview_is_human_text (message.preview))
+            return;
+        var preview = Utils.sanitize_message_preview (plain);
+        if (preview == null || !Utils.preview_is_human_text (preview))
+            return;
+        if (preview.length > 140)
+            preview = preview.substring (0, 140);
+        message.preview = preview;
+        if (conversation != null && conversation.latest == message)
+            conversation.prefer_preview (message);
     }
 
     private bool same_conversation_ids (GenericArray<Conversation> conversations) {
@@ -7547,10 +7633,16 @@ public class Mail.Window : Adw.ApplicationWindow {
 
     private void apply_conversation_seen (GenericArray<Conversation> conversations) {
         var flags = new HashTable<string, bool> (str_hash, str_equal);
+        var previews = new HashTable<string, string> (str_hash, str_equal);
         for (uint i = 0; i < conversations.length; i++) {
             var messages = conversations[i].messages;
-            for (uint j = 0; j < messages.length; j++)
-                flags.set (message_flag_key (messages[j]), messages[j].seen);
+            for (uint j = 0; j < messages.length; j++) {
+                var incoming = messages[j];
+                var key = message_flag_key (incoming);
+                flags.set (key, incoming.seen);
+                if (incoming.preview != null && Utils.preview_is_human_text (incoming.preview))
+                    previews.set (key, incoming.preview);
+            }
         }
 
         for (uint i = 0; i < this.message_store.n_items; i++) {
@@ -7565,6 +7657,11 @@ public class Mail.Window : Adw.ApplicationWindow {
                 var seen = flags.get (key);
                 if (message.seen != seen)
                     message.seen = seen;
+                var better = previews.get (key);
+                if (better != null
+                    && better != message.preview
+                    && (message.preview == null || !Utils.preview_is_human_text (message.preview)))
+                    message.preview = better;
             }
             conversation.refresh ();
         }
@@ -8359,6 +8456,7 @@ public class Mail.Window : Adw.ApplicationWindow {
             this.open_content = cached;
             this.message_reader.show_content (cached, message.outgoing);
             this.reader_bin.child = this.reader_pane;
+            note_body_preview (message, cached);
             note_opened_message_attachments (message, cached);
             update_message_actions ();
             schedule_mark_seen (account, folder, message);
@@ -8384,6 +8482,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 this.open_content = from_disk;
                 this.message_reader.show_content (from_disk, message.outgoing);
                 this.reader_bin.child = this.reader_pane;
+                note_body_preview (message, from_disk);
                 note_opened_message_attachments (message, from_disk);
                 update_message_actions ();
                 schedule_mark_seen (account, folder, message);
@@ -8543,6 +8642,7 @@ public class Mail.Window : Adw.ApplicationWindow {
             hydrate_content_thread_fields (message, content);
             this.open_content = content;
             this.message_reader.show_content (content, message.outgoing);
+            note_body_preview (message, content);
             note_opened_message_attachments (message, content);
             update_message_actions ();
             schedule_mark_seen (account, folder, message);
@@ -8929,6 +9029,16 @@ public class Mail.Window : Adw.ApplicationWindow {
         this.no_folders_page.title = title;
         this.no_folders_page.description = Markup.escape_text (description);
         this.folder_bin.child = this.no_folders_page;
+    }
+
+    private void on_headers_arrived (Account account, Folder folder, GenericArray<Message> headers) {
+        if (!is_current_account (account) || headers.length == 0)
+            return;
+        if (this.search_text.length > 0)
+            return;
+        /* Partial walk: paint what is already here. The finished align still
+         * replaces the list when the server check ends. */
+        store_folder_messages (account, folder, headers, null, true, false, false, false);
     }
 
     private bool folder_waiting_for_cache (Folder folder) {
@@ -9659,20 +9769,47 @@ public class Mail.Window : Adw.ApplicationWindow {
             && shown.conversation_key != null && shown.conversation_key.length > 0)
             parent.conversation_key = shown.conversation_key;
 
-        if ((shown.msgid_refs == null || shown.msgid_refs.length == 0)
-            && parent.msgid_hash != 0)
-            shown.msgid_refs = { parent.msgid_hash };
+        var merged = MailSession.union_msgid_refs (shown.msgid_refs, parent.msgid_refs);
+        if (parent.msgid_hash != 0)
+            merged = MailSession.union_msgid_refs (merged, new uint64[] { parent.msgid_hash });
+        if (merged.length > 0)
+            shown.msgid_refs = merged;
     }
 
     private static bool sent_belongs_with (Message shown, Message parent) {
         if (shown.conversation_key != null && shown.conversation_key.length > 0
             && shown.conversation_key == parent.conversation_key)
             return true;
-        if (parent.msgid_hash != 0 && shown.msgid_refs != null) {
-            for (uint i = 0; i < shown.msgid_refs.length; i++) {
-                if (shown.msgid_refs[i] == parent.msgid_hash)
+        return refs_overlap (shown, parent);
+    }
+
+    private static bool refs_overlap (Message a, Message b) {
+        if (a.msgid_hash != 0 && ref_has (b, a.msgid_hash))
+            return true;
+        if (b.msgid_hash != 0 && ref_has (a, b.msgid_hash))
+            return true;
+        var left = a.msgid_refs;
+        var right = b.msgid_refs;
+        if (left == null || right == null)
+            return false;
+        for (uint i = 0; i < left.length; i++) {
+            if (left[i] == 0)
+                continue;
+            for (uint j = 0; j < right.length; j++) {
+                if (left[i] == right[j])
                     return true;
             }
+        }
+        return false;
+    }
+
+    private static bool ref_has (Message message, uint64 hash) {
+        var refs = message.msgid_refs;
+        if (hash == 0 || refs == null)
+            return false;
+        for (uint i = 0; i < refs.length; i++) {
+            if (refs[i] == hash)
+                return true;
         }
         return false;
     }
@@ -9685,12 +9822,8 @@ public class Mail.Window : Adw.ApplicationWindow {
             if (sent.conversation_key != null && sent.conversation_key.length > 0
                 && peer.conversation_key == sent.conversation_key)
                 return true;
-            if (peer.msgid_hash != 0 && sent.msgid_refs != null) {
-                for (uint r = 0; r < sent.msgid_refs.length; r++) {
-                    if (sent.msgid_refs[r] == peer.msgid_hash)
-                        return true;
-                }
-            }
+            if (refs_overlap (peer, sent))
+                return true;
         }
         return false;
     }
@@ -9704,6 +9837,30 @@ public class Mail.Window : Adw.ApplicationWindow {
             && message.conversation_key.has_prefix ("cid:")) {
             content.conversation_id = message.conversation_key.substring (4);
         }
+        /* IMAP list rows keep INTERNALDATE when Date: fails to parse. The
+         * RFC822 body cache only has Date:, so copy the list stamp. */
+        if (content.date <= 0 && message.date > 0)
+            content.date = message.date;
+    }
+
+    /* The open header knows the ancestor hashes. The body of a local sent
+     * copy often does not, until a folder align. Stamp them before compose
+     * so the next reply or forward stays in the conversation. */
+    private static void stamp_reply_ancestors (Message message, MessageContent content) {
+        hydrate_content_thread_fields (message, content);
+        var chain = MailSession.union_msgid_refs (content.ancestor_refs, message.msgid_refs);
+        if (message.msgid_hash != 0)
+            chain = MailSession.union_msgid_refs (chain, new uint64[] { message.msgid_hash });
+        chain = MailSession.union_msgid_refs (
+            chain,
+            MailSession.msgid_refs_from_raw_headers (content.in_reply_to, content.references)
+        );
+        chain = MailSession.union_msgid_refs (
+            chain,
+            new uint64[] { MailSession.hash_message_id_raw (content.message_id) }
+        );
+        if (chain.length > 0)
+            content.ancestor_refs = chain;
     }
 
     /**
@@ -9717,6 +9874,10 @@ public class Mail.Window : Adw.ApplicationWindow {
     ) {
         if (account.backend_name != "letter-graph")
             return false;
+        /* Caches from before attached mails were kept, and the pass that
+         * turned signature images into chips. One refetch corrects both. */
+        if (content.graph_parts_rev < MessageContent.GRAPH_PARTS_REV)
+            return true;
         if (!message.has_attachment)
             return content.inline_images == null
                 && content.html != null
@@ -9812,8 +9973,9 @@ public class Mail.Window : Adw.ApplicationWindow {
                 if (replaced && cache[i].uid == replaced_uid)
                     continue;
                 /* Drop prior local-draft / twin of this revision. */
-                if (Conversation.same_outgoing_send (cache[i], draft)
-                    && cache[i].uid != draft.uid)
+                if (cache[i].is_placeholder
+                    && cache[i].uid != draft.uid
+                    && Conversation.same_outgoing_send (cache[i], draft))
                     continue;
                 next.add (cache[i]);
             }
@@ -9859,18 +10021,16 @@ public class Mail.Window : Adw.ApplicationWindow {
     }
 
     private static Message? matching_outgoing_send (GenericArray<Message> cache, Message sent) {
-        Message? placeholder = null;
         for (uint i = 0; i < cache.length; i++) {
             if (cache[i].uid == sent.uid
                 && (cache[i].folder_full_name ?? "") == (sent.folder_full_name ?? ""))
                 return cache[i];
-            if (!Conversation.same_outgoing_send (cache[i], sent))
-                continue;
-            if (!cache[i].is_placeholder)
+            /* A new local-sent is not an older row with the same subject.
+             * The server copy arrives later and is paired by date then. */
+            if (sent.msgid_hash != 0 && cache[i].msgid_hash == sent.msgid_hash)
                 return cache[i];
-            placeholder = cache[i];
         }
-        return placeholder;
+        return null;
     }
 
     private void on_compose () {
@@ -9996,7 +10156,7 @@ public class Mail.Window : Adw.ApplicationWindow {
         if (app == null || this.mail_session == null || this.open_content == null)
             return;
         if (this.open_message != null)
-            hydrate_content_thread_fields (this.open_message, this.open_content);
+            stamp_reply_ancestors (this.open_message, this.open_content);
         if (kind == ComposeKind.SEND_AGAIN
             && this.open_message != null && this.open_message.is_placeholder
             && !is_draft_message (this.open_message))

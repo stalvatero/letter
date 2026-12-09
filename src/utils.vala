@@ -1691,6 +1691,51 @@ namespace Mail.Utils {
         return text;
     }
 
+    /* True when a list snippet is words, not the symbol soup left by decoding
+     * a plain-text sentence as base64. Short sign-offs (“SO”) still pass. */
+    public static bool preview_is_human_text (string? raw) {
+        if (raw == null)
+            return false;
+        var text = raw.strip ();
+        if (text.length == 0 || !text.validate ())
+            return false;
+
+        int n = 0;
+        int letters = 0;
+        int word = 0;
+        int longest_word = 0;
+        int seen = 0;
+        int i = 0;
+        while (i < text.length && seen < 180) {
+            unichar c = 0;
+            if (!text.get_next_char (ref i, out c))
+                break;
+            seen++;
+            if (c.isspace ()) {
+                if (word > longest_word)
+                    longest_word = word;
+                word = 0;
+                continue;
+            }
+            n++;
+            if (c.isalnum ()) {
+                letters++;
+                word++;
+            } else {
+                if (word > longest_word)
+                    longest_word = word;
+                word = 0;
+            }
+        }
+        if (word > longest_word)
+            longest_word = word;
+        if (n == 0)
+            return false;
+        if (longest_word >= 4 && letters * 2 >= n)
+            return true;
+        return n <= 12 && letters >= 2 && letters * 2 >= n;
+    }
+
     private static string unwrap_matching_quotes (string text) {
         if (text.char_count () < 2)
             return text;

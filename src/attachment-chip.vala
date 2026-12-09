@@ -113,7 +113,16 @@ public class Mail.AttachmentChip : Gtk.Box {
     private async void preview_attachment () {
         try {
             var file = Utils.ensure_attachment_file (this.attachment);
-            yield Utils.open_or_preview_file (file, get_root () as Gtk.Window, false);
+            var window = get_root () as Gtk.Window;
+            if (this.attachment.is_message && window != null && window.application != null) {
+                var mail = yield EmlViewerWindow.load_file (file);
+                var viewer = new EmlViewerWindow (
+                    window.application, mail, this.attachment.save_filename
+                );
+                viewer.present ();
+                return;
+            }
+            yield Utils.open_or_preview_file (file, window, false);
         } catch (Error e) {
             show_error (e.message);
         }

@@ -79,8 +79,19 @@ manifest_gen="$root/_flatpak_manifest.generated.yml"
 write_generated_manifest "$manifest_gen"
 trap 'rm -f "$manifest_gen"' EXIT
 
-flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install -y --user flathub org.gnome.Platform//50 org.gnome.Sdk//50
+# The .flatpakrepo file is only needed to register the remote. Flathub's CDN
+# sometimes answers it with a redirect loop; skip the fetch when it is already there.
+if ! flatpak remotes --user --columns=name | grep -qx flathub; then
+  flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+fi
+# Installing refreshes Flathub's summary index. That index is sometimes served
+# as a redirect to itself; the GNOME 50 runtime already on disk is enough.
+if flatpak info --user org.gnome.Platform//50 >/dev/null 2>&1 \
+   && flatpak info --user org.gnome.Sdk//50 >/dev/null 2>&1; then
+  echo "GNOME 50 runtime already installed; skipping Flathub."
+else
+  flatpak install -y --user flathub org.gnome.Platform//50 org.gnome.Sdk//50
+fi
 
 echo "Building Flatpak (Google OAuth injected at build time; not committed)…"
 # dir source copies the tree; leftover Meson/flatpak dirs break the letter module.

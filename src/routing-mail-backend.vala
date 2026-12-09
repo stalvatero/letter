@@ -73,6 +73,9 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         backend.folder_changed.connect ((a, f) => {
             folder_changed (a, f);
         });
+        backend.headers_arrived.connect ((account, folder, headers) => {
+            headers_arrived (account, folder, headers);
+        });
         backend.send_starting.connect (() => {
             send_starting ();
         });
