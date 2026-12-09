@@ -3486,7 +3486,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     }
 
     /** Newest tip UIDs overlay prior Letter headers (flags refresh + new heads). */
-    private static GenericArray<Message> merge_tip_into_previous (
+    internal static GenericArray<Message> merge_tip_into_previous (
         GenericArray<Message> previous,
         GenericArray<Message> tip
     ) {
@@ -3523,7 +3523,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return merged;
     }
 
-    private static GenericArray<Message> retain_local_placeholders (
+    internal static GenericArray<Message> retain_local_placeholders (
         GenericArray<Message> live,
         GenericArray<Message>? previous
     ) {
@@ -3591,7 +3591,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     }
 
     /* "Name" <a@b> / Name <a@b> → Name; bare address unchanged. */
-    private static string format_from_display (string raw) {
+    internal static string format_from_display (string raw) {
         var s = raw.strip ();
         if (s.length == 0)
             return raw;
@@ -3614,7 +3614,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
      * RFC 2822 / 5322 Date (`Mon, 12 Oct 2026 08:36:38 +0000`) and Java/asctime
      * (`Thu Sep 08 10:27:43 CEST 2016`) used by older Findomestic / servlet mail.
      */
-    private static int64 parse_mail_date (string? raw) {
+    internal static int64 parse_mail_date (string? raw) {
         if (raw == null || raw.length == 0)
             return 0;
 
@@ -3699,7 +3699,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     }
 
     /** IMAP INTERNALDATE: `08-Sep-2016 08:27:44 +0000`. */
-    private static int64 parse_imap_internaldate (string? raw) {
+    internal static int64 parse_imap_internaldate (string? raw) {
         if (raw == null || raw.length == 0)
             return 0;
         var parts = raw.strip ().split_set (" \t");
@@ -3776,7 +3776,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         }
     }
 
-    private static int mail_tz_offset_minutes (string tz) {
+    internal static int mail_tz_offset_minutes (string tz) {
         var t = tz.strip ();
         var named = t.up ();
         switch (named) {
@@ -3837,7 +3837,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
      * RFC 2047 encoded-words in Subject/From/To (`=?utf-8?Q?...?=` / `?B?`).
      * Returns null if input is null; otherwise decoded text (or original on failure).
      */
-    private static string? decode_rfc2047 (string? raw) {
+    internal static string? decode_rfc2047 (string? raw) {
         if (raw == null)
             return null;
         if (!raw.contains ("=?"))
@@ -4224,7 +4224,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
      * (multipart/mixed|related|alternative). Mirrors Camel collect_* enough
      * for the reader chips and letterimg: inline rewrite.
      */
-    private static MessageContent content_from_rfc822 (string uid, string raw) {
+    internal static MessageContent content_from_rfc822 (string uid, string raw) {
         string headers;
         string body;
         split_headers_body (raw, out headers, out body);
@@ -4440,11 +4440,14 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             plain = decode_part_text (headers, body, ct);
     }
 
-    private static GenericArray<string> split_mime_parts (string body, string boundary) {
+    internal static GenericArray<string> split_mime_parts (string body, string boundary) {
         var out_parts = new GenericArray<string> ();
         var marker = "--" + boundary;
         var parts = body.split (marker);
-        for (uint i = 0; i < parts.length; i++) {
+        /* parts[0] is the preamble (“This is a multi-part message in MIME
+         * format.”). It is not a body part: walked as one, it became an empty
+         * text/plain that took the place of the real text. */
+        for (uint i = 1; i < parts.length; i++) {
             var part = parts[i];
             if (part.has_prefix ("--"))
                 continue; /* closing --boundary-- */
@@ -4469,10 +4472,28 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return main;
     }
 
-    private static string? mime_param (string header_value, string name) {
+    /* Start of `name=` as a whole parameter — not the tail of another one
+     * (`name=` inside `filename=`). */
+    private static int mime_param_start (string down, string want) {
+        int from = 0;
+        while (true) {
+            var idx = down.index_of (want, from);
+            if (idx < 0)
+                return -1;
+            if (idx == 0)
+                return idx;
+            var before = down[idx - 1];
+            if (before == ';' || before == ' ' || before == '\t'
+                || before == '\r' || before == '\n')
+                return idx;
+            from = idx + 1;
+        }
+    }
+
+    internal static string? mime_param (string header_value, string name) {
         var want = name.down () + "=";
         var down = header_value.down ();
-        var idx = down.index_of (want);
+        var idx = mime_param_start (down, want);
         if (idx < 0)
             return null;
         var rest = header_value.substring (idx + want.length).strip ();
@@ -4493,13 +4514,94 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return rest.substring (0, end2).strip ();
     }
 
+    /**
+     * RFC 2231 parameter: `name*=UTF-8''fattura%20n%C2%B01.pdf`, or split as
+     * `name*0*=…; name*1*=…` (plain `name*0=` segments are not %-encoded).
+     * Thunderbird and Apple Mail use it for non-ASCII attachment names.
+     */
+    internal static string? mime_param_rfc2231 (string header_value, string name) {
+        var whole = mime_param (header_value, name + "*");
+        var segments = new GenericArray<string> ();
+        var encoded = new GenericArray<bool> ();
+        if (whole != null) {
+            segments.add (whole);
+            encoded.add (true);
+        } else {
+            for (int k = 0; k < 64; k++) {
+                var star = mime_param (header_value, "%s*%d*".printf (name, k));
+                if (star != null) {
+                    segments.add (star);
+                    encoded.add (true);
+                    continue;
+                }
+                var plain = mime_param (header_value, "%s*%d".printf (name, k));
+                if (plain == null)
+                    break;
+                segments.add (plain);
+                encoded.add (false);
+            }
+        }
+        if (segments.length == 0)
+            return null;
+
+        string charset = "UTF-8";
+        var bytes = new ByteArray ();
+        for (uint i = 0; i < segments.length; i++) {
+            var value = segments[i];
+            if (!encoded[i]) {
+                bytes.append (value.data);
+                continue;
+            }
+            if (i == 0) {
+                /* charset'language'value */
+                var q1 = value.index_of_char ('\'');
+                var q2 = q1 >= 0 ? value.index_of_char ('\'', q1 + 1) : -1;
+                if (q1 >= 0 && q2 > q1) {
+                    if (q1 > 0)
+                        charset = value.substring (0, q1);
+                    value = value.substring (q2 + 1);
+                }
+            }
+            for (int j = 0; j < value.length; j++) {
+                if (value[j] == '%' && j + 2 < value.length) {
+                    int hi = hex_val (value[j + 1]);
+                    int lo = hex_val (value[j + 2]);
+                    if (hi >= 0 && lo >= 0) {
+                        bytes.append ({ (uint8) ((hi << 4) | lo) });
+                        j += 2;
+                        continue;
+                    }
+                }
+                bytes.append ({ (uint8) value[j] });
+            }
+        }
+        if (bytes.len == 0)
+            return null;
+        unowned uint8[] data = bytes.data[0:bytes.len];
+        try {
+            return convert ((string) data, data.length, "UTF-8", normalize_charset (charset));
+        } catch (ConvertError e) {
+            var copy = new uint8[data.length + 1];
+            Memory.copy (copy, data, data.length);
+            copy[data.length] = 0;
+            var text = (string) copy;
+            return text.validate () ? text : null;
+        }
+    }
+
     private static string? mime_filename (string part_headers, string content_type) {
         var disp = header_value (part_headers, "content-disposition");
         if (disp != null) {
+            var ext = mime_param_rfc2231 (disp, "filename");
+            if (ext != null && ext.length > 0)
+                return ext;
             var fn = mime_param (disp, "filename");
             if (fn != null && fn.length > 0)
                 return decode_rfc2047 (fn) ?? fn;
         }
+        var ext_name = mime_param_rfc2231 (content_type, "name");
+        if (ext_name != null && ext_name.length > 0)
+            return ext_name;
         var name = mime_param (content_type, "name");
         if (name != null && name.length > 0)
             return decode_rfc2047 (name) ?? name;
@@ -4588,7 +4690,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         return decode_part_text (part_headers, body, ct);
     }
 
-    private static string decode_quoted_printable (string input) {
+    internal static string decode_quoted_printable (string input) {
         var sb = new StringBuilder ();
         for (int i = 0; i < input.length; i++) {
             if (input[i] == '=' && i + 2 < input.length) {

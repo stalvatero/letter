@@ -284,10 +284,8 @@ public class LetterSmtp.MimeBuilder : Object {
         var plain_body = plain ?? "";
 
         if (!has_html && !has_files && !has_inline) {
-            sb.append ("Content-Type: text/plain; charset=UTF-8\r\n");
-            sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
-            sb.append (plain_body);
-            if (!plain_body.has_suffix ("\n"))
+            append_text_part (sb, "text/plain", plain_body);
+            if (!sb.str.has_suffix ("\n"))
                 sb.append ("\r\n");
             return sb.str;
         }
@@ -345,22 +343,80 @@ public class LetterSmtp.MimeBuilder : Object {
     ) {
         var has_html = html != null && html.strip ().length > 0;
         if (!has_html) {
-            sb.append ("Content-Type: text/plain; charset=UTF-8\r\n");
-            sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
-            sb.append (plain);
+            append_text_part (sb, "text/plain", plain);
             return;
         }
         var alt = "letter-alt-%s".printf (Uuid.string_random ());
         sb.append ("Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n".printf (alt));
         sb.append ("--%s\r\n".printf (alt));
-        sb.append ("Content-Type: text/plain; charset=UTF-8\r\n");
-        sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
-        sb.append (plain);
+        append_text_part (sb, "text/plain", plain);
         sb.append ("\r\n--%s\r\n".printf (alt));
-        sb.append ("Content-Type: text/html; charset=UTF-8\r\n");
-        sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
-        sb.append (html);
+        append_text_part (sb, "text/html", html);
         sb.append ("\r\n--%s--\r\n".printf (alt));
+    }
+
+    /* RFC 5322 §2.1.1: at most 998 octets per line. Compose HTML from WebKit
+     * is often a single line, so long parts go out quoted-printable (soft
+     * breaks the reader never sees); everything else stays 8bit as before. */
+    private const int MAX_LINE_OCTETS = 998;
+
+    private static void append_text_part (StringBuilder sb, string mime_type, string text) {
+        sb.append ("Content-Type: %s; charset=UTF-8\r\n".printf (mime_type));
+        if (!has_long_line (text)) {
+            sb.append ("Content-Transfer-Encoding: 8bit\r\n\r\n");
+            sb.append (text);
+            return;
+        }
+        sb.append ("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+        sb.append (encode_quoted_printable (text));
+    }
+
+    internal static bool has_long_line (string text) {
+        int run = 0;
+        for (int i = 0; i < text.length; i++) {
+            var c = text[i];
+            if (c == '\n' || c == '\r') {
+                run = 0;
+                continue;
+            }
+            if (++run > MAX_LINE_OCTETS)
+                return true;
+        }
+        return false;
+    }
+
+    /* RFC 2045 §6.7, on UTF-8 bytes. Hard line breaks become CRLF; encoded
+     * lines stay within 76 characters including the soft-break “=”. */
+    internal static string encode_quoted_printable (string text) {
+        const int LIMIT = 76;
+        var out = new StringBuilder ();
+        int col = 0;
+        unowned uint8[] data = text.data;
+        int n = text.length;
+        for (int i = 0; i < n; i++) {
+            uint8 b = data[i];
+            if (b == '\r' && i + 1 < n && data[i + 1] == '\n')
+                continue; /* the \n that follows emits the break */
+            if (b == '\n' || b == '\r') {
+                out.append ("\r\n");
+                col = 0;
+                continue;
+            }
+            bool at_line_end = i + 1 >= n || data[i + 1] == '\n' || data[i + 1] == '\r';
+            bool literal = (b >= 33 && b <= 126 && b != '=')
+                || ((b == ' ' || b == '\t') && !at_line_end);
+            int width = literal ? 1 : 3;
+            if (col + width > LIMIT - 1) {
+                out.append ("=\r\n");
+                col = 0;
+            }
+            if (literal)
+                out.append_c ((char) b);
+            else
+                out.append ("=%02X".printf (b));
+            col += width;
+        }
+        return out.str;
     }
 
     private static void append_inline (StringBuilder sb, Mail.Attachment att) {

@@ -323,7 +323,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         return listed;
     }
 
-    private static GenericArray<Message> merge_tip_into_previous (
+    internal static GenericArray<Message> merge_tip_into_previous (
         GenericArray<Message> previous,
         GenericArray<Message> incoming
     ) {
@@ -769,7 +769,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         return chunk;
     }
 
-    private static GenericArray<Message> apply_delta_merge (
+    internal static GenericArray<Message> apply_delta_merge (
         GenericArray<Message>? base_list,
         GenericArray<Message> upserts,
         GenericArray<string> removed_ids

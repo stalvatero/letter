@@ -1294,7 +1294,7 @@ public class LetterGraph.Client : Object {
         }
     }
 
-    private static FolderInfo folder_from_object (Json.Object o, string? parent_override) {
+    internal static FolderInfo folder_from_object (Json.Object o, string? parent_override) {
         string? parent = parent_override;
         if (parent == null && o.has_member ("parentFolderId")
             && o.get_member ("parentFolderId") != null
@@ -1490,7 +1490,7 @@ public class LetterGraph.Client : Object {
         return list;
     }
 
-    private static MessageHeader header_from_object (Json.Object o) {
+    internal static MessageHeader header_from_object (Json.Object o) {
         bool flagged = false;
         if (o.has_member ("flag") && o.get_member ("flag") != null
             && !o.get_member ("flag").is_null ()) {

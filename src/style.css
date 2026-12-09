@@ -1239,8 +1239,7 @@ calendar.calendar-mini {
 }
 
 button.calendar-span {
-  margin-start: 2px;
-  margin-end: 2px;
+  margin: 0 2px;
   padding: 4px 10px;
   border-radius: 8px;
 }
@@ -1290,10 +1289,6 @@ button.calendar-nav.circular {
 .calendar-vline {
   background: color-mix(in srgb, var(--window-fg-color) 28%, transparent);
   min-width: 1px;
-}
-
-.contacts-header-search {
-  max-width: 280px;
 }
 
 .calendar-hour-slot {

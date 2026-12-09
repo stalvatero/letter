@@ -284,7 +284,7 @@ public class LetterImap.Client : Object {
     }
 
     /** Parse one `* …` IDLE/DONE line into @batch. Returns true if it was interesting. */
-    private static bool absorb_idle_untagged (string line, IdleBatch batch) {
+    internal static bool absorb_idle_untagged (string line, IdleBatch batch) {
         if (!line.has_prefix ("* "))
             return false;
         var parts = line.substring (2).split (" ", 2);
@@ -673,7 +673,7 @@ public class LetterImap.Client : Object {
     }
 
     /* OK [APPENDUID <uidvalidity> <uid>] … → uid string, or null. */
-    private static string? parse_appenduid (string ok_line) {
+    internal static string? parse_appenduid (string ok_line) {
         var marker = "[APPENDUID ";
         var idx = ok_line.index_of (marker);
         if (idx < 0)
@@ -745,7 +745,7 @@ public class LetterImap.Client : Object {
         return header;
     }
 
-    private static string? extract_quoted_after (string line, string marker) {
+    internal static string? extract_quoted_after (string line, string marker) {
         var idx = line.index_of (marker);
         if (idx < 0)
             return null;
@@ -761,7 +761,7 @@ public class LetterImap.Client : Object {
         return line.substring (start, end - start);
     }
 
-    private static string? extract_atom_after (string line, string marker) {
+    internal static string? extract_atom_after (string line, string marker) {
         var idx = line.index_of (marker);
         if (idx < 0)
             return null;
@@ -779,7 +779,7 @@ public class LetterImap.Client : Object {
         return line.substring (start, end - start);
     }
 
-    private static void apply_flags (Header header, string line) {
+    internal static void apply_flags (Header header, string line) {
         var idx = line.index_of ("FLAGS (");
         if (idx < 0)
             return;
@@ -863,7 +863,7 @@ public class LetterImap.Client : Object {
 
     /* `{0}` is an empty literal and must still be consumed. A line with no
      * trailing brace is not a literal. */
-    private static bool try_literal_size (string line, out size_t n) {
+    internal static bool try_literal_size (string line, out size_t n) {
         n = 0;
         if (!line.has_suffix ("}"))
             return false;
@@ -900,14 +900,16 @@ public class LetterImap.Client : Object {
         return kept;
     }
 
-    private static string quote (string value) {
+    internal static string quote (string value) {
         var escaped = value.replace ("\\", "\\\\").replace ("\"", "\\\"");
         return "\"%s\"".printf (escaped);
     }
 
-    private static void parse_status_line (string line, MailboxStatus status) {
-        /* * STATUS "INBOX" (MESSAGES 31 UNSEEN 12) */
-        var open = line.index_of_char ('(');
+    internal static void parse_status_line (string line, MailboxStatus status) {
+        /* * STATUS "INBOX" (MESSAGES 31 UNSEEN 12)
+         * The counter list is the last group: a mailbox name such as
+         * "Clienti (2026)" may carry its own parentheses before it. */
+        var open = line.last_index_of_char ('(');
         var close = line.last_index_of_char (')');
         if (open < 0 || close <= open)
             return;
@@ -928,7 +930,7 @@ public class LetterImap.Client : Object {
 
     /**
      * IMAP mailbox names use Modified UTF-7 (RFC 3501).
-     * `Pap&AOA-` → `Papà`. ASCII-only names are returned unchanged.
+     * `Citt&AOA-` → `Città`. ASCII-only names are returned unchanged.
      */
     public static string decode_mailbox_name (string raw) {
         if (raw.index_of_char ('&') < 0)
@@ -980,16 +982,29 @@ public class LetterImap.Client : Object {
         if (bytes.length < 2 || (bytes.length % 2) != 0)
             return null;
 
-        /* UTF-16BE → UTF-8 */
+        /* UTF-16BE → UTF-8. Characters above U+FFFF (emoji in Gmail labels)
+         * arrive as a surrogate pair and must be joined into one code point. */
         var utf16 = new StringBuilder ();
         for (uint i = 0; i + 1 < bytes.length; i += 2) {
-            unichar ch = ((uint) bytes[i] << 8) | bytes[i + 1];
-            utf16.append_unichar (ch);
+            uint unit = ((uint) bytes[i] << 8) | bytes[i + 1];
+            if (unit >= 0xD800 && unit <= 0xDBFF) {
+                if (i + 3 >= bytes.length)
+                    return null;
+                uint low = ((uint) bytes[i + 2] << 8) | bytes[i + 3];
+                if (low < 0xDC00 || low > 0xDFFF)
+                    return null;
+                utf16.append_unichar ((unichar) (0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)));
+                i += 2;
+                continue;
+            }
+            if (unit >= 0xDC00 && unit <= 0xDFFF)
+                return null; /* lone low surrogate */
+            utf16.append_unichar ((unichar) unit);
         }
         return utf16.str;
     }
 
-    private static string? extract_list_mailbox (string line) {
+    internal static string? extract_list_mailbox (string line) {
         /* * LIST (\HasNoChildren) "/" "INBOX"
          * * LIST () NIL INBOX
          * * LIST (\Noselect \HasChildren) "/" "[Gmail]" */
@@ -1059,7 +1074,7 @@ public class LetterImap.Client : Object {
         return rest;
     }
 
-    private static void apply_header_fields (Header header, string raw) {
+    internal static void apply_header_fields (Header header, string raw) {
         string? current = null;
         var value = new StringBuilder ();
 
@@ -1128,7 +1143,7 @@ public class LetterImap.Client : Object {
      * application part) almost always means a real file attachment. Pure
      * multipart/related (signature images) stays false.
      */
-    private static bool content_type_suggests_attachment (string content_type) {
+    internal static bool content_type_suggests_attachment (string content_type) {
         var down = content_type.down ();
         if (down.contains ("multipart/mixed")
             || down.contains ("multipart/report")
