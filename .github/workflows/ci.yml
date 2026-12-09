@@ -3,7 +3,9 @@ name: Validate
 on:
   pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'platform/**'
   workflow_call:
 
 permissions:
@@ -33,7 +35,10 @@ jobs:
             gnutls-devel \
             gsound-devel \
             gtk4-devel \
+            json-glib-devel \
             libadwaita-devel \
+            libsecret-devel \
+            libsoup3-devel \
             meson \
             ninja-build \
             pkgconf-pkg-config \
