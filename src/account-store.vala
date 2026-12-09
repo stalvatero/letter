@@ -80,8 +80,18 @@ public class Mail.AccountStore : Object {
         rebuild_and_notify ();
     }
 
+    /* The GOA/EDS source is only worth starting when the host can answer.
+     * On KDE / Cinnamon without either daemon it would still run Camel.init
+     * on the main thread and fail two D-Bus connects on every launch.
+     * EDS alone counts too: its address books and invitations feed Letter
+     * even without GOA (e.g. Evolution set up on Cinnamon). */
+    private static bool host_has_goa_or_eds () {
+        return Utils.has_gnome_online_accounts () || Utils.has_host_eds_registry ();
+    }
+
     private void sync_goa_source () {
-        var want = goa_preference_enabled ();
+        var preferred = goa_preference_enabled ();
+        var want = preferred && host_has_goa_or_eds ();
         GoaEdsAccountSource? goa = null;
         for (uint i = 0; i < this.sources.length; i++) {
             goa = this.sources[i] as GoaEdsAccountSource;
@@ -107,6 +117,8 @@ public class Mail.AccountStore : Object {
                 var skip = Environment.get_variable ("LETTER_SKIP_GOA");
                 if (skip != null && skip == "1")
                     message ("AccountStore: LETTER_SKIP_GOA=1 — GOA/EDS source disabled");
+                else if (preferred)
+                    message ("AccountStore: no GOA or EDS on this host — GOA/EDS source skipped");
                 else
                     message ("AccountStore: use-goa-accounts=false — GOA/EDS source disabled");
             }

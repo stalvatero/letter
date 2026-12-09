@@ -164,6 +164,26 @@ modules:
       - type: archive
         url: https://download.gnome.org/sources/evolution/3.58/evolution-3.58.3.tar.xz
         sha256: 5d01b79a5bebdf2d3a9871b61350939cf2501f6ea03c241543f744a9286d4d79
+    # Build-time only: nothing Letter loads links to the Evolution shell
+    # (checked with readelf on letter + the ews/m365 Camel providers).
+    # Cleanup runs after every module is built, so evolution-ews still
+    # finds these headers and libraries while it compiles.
+    # Keep share/glib-2.0/schemas: the ews/m365 Camel providers read
+    # org.gnome.evolution.mail / .calendar, and a missing schema aborts.
+    cleanup:
+      - /bin
+      - /lib/evolution
+      # Evolution's own EDS/Camel plugins link the shell libraries above:
+      # RSS feeds and the alarm notifier are not used by Letter.
+      - /lib/evolution-data-server/camel-providers/libcamelrss.*
+      - /lib/evolution-data-server/ui-modules/module-evolution-alarm-notify.so
+      - /libexec
+      - /share/applications
+      - /share/evolution
+      - /share/icons
+      - /share/locale/*/LC_MESSAGES/evolution.mo
+      - /share/metainfo
+      - /share/GConf
 
   - name: libmspack
     cleanup:
@@ -190,6 +210,11 @@ modules:
     # Drop Evolution UI leftovers now that Graph/EWS providers are installed.
     cleanup:
       - /bin
+      # Evolution shell plugins (account editors) — Letter never loads them.
+      - /lib/evolution
+      # EDS factories are removed above, so these backends never run here.
+      - /lib/evolution-data-server/addressbook-backends
+      - /lib/evolution-data-server/calendar-backends
       - /share/applications
       - /share/metainfo
       - /share/dbus-1

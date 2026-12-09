@@ -1447,6 +1447,13 @@ namespace Mail.Utils {
             );
     }
 
+    /** Host EDS registry reachable on the session bus (running or activatable).
+     *  Unlike has_evolution_data_server(), this is not fooled by the client
+     *  libraries bundled in the Flatpak. */
+    public static bool has_host_eds_registry () {
+        return session_bus_name_available ("org.gnome.evolution.dataserver.Sources5");
+    }
+
     public static bool has_evolution_data_server () {
         return shared_library_loadable ("libedataserver-1.2.so.27")
             || shared_library_loadable ("libedataserver-1.2.so.26")
