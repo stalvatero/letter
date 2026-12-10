@@ -143,6 +143,14 @@ public class Mail.CalendarView : Adw.Bin {
     private HashTable<string, string> color_overrides = new HashTable<string, string> (str_hash, str_equal);
     private Gtk.CssProvider color_css = new Gtk.CssProvider ();
     private bool color_css_ready;
+    private string color_css_text = "";
+    /* Week view scroll, kept across repaints of the same week so a refresh
+     * never jumps the grid back to midnight. */
+    private string scroll_week = "";
+    private double scroll_value = -1;
+    private Gtk.Widget? now_line;
+    private Gtk.Label? now_badge;
+    private uint now_timer;
     private uint system_generation;
 
     construct {
@@ -780,6 +788,8 @@ public class Mail.CalendarView : Adw.Bin {
 
     private void rebuild_timeline () {
         this.day_index = null;
+        this.now_line = null;
+        this.now_badge = null;
         flush_color_css ();
         while (this.timeline.get_first_child () != null)
             this.timeline.remove (this.timeline.get_first_child ());
@@ -984,6 +994,9 @@ public class Mail.CalendarView : Adw.Bin {
             line.append (badge);
             line.append (rule);
             board.add_overlay (line);
+            this.now_line = line;
+            this.now_badge = badge;
+            ensure_now_timer ();
         }
         var scroll = new Gtk.ScrolledWindow () {
             child = board,
@@ -994,23 +1007,63 @@ public class Mail.CalendarView : Adw.Bin {
         };
         page.append (scroll);
         this.timeline.append (page);
-        if (!today_in_week)
+
+        /* Same week as last paint: keep where the user was. Otherwise open
+         * a little above the current hour (8:00 for other weeks). The
+         * adjustment is primed before the first layout (the day's height is
+         * known), so the viewport starts there: no frame at midnight, no
+         * jump. Changing it during layout would be lost by the viewport. */
+        var week_key = origin.format ("%Y-%m-%d");
+        double wanted;
+        if (week_key == this.scroll_week && this.scroll_value >= 0)
+            wanted = this.scroll_value;
+        else
+            wanted = today_in_week ? double.max (now_y - 3 * HOUR_PX, 0) : 8 * HOUR_PX;
+        this.scroll_week = week_key;
+        this.scroll_value = wanted;
+        var adj = scroll.vadjustment;
+        adj.configure (wanted, 0, 24 * HOUR_PX, HOUR_PX / 4, HOUR_PX * 4, 0);
+        adj.value_changed.connect (() => {
+            if (this.scroll_week == week_key && adj.page_size > 0)
+                this.scroll_value = adj.value;
+        });
+    }
+
+    /* Moves the "now" line every minute without repainting the week. */
+    private void ensure_now_timer () {
+        if (this.now_timer != 0)
             return;
-        int jump = now_y;
-        Idle.add (() => {
-            var adj = scroll.vadjustment;
-            double page_h = adj.page_size;
-            double target = jump - page_h * 0.35;
-            double max = adj.upper - page_h;
-            if (max < 0)
-                max = 0;
-            if (target < 0)
-                target = 0;
-            if (target > max)
-                target = max;
-            adj.value = target;
+        var now = new DateTime.now_local ();
+        var first = (uint) (60 - now.get_second ());
+        this.now_timer = Timeout.add_seconds (first, () => {
+            this.now_timer = 0;
+            if (!this.alive)
+                return Source.REMOVE;
+            tick_now_line ();
+            this.now_timer = Timeout.add_seconds (60, () => {
+                if (!this.alive) {
+                    this.now_timer = 0;
+                    return Source.REMOVE;
+                }
+                tick_now_line ();
+                return Source.CONTINUE;
+            });
             return Source.REMOVE;
         });
+    }
+
+    private void tick_now_line () {
+        if (this.now_line == null || this.now_line.get_root () == null)
+            return;
+        var now = new DateTime.now_local ();
+        if (now.get_hour () == 0 && now.get_minute () == 0) {
+            /* New day: "today" moves column. */
+            rebuild_timeline ();
+            return;
+        }
+        var now_y = (now.get_hour () * 60 + now.get_minute ()) * HOUR_PX / 60;
+        this.now_line.margin_top = int.max (now_y - 9, 0);
+        this.now_badge.label = now.format ("%H:%M");
     }
 
     private Gtk.Widget gutter_spacer () {
@@ -2183,6 +2236,7 @@ public class Mail.CalendarView : Adw.Bin {
                 read_only = !calendar.can_edit,
             });
         }
+        var before = remote_signature (this.remote_calendars, this.remote_events);
         var merged_cals = new GenericArray<RemoteCalendar> ();
         var merged_events = new GenericArray<EventItem> ();
         for (uint i = 0; i < this.remote_calendars.length; i++) {
@@ -2209,10 +2263,13 @@ public class Mail.CalendarView : Adw.Bin {
         this.system_events = new GenericArray<EventItem> ();
         this.remote_calendars = merged_cals;
         this.remote_events = merged_events;
-        save_remote_cache ();
         this.system_busy = false;
-        rebuild_sidebar ();
-        rebuild_timeline ();
+        /* Cached view already on screen and nothing changed: leave it. */
+        if (remote_signature (merged_cals, merged_events) != before) {
+            save_remote_cache ();
+            rebuild_sidebar ();
+            rebuild_timeline ();
+        }
         if (denied && !this.told_graph_denied) {
             this.told_graph_denied = true;
             var window = get_root () as Window;
@@ -2222,6 +2279,22 @@ public class Mail.CalendarView : Adw.Bin {
             this.system_again = false;
             refresh_system.begin ();
         }
+    }
+
+    private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {
+        var sig = new StringBuilder ();
+        for (uint i = 0; i < cals.length; i++) {
+            var c = cals[i];
+            sig.append_printf ("C|%s|%s|%s|%s|%d|%d|%d\n", c.key, c.name, c.section, c.color,
+                (int) c.can_edit, (int) c.is_default, (int) c.own);
+        }
+        for (uint i = 0; i < events.length; i++) {
+            var e = events[i];
+            sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d\n", e.calendar_key, e.id, e.title,
+                e.start.to_unix ().to_string (), e.end.to_unix ().to_string (), (int) e.all_day,
+                e.location, e.notes, (int) e.read_only);
+        }
+        return Checksum.compute_for_string (ChecksumType.SHA1, sig.str);
     }
 
     private void load_local () {
@@ -2532,8 +2605,14 @@ public class Mail.CalendarView : Adw.Bin {
             add (this.local_calendars[i].color);
         for (uint i = 0; i < this.calendars.length; i++)
             add (this.calendars[i].color);
+        var text = css.len > 0 ? css.str : ".cal-none {}";
+        /* Reloading a display-wide provider restyles the whole window: only
+         * do it when a colour actually changed. */
+        if (text == this.color_css_text)
+            return;
+        this.color_css_text = text;
         try {
-            this.color_css.load_from_string (css.len > 0 ? css.str : ".cal-none {}");
+            this.color_css.load_from_string (text);
         } catch (Error e) {
             warning ("Calendar color: %s", e.message);
         }
