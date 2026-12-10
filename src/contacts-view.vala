@@ -150,10 +150,17 @@ public class Mail.ContactsView : Adw.Bin {
     private Adw.OverlaySplitView books_split;
     private Gtk.Button books_toggle;
     private Gtk.Button new_button;
-    private bool books_shown = true;
-    private bool books_auto_hidden;
-    private int books_hold = -1;
-    private uint guard_idle;
+    private Gtk.Label new_label;
+    private int start_controls_px;
+    /* Address-book panel width range (Adw: fraction × width inside it). */
+    private const int BOOKS_MIN_PX = 220;
+    private const int BOOKS_MAX_PX = 300;
+    /* Width right of the account rail where the panel floats over the list.
+     * Measured: panel 220 + people bar 350 px min = 570; the window minimum
+     * leaves 752, so this only acts with large text scales. */
+    private const double BOOKS_COLLAPSE_SP = 640;
+    /* "New" keeps only its icon below this (bar 390 → 356 px). */
+    private const double COMPACT_BAR_SP = 480;
     private Adw.HeaderBar people_header;
     private Adw.WindowTitle heading;
     private ContactsSearchField search_field;
@@ -242,10 +249,7 @@ public class Mail.ContactsView : Adw.Bin {
         };
         this.books_toggle.add_css_class ("flat");
         this.books_toggle.clicked.connect (() => {
-            this.books_shown = !this.books_shown;
-            this.books_auto_hidden = false;
-            this.books_hold = shell_width ();
-            place_books_toggle ();
+            this.books_split.show_sidebar = !this.books_split.show_sidebar;
         });
 
         var books_view = new Adw.ToolbarView () {
@@ -291,7 +295,8 @@ public class Mail.ContactsView : Adw.Bin {
         };
         new_box.append (new_icon);
         /* “New” on the mail button is feminine in Italian (Nuova). A contact is masculine. */
-        new_box.append (new Gtk.Label (C_("contact button", "New")));
+        this.new_label = new Gtk.Label (C_("contact button", "New"));
+        new_box.append (this.new_label);
         this.new_button = new Gtk.Button () {
             child = new_box,
             tooltip_text = _("New contact"),
@@ -318,16 +323,6 @@ public class Mail.ContactsView : Adw.Bin {
         };
         this.people_header.pack_end (this.controls_pad);
         this.people_header.pack_end (this.search_toggle);
-        notify["width"].connect (() => schedule_books_guard ());
-        map.connect (() => {
-            var root = get_root () as Gtk.Window;
-            if (root == null)
-                return;
-            root.notify["width"].connect (() => schedule_books_guard ());
-            var surface = root.get_surface ();
-            if (surface != null)
-                surface.notify["width"].connect (() => schedule_books_guard ());
-        });
 
         this.column_header = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 12) {
             margin_top = 6,
@@ -398,9 +393,8 @@ public class Mail.ContactsView : Adw.Bin {
             sidebar = books_view,
             content = people_view,
             show_sidebar = true,
-            pin_sidebar = true,
-            min_sidebar_width = 220,
-            max_sidebar_width = 300,
+            min_sidebar_width = BOOKS_MIN_PX,
+            max_sidebar_width = BOOKS_MAX_PX,
             sidebar_width_fraction = 0.24,
             hexpand = true,
             vexpand = true,
@@ -413,9 +407,33 @@ public class Mail.ContactsView : Adw.Bin {
         };
         this.pages.add_named (empty, "empty");
         this.pages.add_named (this.books_split, "books");
+        this.books_split.notify["collapsed"].connect (() => place_books_toggle ());
+        this.books_split.notify["show-sidebar"].connect (() => place_books_toggle ());
         place_books_toggle ();
         this.pages.visible_child_name = "empty";
-        child = this.pages;
+
+        /* Measured on the area right of the account rail, so the panel docks
+         * or floats from the space it really gets — at startup too. */
+        var bin = new Adw.BreakpointBin () {
+            child = this.pages,
+            width_request = 360,
+            height_request = 300,
+        };
+        var collapse = new Adw.Breakpoint (new Adw.BreakpointCondition.length (
+            Adw.BreakpointConditionLengthType.MAX_WIDTH,
+            BOOKS_COLLAPSE_SP,
+            Adw.LengthUnit.SP
+        ));
+        collapse.add_setter (this.books_split, "collapsed", true);
+        bin.add_breakpoint (collapse);
+        var compact = new Adw.Breakpoint (new Adw.BreakpointCondition.length (
+            Adw.BreakpointConditionLengthType.MAX_WIDTH,
+            COMPACT_BAR_SP,
+            Adw.LengthUnit.SP
+        ));
+        compact.add_setter (this.new_label, "visible", false);
+        bin.add_breakpoint (compact);
+        child = bin;
     }
 
     public void attach_main_menu (Gtk.Widget menu) {
@@ -431,12 +449,24 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     public void reserve_window_controls (int start_px, int end_px) {
-        this.books_header.margin_start = this.books_shown ? start_px : 0;
-        this.books_header.margin_end = 0;
-        this.people_header.margin_start = this.books_shown ? 0 : start_px;
-        this.people_header.margin_end = 0;
+        this.start_controls_px = start_px;
+        apply_start_controls ();
         if (end_px > 8)
             this.controls_pad.width_request = end_px;
+    }
+
+    /* Docked: the address books sit beside the list. A floating or hidden
+     * panel leaves the people bar as the leftmost chrome. */
+    private bool books_docked () {
+        return this.books_split.show_sidebar && !this.books_split.collapsed;
+    }
+
+    private void apply_start_controls () {
+        var docked = books_docked ();
+        this.books_header.margin_start = docked ? this.start_controls_px : 0;
+        this.books_header.margin_end = 0;
+        this.people_header.margin_start = docked ? 0 : this.start_controls_px;
+        this.people_header.margin_end = 0;
     }
 
     private void place_books_toggle () {
@@ -444,76 +474,17 @@ public class Mail.ContactsView : Adw.Bin {
             this.books_toggle.unparent ();
         if (this.new_button.parent != null)
             this.new_button.unparent ();
-        this.books_split.show_sidebar = this.books_shown;
-        if (this.books_shown) {
+        if (books_docked ()) {
             this.books_header.pack_start (this.books_toggle);
             this.people_header.pack_start (this.new_button);
-            this.books_toggle.tooltip_text = _("Hide the panel");
         } else {
             this.people_header.pack_start (this.books_toggle);
             this.people_header.pack_start (this.new_button);
-            this.books_toggle.tooltip_text = _("Show the panel");
         }
-    }
-
-    private void schedule_books_guard () {
-        if (this.guard_idle != 0 || this.books_split == null)
-            return;
-        this.guard_idle = Idle.add (() => {
-            this.guard_idle = 0;
-            guard_books ();
-            return Source.REMOVE;
-        });
-    }
-
-    private int shell_width () {
-        var root = get_root () as Gtk.Window;
-        if (root == null)
-            return get_width () > 64 ? get_width () - 48 : 0;
-        int scale = get_scale_factor ();
-        if (scale < 1)
-            scale = 1;
-        int width = 0;
-        var surface = root.get_surface ();
-        if (surface != null)
-            width = surface.get_width () / scale;
-        if (width < 64)
-            width = root.get_width ();
-        if (width < 64)
-            return 0;
-        return width - 48;
-    }
-
-    private void guard_books () {
-        int total = shell_width ();
-        if (total < 64 || this.books_split == null)
-            return;
-        int header_min = 0;
-        this.people_header.measure (Gtk.Orientation.HORIZONTAL, -1,
-            out header_min, null, null, null);
-        if (header_min < 120)
-            return;
-        if (header_min > 640)
-            header_min = 640;
-        int with_side = header_min + 260;
-        if (this.books_hold >= 0) {
-            int delta = total - this.books_hold;
-            if (delta < 0)
-                delta = -delta;
-            if (delta < 24)
-                return;
-            this.books_hold = -1;
-        }
-        if (this.books_shown && total < with_side + 16) {
-            this.books_shown = false;
-            this.books_auto_hidden = true;
-            place_books_toggle ();
-        } else if (!this.books_shown && this.books_auto_hidden
-                   && total >= with_side + 64) {
-            this.books_shown = true;
-            this.books_auto_hidden = false;
-            place_books_toggle ();
-        }
+        this.books_toggle.tooltip_text = this.books_split.show_sidebar
+            ? _("Hide the panel")
+            : _("Show the panel");
+        apply_start_controls ();
     }
 
     public override void dispose () {

@@ -83,6 +83,18 @@ public class Mail.CalendarView : Adw.Bin {
         public GenericArray<EventItem> events = new GenericArray<EventItem> ();
     }
 
+    /* Panel width range (Adw sizes it as fraction × width inside it). */
+    private const int SIDEBAR_MIN_PX = 280;
+    private const int SIDEBAR_MAX_PX = 320;
+    /* Below this width (right of the rail) the panel floats over the
+     * calendar instead of sitting beside it. Measured: panel 280 px
+     * (SIDEBAR_MIN_PX; the mini calendar needs 261) + main bar 599 px min
+     * (window controls reserve included) = 879. */
+    private const double SIDEBAR_COLLAPSE_SP = 900;
+    /* Below this, "New event" keeps only its icon (bar 639 → 563 px). The
+     * window minimum leaves 752 px here; this guards large text scales. */
+    private const double COMPACT_BAR_SP = 680;
+
     private Adw.HeaderBar header;
     private Adw.HeaderBar side_header;
     private Gtk.SizeGroup header_sizes;
@@ -97,12 +109,11 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.Button sidebar_toggle;
     private Gtk.Box controls_pad;
     private Adw.ToolbarView side_pane;
-    private bool sidebar_shown = true;
-    private bool sidebar_auto_hidden;
-    /* Width at which the user opened or closed the panel. The rule waits
-     * until the window actually changes size, then follows it again. */
-    private int sidebar_hold = -1;
-    private uint guard_idle;
+    /* Calendars panel. libadwaita collapses it to an overlay below
+     * SIDEBAR_COLLAPSE_SP, so the bar never runs past the window edge. */
+    private Adw.OverlaySplitView split_view;
+    private Gtk.Box new_label_box;
+    private int start_controls_px;
     private Gtk.ScrolledWindow? agenda_scroll;
     private Gtk.Widget? agenda_content;
     private GenericArray<AgendaMark>? agenda_marks;
@@ -226,7 +237,9 @@ public class Mail.CalendarView : Adw.Bin {
             valign = Gtk.Align.CENTER,
         };
         new_box.append (new_icon);
-        new_box.append (new Gtk.Label (C_("calendar toolbar", "New event")));
+        this.new_label_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0);
+        this.new_label_box.append (new Gtk.Label (C_("calendar toolbar", "New event")));
+        new_box.append (this.new_label_box);
         this.create_button = new Gtk.Button () {
             child = new_box,
             tooltip_text = C_("calendar toolbar", "New event"),
@@ -239,27 +252,13 @@ public class Mail.CalendarView : Adw.Bin {
 
         this.sidebar_toggle = icon_button ("sidebar-show-symbolic", _("Hide the panel"));
         this.sidebar_toggle.clicked.connect (() => {
-            this.sidebar_shown = !this.sidebar_shown;
-            this.sidebar_auto_hidden = false;
-            this.sidebar_hold = shell_width ();
-            place_sidebar_toggle ();
+            this.split_view.show_sidebar = !this.split_view.show_sidebar;
         });
         this.controls_pad = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
             width_request = 108,
         };
         this.header.pack_end (this.controls_pad);
         this.header.pack_end (this.search_toggle);
-        notify["width"].connect (() => schedule_sidebar_guard ());
-        map.connect (() => {
-            var root = get_root () as Gtk.Window;
-            if (root == null)
-                return;
-            root.notify["width"].connect (() => schedule_sidebar_guard ());
-            var surface = root.get_surface ();
-            if (surface != null)
-                surface.notify["width"].connect (() => schedule_sidebar_guard ());
-            schedule_sidebar_guard ();
-        });
 
         this.mini = new Gtk.Calendar () {
             hexpand = true,
@@ -273,6 +272,9 @@ public class Mail.CalendarView : Adw.Bin {
             this.shown_day = start_of_day (picked);
             rebuild_timeline ();
             cover_shown_day ();
+            /* Floating panel: picking a day is the end of the errand. */
+            if (this.split_view.collapsed)
+                this.split_view.show_sidebar = false;
         });
 
         this.calendars_list = new Gtk.ListBox () {
@@ -294,8 +296,6 @@ public class Mail.CalendarView : Adw.Bin {
         });
         this.side_pane = new Adw.ToolbarView () {
             content = side_body,
-            width_request = 300,
-            hexpand = false,
         };
         this.side_pane.add_top_bar (this.side_header);
 
@@ -337,14 +337,42 @@ public class Mail.CalendarView : Adw.Bin {
             vexpand = true,
         };
         main.add_top_bar (this.header);
-        var split = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
+        this.split_view = new Adw.OverlaySplitView () {
+            sidebar = this.side_pane,
+            content = main,
+            min_sidebar_width = SIDEBAR_MIN_PX,
+            max_sidebar_width = SIDEBAR_MAX_PX,
+            sidebar_width_fraction = 0.25,
             hexpand = true,
             vexpand = true,
         };
-        split.append (this.side_pane);
-        split.append (main);
+        this.split_view.notify["collapsed"].connect (() => place_sidebar_toggle ());
+        this.split_view.notify["show-sidebar"].connect (() => place_sidebar_toggle ());
+
+        /* Breakpoints are measured on this bin (the area right of the account
+         * rail), so the panel docks or floats from the real space it gets —
+         * at startup too, before any resize. */
+        var bin = new Adw.BreakpointBin () {
+            child = this.split_view,
+            width_request = 360,
+            height_request = 300,
+        };
+        var collapse = new Adw.Breakpoint (new Adw.BreakpointCondition.length (
+            Adw.BreakpointConditionLengthType.MAX_WIDTH,
+            SIDEBAR_COLLAPSE_SP,
+            Adw.LengthUnit.SP
+        ));
+        collapse.add_setter (this.split_view, "collapsed", true);
+        bin.add_breakpoint (collapse);
+        var compact = new Adw.Breakpoint (new Adw.BreakpointCondition.length (
+            Adw.BreakpointConditionLengthType.MAX_WIDTH,
+            COMPACT_BAR_SP,
+            Adw.LengthUnit.SP
+        ));
+        compact.add_setter (this.new_label_box, "visible", false);
+        bin.add_breakpoint (compact);
         place_sidebar_toggle ();
-        child = split;
+        child = bin;
     }
 
     ~CalendarView () {
@@ -364,12 +392,24 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     public void reserve_window_controls (int start_px, int end_px) {
-        this.side_header.margin_start = this.sidebar_shown ? start_px : 0;
-        this.side_header.margin_end = 0;
-        this.header.margin_start = this.sidebar_shown ? 0 : start_px;
-        this.header.margin_end = 0;
+        this.start_controls_px = start_px;
+        apply_start_controls ();
         if (end_px > 8)
             this.controls_pad.width_request = end_px;
+    }
+
+    /* Docked: the panel is on screen beside the calendar. Floating or hidden
+     * panels leave the main bar as the leftmost chrome. */
+    private bool sidebar_docked () {
+        return this.split_view.show_sidebar && !this.split_view.collapsed;
+    }
+
+    private void apply_start_controls () {
+        var docked = sidebar_docked ();
+        this.side_header.margin_start = docked ? this.start_controls_px : 0;
+        this.side_header.margin_end = 0;
+        this.header.margin_start = docked ? 0 : this.start_controls_px;
+        this.header.margin_end = 0;
     }
 
     private void place_sidebar_toggle () {
@@ -377,91 +417,18 @@ public class Mail.CalendarView : Adw.Bin {
             this.sidebar_toggle.unparent ();
         if (this.create_button.parent != null)
             this.create_button.unparent ();
-        this.side_pane.visible = this.sidebar_shown;
-        if (this.sidebar_shown) {
+        if (sidebar_docked ()) {
             this.side_header.pack_start (this.sidebar_toggle);
             this.header.pack_start (this.create_button);
             this.sidebar_toggle.tooltip_text = _("Hide the panel");
         } else {
             this.header.pack_start (this.sidebar_toggle);
             this.header.pack_start (this.create_button);
-            this.sidebar_toggle.tooltip_text = _("Show the panel");
+            this.sidebar_toggle.tooltip_text = this.split_view.show_sidebar
+                ? _("Hide the panel")
+                : _("Show the panel");
         }
-    }
-
-    private void schedule_sidebar_guard () {
-        if (this.guard_idle != 0)
-            return;
-        this.guard_idle = Idle.add (() => {
-            this.guard_idle = 0;
-            guard_sidebar ();
-            return Source.REMOVE;
-        });
-    }
-
-    /* The window can be dragged narrower than the header. Hide the calendar
-     * list before that clips minimize / maximize / close. */
-    private int shell_width () {
-        var root = get_root () as Gtk.Window;
-        if (root == null)
-            return get_width () > 64 ? get_width () - 48 : 0;
-        int scale = get_scale_factor ();
-        if (scale < 1)
-            scale = 1;
-        int width = 0;
-        var surface = root.get_surface ();
-        if (surface != null)
-            width = surface.get_width () / scale;
-        if (width < 64)
-            width = root.get_width ();
-        if (width < 64)
-            return 0;
-        return width - 48;
-    }
-
-    /* Width the side pane keeps. The month grid does not shrink, so this
-     * is a fixed cost, not a pane the user can drag. */
-    private int side_floor () {
-        int min = 0;
-        this.side_pane.measure (Gtk.Orientation.HORIZONTAL, -1,
-            out min, null, null, null);
-        if (min < 260 || min > 520)
-            return 300;
-        return min;
-    }
-
-    private void guard_sidebar () {
-        int total = shell_width ();
-        if (total < 64)
-            return;
-        int header_min = 0;
-        this.header.measure (Gtk.Orientation.HORIZONTAL, -1,
-            out header_min, null, null, null);
-        if (header_min < 160)
-            return;
-        /* The centered labels inflate the natural width. The minimum is
-         * what has to stay on screen before the buttons are pushed out. */
-        if (header_min > 760)
-            header_min = 760;
-        int with_side = side_floor () + header_min;
-        if (this.sidebar_hold >= 0) {
-            int delta = total - this.sidebar_hold;
-            if (delta < 0)
-                delta = -delta;
-            if (delta < 24)
-                return;
-            this.sidebar_hold = -1;
-        }
-        if (this.sidebar_shown && total < with_side + 16) {
-            this.sidebar_shown = false;
-            this.sidebar_auto_hidden = true;
-            place_sidebar_toggle ();
-        } else if (!this.sidebar_shown && this.sidebar_auto_hidden
-                   && total >= with_side + 64) {
-            this.sidebar_shown = true;
-            this.sidebar_auto_hidden = false;
-            place_sidebar_toggle ();
-        }
+        apply_start_controls ();
     }
 
     /* Same triggers as the mail timer (startup, interval, F5), on its own
