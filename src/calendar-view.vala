@@ -2746,9 +2746,9 @@ public class Mail.CalendarView : Adw.Bin {
             if (clock.length < 2)
                 return null;
             int year = 0, month = 0, day = 0, hour = 0, minute = 0;
-            if (!int.try_parse (parts[0], out year) || !int.try_parse (parts[1], out month)
-                || !int.try_parse (parts[2], out day) || !int.try_parse (clock[0], out hour)
-                || !int.try_parse (clock[1], out minute))
+            if (!int.try_parse (parts[0], out year, null, 10) || !int.try_parse (parts[1], out month, null, 10)
+                || !int.try_parse (parts[2], out day, null, 10) || !int.try_parse (clock[0], out hour, null, 10)
+                || !int.try_parse (clock[1], out minute, null, 10))
                 return null;
             return new DateTime.local (year, month, day, hour, minute, 0);
         }

@@ -111,7 +111,14 @@ template $MailWindow: Adw.ApplicationWindow {
             tooltip-text: _("Calendar");
             valign: center;
             halign: center;
-            icon-name: "letter-x-office-calendar-symbolic";
+
+            /* Same 28 px box as the account icons above. */
+            child: Gtk.Image {
+              icon-name: "letter-x-office-calendar-symbolic";
+              pixel-size: 24;
+              width-request: 28;
+              height-request: 28;
+            };
 
             styles [
               "flat",
@@ -123,7 +130,14 @@ template $MailWindow: Adw.ApplicationWindow {
             tooltip-text: _("Contacts");
             valign: center;
             halign: center;
-            icon-name: "letter-x-office-address-book-symbolic";
+
+            /* Same 28 px box as the account icons above. */
+            child: Gtk.Image {
+              icon-name: "letter-x-office-address-book-symbolic";
+              pixel-size: 24;
+              width-request: 28;
+              height-request: 28;
+            };
 
             styles [
               "flat",

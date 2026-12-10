@@ -707,7 +707,7 @@ public class LetterGraph.Client : Object {
         request_json_sync ("DELETE", url, null, cancellable);
     }
 
-    private static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id) {
+    internal static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id) {
         if (bool_member (o, "isCancelled", false))
             return null;
         var id = string_member_or_null (o, "id") ?? "";
@@ -739,7 +739,7 @@ public class LetterGraph.Client : Object {
         };
     }
 
-    private static string calendar_event_json (
+    internal static string calendar_event_json (
         string title,
         DateTime start,
         DateTime end,
@@ -747,19 +747,25 @@ public class LetterGraph.Client : Object {
         string location,
         string notes
     ) {
-        var zone = outlook_timezone ();
         var start_o = new Json.Object ();
         var end_o = new Json.Object ();
         if (all_day) {
+            /* All-day dates are floating: midnight to midnight, labelled with
+             * the local zone when Outlook knows its name. */
+            var zone = outlook_timezone ();
             var exclusive = end.add_minutes (1);
             start_o.set_string_member ("dateTime", start.format ("%Y-%m-%dT00:00:00"));
             end_o.set_string_member ("dateTime", exclusive.format ("%Y-%m-%dT00:00:00"));
+            start_o.set_string_member ("timeZone", zone);
+            end_o.set_string_member ("timeZone", zone);
         } else {
-            start_o.set_string_member ("dateTime", start.format ("%Y-%m-%dT%H:%M:%S"));
-            end_o.set_string_member ("dateTime", end.format ("%Y-%m-%dT%H:%M:%S"));
+            /* Timed events go out in UTC: exact whatever the local zone, and
+             * Outlook shows them in each reader's own zone. */
+            start_o.set_string_member ("dateTime", start.to_utc ().format ("%Y-%m-%dT%H:%M:%S"));
+            end_o.set_string_member ("dateTime", end.to_utc ().format ("%Y-%m-%dT%H:%M:%S"));
+            start_o.set_string_member ("timeZone", "UTC");
+            end_o.set_string_member ("timeZone", "UTC");
         }
-        start_o.set_string_member ("timeZone", zone);
-        end_o.set_string_member ("timeZone", zone);
         var place = new Json.Object ();
         place.set_string_member ("displayName", location);
         var body = new Json.Object ();
@@ -785,20 +791,42 @@ public class LetterGraph.Client : Object {
             || parent.get_member (member).is_null ()
             || parent.get_member (member).get_node_type () != Json.NodeType.OBJECT)
             return null;
-        var raw = string_member_or_null (parent.get_object_member (member), "dateTime") ?? "";
+        var clock = parent.get_object_member (member);
+        var raw = string_member_or_null (clock, "dateTime") ?? "";
         if (raw.length < 16)
             return null;
         int year = 0, month = 0, day = 0, hour = 0, minute = 0;
-        if (!int.try_parse (raw.substring (0, 4), out year)
-            || !int.try_parse (raw.substring (5, 2), out month)
-            || !int.try_parse (raw.substring (8, 2), out day))
+        if (!int.try_parse (raw.substring (0, 4), out year, null, 10)
+            || !int.try_parse (raw.substring (5, 2), out month, null, 10)
+            || !int.try_parse (raw.substring (8, 2), out day, null, 10)
+            || !int.try_parse (raw.substring (11, 2), out hour, null, 10)
+            || !int.try_parse (raw.substring (14, 2), out minute, null, 10))
             return null;
-        if (!all_day) {
-            if (!int.try_parse (raw.substring (11, 2), out hour)
-                || !int.try_parse (raw.substring (14, 2), out minute))
-                return null;
+        if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59)
+            return null;
+        if (all_day) {
+            /* A date, not an instant. If Graph shifted the midnight into the
+             * requested zone, the nearest midnight is the intended day. */
+            var date = new DateTime.local (year, month, day, 0, 0, 0);
+            if (date != null && hour >= 12)
+                date = date.add_days (1);
+            return date;
         }
-        return new DateTime.local (year, month, day, hour, minute, 0);
+        /* The response names the zone it used: ours when the Prefer header
+         * was honoured, UTC otherwise (and for zones Outlook can't name). */
+        var zone = (string_member_or_null (clock, "timeZone") ?? "UTC").strip ();
+        if (zone == "" || zone == "UTC" || zone == "Etc/UTC" || zone == "tzone://Microsoft/Utc")
+            return new DateTime.utc (year, month, day, hour, minute, 0)?.to_local ();
+        if (zone == outlook_timezone ())
+            return new DateTime.local (year, month, day, hour, minute, 0);
+        TimeZone tz;
+        try {
+            tz = new TimeZone.identifier (zone);
+        } catch (Error e) {
+            /* A Windows zone name GLib can't read: trust the Prefer header. */
+            return new DateTime.local (year, month, day, hour, minute, 0);
+        }
+        return new DateTime (tz, year, month, day, hour, minute, 0)?.to_local ();
     }
 
     private static string calendar_owner_address (Json.Object o) {

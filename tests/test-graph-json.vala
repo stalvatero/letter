@@ -91,11 +91,90 @@ void test_folder () {
     assert (child.total_item_count == 0);
 }
 
+/* Graph event times: runs under TZ=Europe/Rome (set in main). */
+void test_event_utc () {
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "ev1", "subject": "Call",
+        "isAllDay": false,
+        "start": {"dateTime": "2026-12-10T08:30:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"}
+    }"""), "cal");
+    assert (e != null);
+    var start = new DateTime.from_unix_local (e.start_unix);
+    assert (start.get_hour () == 9 && start.get_minute () == 30);
+}
+
+void test_event_named_zone () {
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "ev2", "subject": "Lunch",
+        "isAllDay": false,
+        "start": {"dateTime": "2026-07-01T12:00:00.0000000", "timeZone": "America/New_York"},
+        "end": {"dateTime": "2026-07-01T13:00:00.0000000", "timeZone": "America/New_York"}
+    }"""), "cal");
+    assert (e != null);
+    var start = new DateTime.from_unix_local (e.start_unix);
+    assert (start.get_hour () == 18);
+}
+
+void test_event_all_day_shifted () {
+    /* Midnight Rome rendered in UTC: still 10 December. */
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "ev3", "subject": "Holiday",
+        "isAllDay": true,
+        "start": {"dateTime": "2026-12-09T23:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T23:00:00.0000000", "timeZone": "UTC"}
+    }"""), "cal");
+    assert (e != null);
+    var start = new DateTime.from_unix_local (e.start_unix);
+    var end = new DateTime.from_unix_local (e.end_unix);
+    assert (start.get_day_of_month () == 10 && start.get_hour () == 0);
+    assert (end.get_day_of_month () == 10);
+}
+
+void test_event_leading_zeros () {
+    /* "08"/"09" must read as decimal, not invalid octal. */
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "ev4", "subject": "August",
+        "isAllDay": false,
+        "start": {"dateTime": "2026-08-09T08:09:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-08-09T09:08:00.0000000", "timeZone": "UTC"}
+    }"""), "cal");
+    assert (e != null);
+    var start = new DateTime.from_unix_utc (e.start_unix);
+    assert (start.get_month () == 8 && start.get_day_of_month () == 9);
+    assert (start.get_hour () == 8 && start.get_minute () == 9);
+}
+
+void test_event_write_timed_utc () {
+    var start = new DateTime.local (2026, 12, 10, 9, 30, 0);
+    var json = Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", "");
+    var o = parse (json);
+    var s = o.get_object_member ("start");
+    assert (s.get_string_member ("timeZone") == "UTC");
+    assert (s.get_string_member ("dateTime") == "2026-12-10T08:30:00");
+}
+
+void test_event_write_all_day () {
+    var start = new DateTime.local (2026, 12, 10, 0, 0, 0);
+    var end = start.add_days (1).add_minutes (-1);
+    var json = Client.calendar_event_json ("Holiday", start, end, true, "", "");
+    var o = parse (json);
+    assert (o.get_object_member ("start").get_string_member ("dateTime") == "2026-12-10T00:00:00");
+    assert (o.get_object_member ("end").get_string_member ("dateTime") == "2026-12-11T00:00:00");
+}
+
 int main (string[] args) {
+    Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
     Test.add_func ("/graph-json/full-header", test_full_header);
     Test.add_func ("/graph-json/partial-header", test_partial_header);
     Test.add_func ("/graph-json/null-members", test_null_members);
     Test.add_func ("/graph-json/folder", test_folder);
+    Test.add_func ("/graph-json/event-utc", test_event_utc);
+    Test.add_func ("/graph-json/event-named-zone", test_event_named_zone);
+    Test.add_func ("/graph-json/event-all-day-shifted", test_event_all_day_shifted);
+    Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);
+    Test.add_func ("/graph-json/event-write-timed-utc", test_event_write_timed_utc);
+    Test.add_func ("/graph-json/event-write-all-day", test_event_write_all_day);
     return Test.run ();
 }

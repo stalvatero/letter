@@ -1013,8 +1013,18 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         this.search_toggle_button.icon_name = Utils.icon ("system-search-symbolic");
         this.menu_button.icon_name = Utils.icon ("open-menu-symbolic");
         this.compose_icon.icon_name = Utils.icon_compose_new_on_accent ();
-        this.calendar_mode_button.icon_name = Utils.icon ("x-office-calendar-symbolic");
-        this.contacts_mode_button.icon_name = Utils.icon ("x-office-address-book-symbolic");
+        set_rail_mode_icon (this.calendar_mode_button, "x-office-calendar-symbolic");
+        set_rail_mode_icon (this.contacts_mode_button, "x-office-address-book-symbolic");
+    }
+
+    /* Keep the blueprint's sized Gtk.Image: icon_name on the button would
+     * replace it with a 16 px one, smaller than the 28 px account icons. */
+    private static void set_rail_mode_icon (Gtk.Button button, string name) {
+        var image = button.child as Gtk.Image;
+        if (image != null)
+            image.icon_name = Utils.icon (name);
+        else
+            button.icon_name = Utils.icon (name);
     }
 
     private void ensure_mail_backend (AccountStore store) {
