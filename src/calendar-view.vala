@@ -131,6 +131,8 @@ public class Mail.CalendarView : Adw.Bin {
     private GenericArray<CalRef> calendars = new GenericArray<CalRef> ();
     private GenericArray<EventItem> system_events = new GenericArray<EventItem> ();
     private GenericArray<EventItem> remote_events = new GenericArray<EventItem> ();
+    /* Visible events per local day ("YYYY-MM-DD"), built once per repaint. */
+    private HashTable<string, GenericArray<EventItem>>? day_index;
     private GenericArray<RemoteCalendar> remote_calendars = new GenericArray<RemoteCalendar> ();
     private GenericArray<Account> accounts = new GenericArray<Account> ();
     private bool told_graph_denied;
@@ -774,6 +776,7 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void rebuild_timeline () {
+        this.day_index = null;
         flush_color_css ();
         while (this.timeline.get_first_child () != null)
             this.timeline.remove (this.timeline.get_first_child ());
@@ -1113,48 +1116,33 @@ public class Mail.CalendarView : Adw.Bin {
             height_request = 24 * HOUR_PX,
         };
         layer.child = lines;
-        var chips = new GenericArray<Gtk.Widget> ();
+        /* Blocks are placed while the overlay lays out (never while it
+         * draws): each gets its lane's share of the column width. */
+        var slots = new HashTable<Gtk.Widget, TimedPlacement> (direct_hash, direct_equal);
         for (uint i = 0; i < placed.length; i++) {
             var item = placed[i];
             var chip = week_block (item.event, item.height, true);
-            chip.vexpand = false;
-            chip.valign = Gtk.Align.START;
-            chip.margin_top = item.y;
-            chip.height_request = item.height;
-            int lanes = int.max (item.lanes, 1);
-            if (lanes == 1) {
-                chip.hexpand = true;
-                chip.halign = Gtk.Align.FILL;
-                chip.margin_start = 4;
-                chip.margin_end = 4;
-            }
-            chips.add (chip);
+            slots.set (chip, item);
             layer.add_overlay (chip);
         }
-        if (placed.length > 0) {
-            lines.set_draw_func ((widget, cr, width, height) => {
-                draw_week_grid (widget, cr, width, height, today);
-                if (width < 16)
-                    return;
-                for (uint i = 0; i < placed.length; i++) {
-                    int lanes = int.max (placed[i].lanes, 1);
-                    if (lanes == 1)
-                        continue;
-                    int lane_w = int.max (width / lanes, 8);
-                    int w = int.max (lane_w - 8, 8);
-                    int x = placed[i].lane * lane_w + 4;
-                    var chip = chips[i];
-                    chip.halign = Gtk.Align.START;
-                    chip.hexpand = false;
-                    if (chip.width_request != w)
-                        chip.width_request = w;
-                    if (chip.margin_start != x)
-                        chip.margin_start = x;
-                    if (chip.margin_end != 0)
-                        chip.margin_end = 0;
-                }
-            });
-        }
+        layer.get_child_position.connect ((child, out allocation) => {
+            allocation = Gdk.Rectangle ();
+            var item = slots.get (child);
+            if (item == null)
+                return false;
+            int width = layer.get_width ();
+            int lanes = int.max (item.lanes, 1);
+            int lane_w = width / lanes;
+            int min_w, nat_w, min_h, nat_h, base_a, base_b;
+            child.measure (Gtk.Orientation.HORIZONTAL, -1, out min_w, out nat_w, out base_a, out base_b);
+            int w = int.max (lane_w - 8, min_w);
+            child.measure (Gtk.Orientation.VERTICAL, w, out min_h, out nat_h, out base_a, out base_b);
+            allocation.x = item.lane * lane_w + 4;
+            allocation.y = item.y;
+            allocation.width = w;
+            allocation.height = int.max (item.height, min_h);
+            return true;
+        });
         var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
         cell.add_css_class ("calendar-week-col");
         cell.append (layer);
@@ -1251,33 +1239,6 @@ public class Mail.CalendarView : Adw.Bin {
         return button;
     }
 
-    private void bind_week_lanes (
-        Gtk.Widget column,
-        Gtk.Fixed board,
-        GenericArray<TimedPlacement> placed,
-        GenericArray<Gtk.Widget> chips
-    ) {
-        void relayout () {
-            int width = column.get_width ();
-            if (width < 16)
-                return;
-            board.halign = Gtk.Align.START;
-            board.hexpand = true;
-            board.width_request = width;
-            for (uint i = 0; i < placed.length; i++) {
-                var item = placed[i];
-                int lanes = int.max (item.lanes, 1);
-                int lane_w = int.max (width / lanes, 8);
-                chips[i].halign = Gtk.Align.START;
-                chips[i].hexpand = false;
-                chips[i].width_request = int.max (lane_w - 8, 8);
-                chips[i].height_request = item.height;
-                board.move (chips[i], item.lane * lane_w + 4, item.y);
-            }
-        }
-        column.notify["width"].connect ((obj, pspec) => relayout ());
-    }
-
     private GenericArray<TimedPlacement> place_timed (DateTime day) {
         var events = events_on (day);
         var timed = new GenericArray<EventItem> ();
@@ -1306,16 +1267,29 @@ public class Mail.CalendarView : Adw.Bin {
                 lane_end[lane] = timed[i].end.to_unix ();
             lane_of[i] = lane;
         }
-        for (uint i = 0; i < timed.length; i++) {
-            int lanes = 1;
-            for (uint j = 0; j < timed.length; j++) {
-                if (timed[i].end.to_unix () <= timed[j].start.to_unix ())
-                    continue;
-                if (timed[j].end.to_unix () <= timed[i].start.to_unix ())
-                    continue;
-                if (lane_of[j] + 1 > lanes)
-                    lanes = lane_of[j] + 1;
+        /* Events chained by overlaps form one cluster; every block in it
+         * shares the cluster's column count so widths line up. */
+        int[] lanes_of = new int[(int) timed.length];
+        uint cluster_start = 0;
+        int64 cluster_end = timed[0].end.to_unix ();
+        int cluster_lanes = 1;
+        for (uint i = 0; i <= timed.length; i++) {
+            if (i == timed.length || timed[i].start.to_unix () >= cluster_end) {
+                for (uint j = cluster_start; j < i; j++)
+                    lanes_of[j] = cluster_lanes;
+                if (i == timed.length)
+                    break;
+                cluster_start = i;
+                cluster_end = timed[i].end.to_unix ();
+                cluster_lanes = 1;
             }
+            if (timed[i].end.to_unix () > cluster_end)
+                cluster_end = timed[i].end.to_unix ();
+            if (lane_of[i] + 1 > cluster_lanes)
+                cluster_lanes = lane_of[i] + 1;
+        }
+        for (uint i = 0; i < timed.length; i++) {
+            int lanes = lanes_of[i];
             int y, height;
             clip_minutes (day, timed[i], out y, out height);
             placed.add (new TimedPlacement () {
@@ -1507,43 +1481,61 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private GenericArray<EventItem> events_on (DateTime day) {
+        if (this.day_index == null)
+            build_day_index ();
+        var found = this.day_index.get (start_of_day (day).format ("%Y-%m-%d"));
         var list = new GenericArray<EventItem> ();
-        var from = start_of_day (day).to_unix ();
-        var to = start_of_day (day).add_days (1).to_unix ();
+        if (found != null) {
+            for (uint i = 0; i < found.length; i++)
+                list.add (found[i]);
+        }
+        return list;
+    }
+
+    /* One pass over every visible event, filed under each day it touches,
+     * so month and week cells don't each scan all calendars. */
+    private void build_day_index () {
+        this.day_index = new HashTable<string, GenericArray<EventItem>> (str_hash, str_equal);
+        var visible = new HashTable<string, bool> (str_hash, str_equal);
+        var all = new GenericArray<EventItem> ();
         for (uint i = 0; i < this.local_calendars.length; i++) {
             var calendar = this.local_calendars[i];
-            var key = "local:" + calendar.id;
-            if (!calendar_visible (key))
+            for (uint e = 0; e < calendar.events.length; e++)
+                all.add (calendar.events[e]);
+        }
+        for (uint i = 0; i < this.system_events.length; i++)
+            all.add (this.system_events[i]);
+        for (uint i = 0; i < this.remote_events.length; i++)
+            all.add (this.remote_events[i]);
+        for (uint i = 0; i < all.length; i++) {
+            var event = all[i];
+            bool shown;
+            if (!visible.lookup_extended (event.calendar_key, null, out shown)) {
+                shown = calendar_visible (event.calendar_key);
+                visible.set (event.calendar_key, shown);
+            }
+            if (!shown || event.end.to_unix () <= event.start.to_unix ())
                 continue;
-            for (uint e = 0; e < calendar.events.length; e++) {
-                var event = calendar.events[e];
-                if (event.end.to_unix () <= from || event.start.to_unix () >= to)
-                    continue;
-                list.add (event);
+            var day = start_of_day (event.start);
+            /* Cap absurd spans (a year-long event still files ~366 days). */
+            for (int guard = 0; guard < 400 && day.to_unix () < event.end.to_unix (); guard++) {
+                var key = day.format ("%Y-%m-%d");
+                var bucket = this.day_index.get (key);
+                if (bucket == null) {
+                    bucket = new GenericArray<EventItem> ();
+                    this.day_index.set (key, bucket);
+                }
+                bucket.add (event);
+                day = day.add_days (1);
             }
         }
-        for (uint i = 0; i < this.system_events.length; i++) {
-            var event = this.system_events[i];
-            if (!calendar_visible (event.calendar_key))
-                continue;
-            if (event.end.to_unix () <= from || event.start.to_unix () >= to)
-                continue;
-            list.add (event);
-        }
-        for (uint i = 0; i < this.remote_events.length; i++) {
-            var event = this.remote_events[i];
-            if (!calendar_visible (event.calendar_key))
-                continue;
-            if (event.end.to_unix () <= from || event.start.to_unix () >= to)
-                continue;
-            list.add (event);
-        }
-        list.sort_with_data ((a, b) => {
-            if (a.all_day != b.all_day)
-                return a.all_day ? -1 : 1;
-            return (int) (a.start.to_unix () - b.start.to_unix ());
+        this.day_index.foreach ((key, bucket) => {
+            bucket.sort_with_data ((a, b) => {
+                if (a.all_day != b.all_day)
+                    return a.all_day ? -1 : 1;
+                return a.start.compare (b.start);
+            });
         });
-        return list;
     }
 
     private bool calendar_visible (string key) {
@@ -2084,6 +2076,9 @@ public class Mail.CalendarView : Adw.Bin {
         var end_iso = this.shown_day.add_days (80).to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
         var remote_cals = new GenericArray<RemoteCalendar> ();
         var remote_hits = new GenericArray<LetterGraph.GraphEvent> ();
+        /* Owning mailbox of each hit: a shared calendar can be listed by two
+         * accounts, so the calendar id alone is not a unique key. */
+        var hit_accounts = new GenericArray<string> ();
         var fetched_ids = new GenericArray<string> ();
         var denied = false;
         SourceFunc resume = refresh_system.callback;
@@ -2115,6 +2110,8 @@ public class Mail.CalendarView : Adw.Bin {
                         } catch (Error e) {
                             warning ("Calendar “%s”: %s", cal.name, e.message);
                         }
+                        while (hit_accounts.length < remote_hits.length)
+                            hit_accounts.add (box.id);
                     }
                 } catch (Error e) {
                     warning ("Microsoft calendars “%s”: %s", box.name, e.message);
@@ -2145,11 +2142,11 @@ public class Mail.CalendarView : Adw.Bin {
             still.set (mailboxes[i].id, 1);
         var keys = new HashTable<string, RemoteCalendar> (str_hash, str_equal);
         for (uint i = 0; i < remote_cals.length; i++)
-            keys.set (remote_cals[i].calendar_id, remote_cals[i]);
+            keys.set (remote_cals[i].key, remote_cals[i]);
         var remote = new GenericArray<EventItem> ();
         for (uint i = 0; i < remote_hits.length; i++) {
             var hit = remote_hits[i];
-            var calendar = keys.get (hit.calendar_id);
+            var calendar = keys.get ("graph|%s|%s".printf (hit_accounts[i], hit.calendar_id));
             if (calendar == null)
                 continue;
             remote.add (new EventItem () {
@@ -2240,16 +2237,17 @@ public class Mail.CalendarView : Adw.Bin {
                 if (obj.has_member ("events")) {
                     foreach (var event_node in obj.get_array_member ("events").get_elements ()) {
                         var event_obj = event_node.get_object ();
-                        local.events.add (new EventItem () {
-                            id = event_obj.get_string_member ("id"),
+                        var item = new EventItem () {
+                            id = json_string (event_obj, "id"),
                             calendar_key = "local:" + local.id,
-                            title = event_obj.get_string_member ("title"),
-                            start = new DateTime.from_unix_local (event_obj.get_int_member ("start")),
-                            end = new DateTime.from_unix_local (event_obj.get_int_member ("end")),
-                            all_day = event_obj.get_boolean_member ("all_day"),
-                            location = event_obj.has_member ("location") ? event_obj.get_string_member ("location") : "",
-                            notes = event_obj.has_member ("notes") ? event_obj.get_string_member ("notes") : "",
-                        });
+                            title = json_string (event_obj, "title"),
+                            all_day = event_obj.has_member ("all_day") && event_obj.get_boolean_member ("all_day"),
+                            location = json_string (event_obj, "location"),
+                            notes = json_string (event_obj, "notes"),
+                        };
+                        if (item.id.length == 0 || !read_when (event_obj, item))
+                            continue;
+                        local.events.add (item);
                     }
                 }
                 this.local_calendars.add (local);
@@ -2285,9 +2283,7 @@ public class Mail.CalendarView : Adw.Bin {
                 var event_obj = new Json.Object ();
                 event_obj.set_string_member ("id", event.id);
                 event_obj.set_string_member ("title", event.title);
-                event_obj.set_int_member ("start", event.start.to_unix ());
-                event_obj.set_int_member ("end", event.end.to_unix ());
-                event_obj.set_boolean_member ("all_day", event.all_day);
+                write_when (event_obj, event);
                 event_obj.set_string_member ("location", event.location);
                 event_obj.set_string_member ("notes", event.notes);
                 events.add_object_element (event_obj);
@@ -2359,17 +2355,17 @@ public class Mail.CalendarView : Adw.Bin {
                     var key = json_string (o, "calendar_key");
                     if (!key.has_prefix ("graph|") || !o.has_member ("start") || !o.has_member ("end"))
                         continue;
-                    this.remote_events.add (new EventItem () {
+                    var item = new EventItem () {
                         id = json_string (o, "id"),
                         calendar_key = key,
                         title = json_string (o, "title"),
-                        start = new DateTime.from_unix_local (o.get_int_member ("start")),
-                        end = new DateTime.from_unix_local (o.get_int_member ("end")),
                         all_day = o.has_member ("all_day") && o.get_boolean_member ("all_day"),
                         location = json_string (o, "location"),
                         notes = json_string (o, "notes"),
                         read_only = o.has_member ("read_only") && o.get_boolean_member ("read_only"),
-                    });
+                    };
+                    if (read_when (o, item))
+                        this.remote_events.add (item);
                 }
             }
         } catch (Error e) {
@@ -2400,9 +2396,7 @@ public class Mail.CalendarView : Adw.Bin {
             o.set_string_member ("id", event.id);
             o.set_string_member ("calendar_key", event.calendar_key);
             o.set_string_member ("title", event.title);
-            o.set_int_member ("start", event.start.to_unix ());
-            o.set_int_member ("end", event.end.to_unix ());
-            o.set_boolean_member ("all_day", event.all_day);
+            write_when (o, event);
             o.set_string_member ("location", event.location);
             o.set_string_member ("notes", event.notes);
             o.set_boolean_member ("read_only", event.read_only);
@@ -2428,6 +2422,48 @@ public class Mail.CalendarView : Adw.Bin {
         } catch (Error e) {
             warning ("Save calendar cache: %s", e.message);
         }
+    }
+
+    /* All-day events are dates, not instants: stored as YYYY-MM-DD so they
+     * stay on their day when the computer's time zone changes. Timestamps
+     * are kept too, and are what older files carry. */
+    private static void write_when (Json.Object o, EventItem event) {
+        o.set_int_member ("start", event.start.to_unix ());
+        o.set_int_member ("end", event.end.to_unix ());
+        o.set_boolean_member ("all_day", event.all_day);
+        if (event.all_day) {
+            o.set_string_member ("start_date", event.start.format ("%Y-%m-%d"));
+            o.set_string_member ("end_date", event.end.format ("%Y-%m-%d"));
+        }
+    }
+
+    private static bool read_when (Json.Object o, EventItem event) {
+        if (event.all_day) {
+            var start = local_date (json_string (o, "start_date"), 0, 0);
+            var end = local_date (json_string (o, "end_date"), 23, 59);
+            if (start != null && end != null) {
+                event.start = start;
+                event.end = end;
+                return true;
+            }
+        }
+        if (!o.has_member ("start") || !o.has_member ("end"))
+            return false;
+        event.start = new DateTime.from_unix_local (o.get_int_member ("start"));
+        event.end = new DateTime.from_unix_local (o.get_int_member ("end"));
+        return event.start != null && event.end != null;
+    }
+
+    private static DateTime? local_date (string text, int hour, int minute) {
+        var parts = text.split ("-");
+        if (parts.length != 3)
+            return null;
+        int year = 0, month = 0, day = 0;
+        if (!int.try_parse (parts[0], out year, null, 10)
+            || !int.try_parse (parts[1], out month, null, 10)
+            || !int.try_parse (parts[2], out day, null, 10))
+            return null;
+        return new DateTime.local (year, month, day, hour, minute, 0);
     }
 
     private static string json_string (Json.Object o, string key) {
