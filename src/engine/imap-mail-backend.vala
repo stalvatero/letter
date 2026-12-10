@@ -1653,8 +1653,12 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     uids = uids,
                     delete_original = key.get_boolean (group, "delete_original"),
                 });
-                for (uint u = 0; u < uids.length; u++)
-                    retire_moved_uid (account, from, uids[u]);
+                /* Only a move hides its source rows; a queued copy leaves
+                 * the original where it is (same as enqueue_transfer_job). */
+                if (key.get_boolean (group, "delete_original")) {
+                    for (uint u = 0; u < uids.length; u++)
+                        retire_moved_uid (account, from, uids[u]);
+                }
                 loaded++;
             }
         } catch (Error e) {
