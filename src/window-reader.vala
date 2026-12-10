@@ -140,6 +140,24 @@ public partial class Mail.Window {
                 } else if (this.camel_align_busy && !letter_graph) {
                     if (status_token == 0)
                         status_token = show_sync_status (_("Loading message…"));
+                    /* Same stop the 300 s timer and send already make: a
+                     * long until-done walk ends on its last saved page and
+                     * resumes from there after the open. Never a manual
+                     * Update Folder, the folder on screen, or during send. */
+                    if (this.camel_align_until_done
+                        && !this.camel_align_user_force
+                        && !this.send_in_progress
+                        && this.camel_align_full_name != folder.full_name
+                        && this.camel_align_cancellable != null
+                        && !this.camel_align_cancellable.is_cancelled ()) {
+                        this.sync_yielded_for_open = true;
+                        Utils.sync_log (
+                            "body fetch interrupts header sync “%s” — page checkpoint kept".printf (
+                                this.camel_align_name ?? "?"
+                            )
+                        );
+                        this.camel_align_cancellable.cancel ();
+                    }
                     Utils.sync_log_detail (
                         "body fetch waits — headers “%s” still open".printf (
                             this.camel_align_name ?? "?"
@@ -270,7 +288,25 @@ public partial class Mail.Window {
             i5_worker?.end_interactive ();
             if (status_token != 0)
                 hide_sync_status (status_token);
+            if (this.sync_yielded_for_open)
+                schedule_resume_after_open ();
         }
+    }
+
+    /* Give the reader a moment (the user may open the next message), then
+     * resume the header walk from its saved page — as after a send. */
+    private void schedule_resume_after_open () {
+        Timeout.add_seconds (2, () => {
+            if (this.tearing_down || this.body_fetch_active || !this.sync_yielded_for_open)
+                return Source.REMOVE;
+            this.sync_yielded_for_open = false;
+            Utils.sync_log ("header sync resumes after open");
+            if (this.mail_check_parked || this.mail_check_wanted)
+                flush_parked_mail_check ();
+            else
+                schedule_mail_check.begin (false);
+            return Source.REMOVE;
+        });
     }
 
     /* IMAP headers only guess attachments from Content-Type; opening the MIME

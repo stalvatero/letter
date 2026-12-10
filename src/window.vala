@@ -235,6 +235,9 @@ public partial class Mail.Window : Adw.ApplicationWindow {
     private string? last_align_error;
     /* Send asked a long header walk to stop at the last saved page. */
     private bool sync_yielded_for_send;
+    /* Opening a message asked a long Camel/IMAP header walk to stop at the
+     * last saved page; the walk resumes once the reader has settled. */
+    private bool sync_yielded_for_open;
     /* Timer/F5 while a header slice or folder sync is running. */
     private bool mail_check_parked;
     private bool mail_check_parked_force_tree;
