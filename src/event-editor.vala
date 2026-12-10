@@ -1,0 +1,981 @@
+/* Event editor: one card per concern (what, when, where, notes). Times
+ * accept free typing or a 15-minute list, the end follows the start, and a
+ * strip of the day shows what else is booked and lets the block be dragged. */
+internal class Mail.EventEditor : Adw.Dialog {
+    /* Read by CalendarView.save_editor / delete_editor. */
+    public string event_id = "";
+    public string calendar_key = "";
+    public string original_key = "";
+    public string event_title = "";
+    public DateTime starts;
+    public DateTime ends;
+    public bool all_day;
+    public string place = "";
+    public string notes_text = "";
+
+    private unowned CalendarView owner;
+    private bool read_only;
+    private GenericArray<CalendarView.CalChoice> choices;
+
+    /* Working copy; ends is exclusive while editing timed events. */
+    private DateTime start;
+    private DateTime end;
+    private bool syncing;
+
+    private Gtk.Entry title_entry;
+    private Gtk.MenuButton calendar_button;
+    private Gtk.DrawingArea calendar_dot;
+    private Gtk.Label calendar_name;
+    private Gtk.Label calendar_section;
+    private Gtk.Popover calendar_popover;
+    private Gtk.MenuButton start_date_button;
+    private Gtk.MenuButton end_date_button;
+    private Gtk.Calendar start_calendar;
+    private Gtk.Calendar end_calendar;
+    private EventTimeField start_field;
+    private EventTimeField end_field;
+    private Gtk.Label duration_label;
+    private Gtk.Box chips;
+    private Gtk.Label duration_caption;
+    private Gtk.Switch all_day_switch;
+    private EventDayStrip strip;
+    private Gtk.Box conflict_box;
+    private Gtk.Label conflict_label;
+    private Gtk.Entry place_entry;
+    private Gtk.TextView notes_view;
+    private Gtk.Button save_button;
+
+    public EventEditor (CalendarView.EventItem? event, CalendarView owner, DateTime? slot = null) {
+        this.owner = owner;
+        this.read_only = event != null && event.read_only;
+        this.choices = owner.writable_choices ();
+
+        if (event != null) {
+            this.event_id = event.id;
+            this.event_title = event.title;
+            this.place = event.location;
+            this.notes_text = event.notes;
+            this.calendar_key = event.calendar_key;
+            this.original_key = event.calendar_key;
+            this.all_day = event.all_day;
+            this.start = event.start;
+            this.end = event.all_day ? day_of (event.end).add_days (1) : event.end;
+        } else {
+            this.start = slot ?? suggested_start ();
+            this.end = this.start.add_hours (1);
+        }
+        var preferred = owner.preferred_calendar ();
+        if (this.calendar_key.length == 0 && preferred != null)
+            this.calendar_key = preferred.key;
+
+        title = this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event"));
+        content_width = 580;
+        content_height = 780;
+
+        var body = new Gtk.Box (Gtk.Orientation.VERTICAL, 18) {
+            margin_top = 12,
+            margin_bottom = 24,
+            margin_start = 18,
+            margin_end = 18,
+        };
+        body.append (build_what ());
+        body.append (build_when ());
+        body.append (build_where ());
+        body.append (build_notes ());
+
+        if (this.read_only) {
+            var notice = new Gtk.Label (_("This calendar cannot be edited.")) {
+                xalign = 0,
+                wrap = true,
+            };
+            notice.add_css_class ("dim-label");
+            body.prepend (notice);
+        }
+
+        var clamp = new Adw.Clamp () {
+            maximum_size = 600,
+            child = body,
+        };
+        var scroller = new Gtk.ScrolledWindow () {
+            hscrollbar_policy = Gtk.PolicyType.NEVER,
+            child = clamp,
+            vexpand = true,
+        };
+
+        var header = new Adw.HeaderBar () {
+            show_start_title_buttons = false,
+            show_end_title_buttons = false,
+        };
+        var close_button = new Gtk.Button.with_label (this.read_only ? _("Close") : _("Cancel")) {
+            valign = Gtk.Align.CENTER,
+        };
+        close_button.clicked.connect (() => this.close ());
+        header.pack_start (close_button);
+        this.save_button = new Gtk.Button.with_label (_("Save")) {
+            valign = Gtk.Align.CENTER,
+            visible = !this.read_only,
+        };
+        this.save_button.add_css_class ("suggested-action");
+        this.save_button.clicked.connect (save);
+        header.pack_end (this.save_button);
+        if (event != null && !this.read_only) {
+            var remove = new Gtk.Button.from_icon_name (Utils.icon ("user-trash-symbolic")) {
+                valign = Gtk.Align.CENTER,
+                tooltip_text = _("Delete event"),
+            };
+            remove.add_css_class ("flat");
+            remove.add_css_class ("event-delete");
+            remove.clicked.connect (() => confirm_delete (remove));
+            header.pack_end (remove);
+        }
+        default_widget = this.save_button;
+
+        var view = new Adw.ToolbarView () { content = scroller };
+        view.add_top_bar (header);
+        child = view;
+
+        apply_read_only ();
+        sync_all ();
+        focus_widget = this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry;
+    }
+
+    private void confirm_delete (Gtk.Button remove) {
+        var title_text = this.title_entry.text.strip ();
+        var alert = new Adw.AlertDialog (
+            _("Delete this event?"),
+            title_text.length > 0
+                ? _("“%s” will be removed from the calendar.").printf (title_text)
+                : _("The event will be removed from the calendar.")
+        );
+        alert.add_response ("cancel", _("Cancel"));
+        alert.add_response ("delete", _("Delete"));
+        alert.set_response_appearance ("delete", Adw.ResponseAppearance.DESTRUCTIVE);
+        alert.default_response = "cancel";
+        alert.close_response = "cancel";
+        alert.response.connect ((response) => {
+            if (response != "delete")
+                return;
+            remove.sensitive = false;
+            this.save_button.sensitive = false;
+            this.owner.delete_editor.begin (this, (obj, res) => {
+                try {
+                    this.owner.delete_editor.end (res);
+                    this.close ();
+                } catch (Error e) {
+                    remove.sensitive = true;
+                    sync_validity ();
+                    this.owner.report_remote_error (e, false);
+                }
+            });
+        });
+        alert.present (this);
+    }
+
+    /* ---------- sections ---------- */
+
+    private Gtk.Widget build_what () {
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
+        this.title_entry = new Gtk.Entry () {
+            text = this.event_title,
+            placeholder_text = _("Add a title"),
+            activates_default = true,
+            hexpand = true,
+        };
+        this.title_entry.add_css_class ("event-title-entry");
+        this.title_entry.changed.connect (sync_validity);
+        box.append (this.title_entry);
+
+        this.calendar_dot = new Gtk.DrawingArea () {
+            content_width = 10,
+            content_height = 10,
+            valign = Gtk.Align.CENTER,
+        };
+        this.calendar_dot.set_draw_func ((area, cr, w, h) => {
+            var rgba = Gdk.RGBA ();
+            if (!rgba.parse (this.owner.color_for (this.calendar_key)))
+                rgba.parse ("#3584e4");
+            cr.arc (w / 2.0, h / 2.0, double.min (w, h) / 2.0, 0, 2 * Math.PI);
+            Gdk.cairo_set_source_rgba (cr, rgba);
+            cr.fill ();
+        });
+        this.calendar_name = new Gtk.Label ("") { ellipsize = Pango.EllipsizeMode.END };
+        this.calendar_section = new Gtk.Label ("") { ellipsize = Pango.EllipsizeMode.END };
+        this.calendar_section.add_css_class ("dim-label");
+        var chip = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        chip.append (this.calendar_dot);
+        chip.append (this.calendar_name);
+        chip.append (this.calendar_section);
+        chip.append (new Gtk.Image.from_icon_name (Utils.icon ("pan-down-symbolic")));
+
+        var list = new Gtk.ListBox () { selection_mode = Gtk.SelectionMode.NONE };
+        list.add_css_class ("navigation-sidebar");
+        for (uint i = 0; i < this.choices.length; i++) {
+            var choice = this.choices[i];
+            var row_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 10) {
+                margin_top = 4,
+                margin_bottom = 4,
+            };
+            var dot = new Gtk.DrawingArea () {
+                content_width = 10,
+                content_height = 10,
+                valign = Gtk.Align.CENTER,
+            };
+            var color = choice.color;
+            dot.set_draw_func ((area, cr, w, h) => {
+                var rgba = Gdk.RGBA ();
+                if (!rgba.parse (color))
+                    rgba.parse ("#3584e4");
+                cr.arc (w / 2.0, h / 2.0, double.min (w, h) / 2.0, 0, 2 * Math.PI);
+                Gdk.cairo_set_source_rgba (cr, rgba);
+                cr.fill ();
+            });
+            var labels = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+            labels.append (new Gtk.Label (choice.name) { xalign = 0 });
+            if (choice.section.length > 0) {
+                var section = new Gtk.Label (choice.section) { xalign = 0 };
+                section.add_css_class ("caption");
+                section.add_css_class ("dim-label");
+                labels.append (section);
+            }
+            row_box.append (dot);
+            row_box.append (labels);
+            var row = new Gtk.ListBoxRow () { child = row_box };
+            row.set_data ("key", choice.key);
+            list.append (row);
+        }
+        list.row_activated.connect ((row) => {
+            this.calendar_key = row.get_data<string> ("key");
+            this.calendar_popover.popdown ();
+            sync_calendar ();
+            this.strip.queue_draw ();
+        });
+        this.calendar_popover = new Gtk.Popover () { child = list };
+        this.calendar_button = new Gtk.MenuButton () {
+            child = chip,
+            popover = this.calendar_popover,
+            halign = Gtk.Align.START,
+            always_show_arrow = false,
+        };
+        this.calendar_button.add_css_class ("flat");
+        this.calendar_button.add_css_class ("event-calendar-chip");
+        box.append (this.calendar_button);
+        return box;
+    }
+
+    private Gtk.Widget build_when () {
+        var card = section_card ();
+        var grid = new Gtk.Grid () {
+            column_spacing = 8,
+            row_spacing = 8,
+        };
+        this.start_calendar = new Gtk.Calendar ();
+        this.end_calendar = new Gtk.Calendar ();
+        this.start_date_button = date_button (this.start_calendar);
+        this.end_date_button = date_button (this.end_calendar);
+        this.start_field = new EventTimeField ();
+        this.end_field = new EventTimeField ();
+        this.duration_label = new Gtk.Label ("") {
+            xalign = 0,
+            hexpand = true,
+        };
+        this.duration_label.add_css_class ("dim-label");
+        this.duration_label.add_css_class ("numeric");
+
+        /* All day comes first: switching it hides the time fields before
+         * anyone fills them in. */
+        var all_day_label = new Gtk.Label (_("All day")) {
+            hexpand = true,
+            xalign = 0,
+        };
+        this.all_day_switch = new Gtk.Switch () {
+            active = this.all_day,
+            valign = Gtk.Align.CENTER,
+        };
+        this.all_day_switch.notify["active"].connect (() => {
+            if (this.syncing)
+                return;
+            toggle_all_day (this.all_day_switch.active);
+        });
+        var all_day_row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        all_day_row.append (all_day_label);
+        all_day_row.append (this.all_day_switch);
+        card.append (all_day_row);
+
+        grid.attach (field_caption (_("Starts")), 0, 0);
+        grid.attach (this.start_date_button, 1, 0);
+        grid.attach (this.start_field, 2, 0);
+        grid.attach (field_caption (_("Ends")), 0, 1);
+        grid.attach (this.end_date_button, 1, 1);
+        grid.attach (this.end_field, 2, 1);
+        grid.attach (this.duration_label, 3, 1);
+        card.append (grid);
+
+        this.start_calendar.day_selected.connect (() => {
+            if (this.syncing)
+                return;
+            var picked = this.start_calendar.get_date ();
+            var moved = new DateTime.local (picked.get_year (), picked.get_month (), picked.get_day_of_month (),
+                this.start.get_hour (), this.start.get_minute (), 0);
+            shift_start_to (moved);
+            this.start_date_button.popover.popdown ();
+        });
+        this.end_calendar.day_selected.connect (() => {
+            if (this.syncing)
+                return;
+            var picked = this.end_calendar.get_date ();
+            DateTime moved;
+            if (this.all_day)
+                moved = day_of (picked).add_days (1);
+            else
+                moved = new DateTime.local (picked.get_year (), picked.get_month (), picked.get_day_of_month (),
+                    this.end.get_hour (), this.end.get_minute (), 0);
+            set_end_to (moved);
+            this.end_date_button.popover.popdown ();
+        });
+        this.start_field.picked.connect ((h, m) => {
+            shift_start_to (new DateTime.local (this.start.get_year (), this.start.get_month (),
+                this.start.get_day_of_month (), h, m, 0));
+        });
+        this.end_field.picked.connect ((h, m) => {
+            var moved = new DateTime.local (this.end.get_year (), this.end.get_month (),
+                this.end.get_day_of_month (), h, m, 0);
+            /* "18:00 → 01:00" means the next day, as people expect. */
+            if (moved.compare (this.start) <= 0 && same_day (this.start, this.end))
+                moved = moved.add_days (1);
+            set_end_to (moved);
+        });
+
+        this.chips = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6) {
+            valign = Gtk.Align.CENTER,
+        };
+        int[] presets = { 15, 30, 60, 120 };
+        foreach (var minutes in presets) {
+            var chip = new Gtk.Button.with_label (CalendarTime.format_duration (minutes)) {
+                valign = Gtk.Align.CENTER,
+            };
+            chip.add_css_class ("event-chip");
+            chip.set_data ("minutes", minutes);
+            chip.clicked.connect (() => {
+                set_end_to (this.start.add_minutes (chip.get_data<int> ("minutes")));
+            });
+            this.chips.append (chip);
+        }
+        this.duration_caption = field_caption (_("Duration"));
+        grid.attach (this.duration_caption, 0, 2);
+        grid.attach (this.chips, 1, 2, 3, 1);
+
+        this.strip = new EventDayStrip (this);
+        card.append (this.strip);
+
+        this.conflict_label = new Gtk.Label ("") {
+            xalign = 0,
+            wrap = true,
+            hexpand = true,
+        };
+        this.conflict_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+        this.conflict_box.add_css_class ("event-conflict");
+        this.conflict_box.append (new Gtk.Image.from_icon_name (Utils.icon ("dialog-warning-symbolic")) {
+            valign = Gtk.Align.START,
+        });
+        this.conflict_box.append (this.conflict_label);
+        card.append (this.conflict_box);
+
+        return titled (_("When"), card);
+    }
+
+    private Gtk.Widget build_where () {
+        this.place_entry = new Gtk.Entry () {
+            text = this.place,
+            placeholder_text = _("Add a place"),
+            primary_icon_name = Utils.icon ("mark-location-symbolic"),
+            hexpand = true,
+        };
+        return titled (_("Where"), this.place_entry);
+    }
+
+    private Gtk.Widget build_notes () {
+        this.notes_view = new Gtk.TextView () {
+            wrap_mode = Gtk.WrapMode.WORD_CHAR,
+            top_margin = 8,
+            bottom_margin = 8,
+            left_margin = 10,
+            right_margin = 10,
+            accepts_tab = false,
+        };
+        this.notes_view.buffer.text = this.notes_text;
+        this.notes_view.add_css_class ("event-notes");
+        var frame = new Gtk.ScrolledWindow () {
+            child = this.notes_view,
+            min_content_height = 90,
+            max_content_height = 260,
+            propagate_natural_height = true,
+            hscrollbar_policy = Gtk.PolicyType.NEVER,
+        };
+        frame.add_css_class ("card");
+        return titled (_("Notes"), frame);
+    }
+
+    /* ---------- small builders ---------- */
+
+    private static Gtk.Box section_card () {
+        var card = new Gtk.Box (Gtk.Orientation.VERTICAL, 12);
+        card.add_css_class ("card");
+        card.add_css_class ("event-card");
+        return card;
+    }
+
+    private static Gtk.Widget titled (string heading, Gtk.Widget content) {
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
+        var label = new Gtk.Label (heading) { xalign = 0 };
+        label.add_css_class ("heading");
+        label.add_css_class ("dim-label");
+        box.append (label);
+        box.append (content);
+        return box;
+    }
+
+    private static Gtk.Label field_caption (string text) {
+        var label = new Gtk.Label (text) { xalign = 0 };
+        label.add_css_class ("dim-label");
+        return label;
+    }
+
+    private static Gtk.MenuButton date_button (Gtk.Calendar calendar) {
+        var popover = new Gtk.Popover () { child = calendar };
+        var button = new Gtk.MenuButton () {
+            popover = popover,
+            always_show_arrow = false,
+        };
+        button.add_css_class ("event-date-button");
+        return button;
+    }
+
+    /* ---------- state changes ---------- */
+
+    private void shift_start_to (DateTime moved) {
+        var length = this.end.to_unix () - this.start.to_unix ();
+        this.start = moved;
+        this.end = moved.add_seconds ((double) length);
+        sync_all ();
+    }
+
+    private void set_end_to (DateTime moved) {
+        if (moved.compare (this.start) <= 0) {
+            /* Ending before the start drags the start along. */
+            var length = this.end.to_unix () - this.start.to_unix ();
+            this.start = moved.add_seconds (-(double) length);
+        }
+        this.end = moved;
+        sync_all ();
+    }
+
+    /* Called by the strip while dragging. */
+    internal void move_to (DateTime moved_start) {
+        shift_start_to (moved_start);
+    }
+
+    private void toggle_all_day (bool on) {
+        this.all_day = on;
+        if (on) {
+            var first = day_of (this.start);
+            var last = day_of (this.end.add_seconds (-1));
+            this.start = first;
+            this.end = last.add_days (1);
+        } else {
+            var first = day_of (this.start);
+            var from = same_day (first, new DateTime.now_local ())
+                ? CalendarTime.round_up (new DateTime.now_local ())
+                : first.add_hours (9);
+            this.start = from;
+            this.end = from.add_hours (1);
+        }
+        sync_all ();
+    }
+
+    private void sync_all () {
+        this.syncing = true;
+        this.start_date_button.label = date_text (this.start);
+        var last_day = this.all_day ? this.end.add_days (-1) : this.end;
+        this.end_date_button.label = date_text (last_day);
+        select_day (this.start_calendar, this.start);
+        select_day (this.end_calendar, last_day);
+        this.start_field.set_time (this.start);
+        this.end_field.set_time (this.end);
+        this.end_field.reference = this.start;
+        this.all_day_switch.active = this.all_day;
+        this.start_field.visible = !this.all_day;
+        this.end_field.visible = !this.all_day;
+        this.chips.visible = !this.all_day && !this.read_only;
+        this.duration_caption.visible = this.chips.visible;
+        var minutes = (this.end.to_unix () - this.start.to_unix ()) / 60;
+        this.duration_label.label = CalendarTime.format_duration (minutes);
+        this.strip.visible = !this.all_day && same_day (this.start, this.end.add_seconds (-1));
+        this.strip.queue_draw ();
+        this.syncing = false;
+        sync_calendar ();
+        sync_conflicts ();
+        sync_validity ();
+    }
+
+    private void sync_calendar () {
+        string name = "";
+        string section = "";
+        for (uint i = 0; i < this.choices.length; i++) {
+            if (this.choices[i].key == this.calendar_key) {
+                name = this.choices[i].calendar_name;
+                section = this.choices[i].section;
+            }
+        }
+        if (name.length == 0)
+            name = _("Calendar");
+        this.calendar_name.label = name;
+        this.calendar_section.label = section;
+        this.calendar_section.visible = section.length > 0;
+        this.calendar_dot.queue_draw ();
+    }
+
+    private void sync_conflicts () {
+        var clashes = new GenericArray<CalendarView.EventItem> ();
+        if (!this.all_day) {
+            var day = day_of (this.start);
+            while (day.compare (this.end) < 0) {
+                var events = this.owner.events_on (day);
+                for (uint i = 0; i < events.length; i++) {
+                    var other = events[i];
+                    if (other.all_day || is_self (other))
+                        continue;
+                    if (other.start.to_unix () < this.end.to_unix () && other.end.to_unix () > this.start.to_unix ()) {
+                        var seen = false;
+                        for (uint j = 0; j < clashes.length; j++)
+                            seen = seen || clashes[j] == other;
+                        if (!seen)
+                            clashes.add (other);
+                    }
+                }
+                day = day.add_days (1);
+            }
+        }
+        this.conflict_box.visible = clashes.length > 0 && !this.read_only;
+        if (clashes.length == 1) {
+            var other = clashes[0];
+            this.conflict_label.label = _("Overlaps “%s” (%s – %s)").printf (
+                other.title, other.start.format ("%H:%M"), other.end.format ("%H:%M"));
+        } else if (clashes.length > 1) {
+            this.conflict_label.label = ngettext (
+                "Overlaps %d event", "Overlaps %d events", clashes.length).printf (clashes.length);
+        }
+    }
+
+    private void sync_validity () {
+        var ok = this.title_entry.text.strip ().length > 0 && this.end.compare (this.start) > 0;
+        this.save_button.sensitive = ok && !this.read_only;
+    }
+
+    private void apply_read_only () {
+        if (!this.read_only)
+            return;
+        this.title_entry.editable = false;
+        this.calendar_button.sensitive = false;
+        this.start_date_button.sensitive = false;
+        this.end_date_button.sensitive = false;
+        this.start_field.sensitive = false;
+        this.end_field.sensitive = false;
+        this.all_day_switch.sensitive = false;
+        this.strip.sensitive = false;
+        this.place_entry.editable = false;
+        this.notes_view.editable = false;
+    }
+
+    private void save () {
+        var text = this.title_entry.text.strip ();
+        if (text.length == 0 || this.end.compare (this.start) <= 0)
+            return;
+        this.event_title = text;
+        this.place = this.place_entry.text.strip ();
+        this.notes_text = this.notes_view.buffer.text.strip ();
+        if (this.all_day) {
+            /* Stored convention: first day 00:00 to last day 23:59. */
+            this.starts = day_of (this.start);
+            this.ends = day_of (this.end.add_seconds (-1)).add_minutes (23 * 60 + 59);
+        } else {
+            this.starts = this.start;
+            this.ends = this.end;
+        }
+        this.save_button.sensitive = false;
+        this.owner.save_editor.begin (this, (obj, res) => {
+            try {
+                this.owner.save_editor.end (res);
+                this.close ();
+            } catch (Error e) {
+                this.save_button.sensitive = true;
+                this.owner.report_remote_error (e, true);
+            }
+        });
+    }
+
+    /* ---------- helpers used by the strip ---------- */
+
+    internal DateTime current_start () {
+        return this.start;
+    }
+
+    internal DateTime current_end () {
+        return this.end;
+    }
+
+    internal string current_color () {
+        return this.owner.color_for (this.calendar_key);
+    }
+
+    internal GenericArray<CalendarView.EventItem> busy_on (DateTime day) {
+        var list = new GenericArray<CalendarView.EventItem> ();
+        var events = this.owner.events_on (day);
+        for (uint i = 0; i < events.length; i++) {
+            if (!events[i].all_day && !is_self (events[i]))
+                list.add (events[i]);
+        }
+        return list;
+    }
+
+    internal string color_of (CalendarView.EventItem event) {
+        return this.owner.color_for (event.calendar_key);
+    }
+
+    private bool is_self (CalendarView.EventItem other) {
+        return this.event_id.length > 0 && other.id == this.event_id && other.calendar_key == this.original_key;
+    }
+
+    /* New events land on the first free hour: the next one today, 9:00 on
+     * other days, skipping past anything already booked. */
+    private DateTime suggested_start () {
+        var day = day_of (this.owner.shown_day);
+        var now = new DateTime.now_local ();
+        DateTime from;
+        if (same_day (day, now)) {
+            from = new DateTime.local (now.get_year (), now.get_month (), now.get_day_of_month (), now.get_hour (), 0, 0).add_hours (1);
+            if (!same_day (from, day))
+                from = now;
+        } else {
+            from = day.add_hours (9);
+        }
+        var events = this.owner.events_on (day);
+        int64[] busy_start = {};
+        int64[] busy_end = {};
+        for (uint i = 0; i < events.length; i++) {
+            if (events[i].all_day)
+                continue;
+            busy_start += events[i].start.to_unix ();
+            busy_end += events[i].end.to_unix ();
+        }
+        return CalendarTime.first_free (from, 60, busy_start, busy_end, day.add_days (1));
+    }
+
+    private static DateTime day_of (DateTime t) {
+        return new DateTime.local (t.get_year (), t.get_month (), t.get_day_of_month (), 0, 0, 0);
+    }
+
+    private static bool same_day (DateTime a, DateTime b) {
+        return a.get_year () == b.get_year () && a.get_day_of_year () == b.get_day_of_year ();
+    }
+
+    private static string date_text (DateTime t) {
+        var now = new DateTime.now_local ();
+        var text = t.get_year () == now.get_year () ? t.format ("%a %e %b") : t.format ("%a %e %b %Y");
+        return text.replace ("  ", " ");
+    }
+
+    private static void select_day (Gtk.Calendar calendar, DateTime t) {
+        calendar.select_day (t);
+    }
+}
+
+/* Time entry: type anything sensible, or pick from a 15-minute list that
+ * shows the resulting duration when a reference start is set. */
+private class Mail.EventTimeField : Gtk.Box {
+    public signal void picked (int hour, int minute);
+    public DateTime? reference;
+
+    private Gtk.Entry entry;
+    private Gtk.Popover popover;
+    private Gtk.ListBox list;
+    private int hour;
+    private int minute;
+
+    public EventTimeField () {
+        Object (orientation: Gtk.Orientation.HORIZONTAL, spacing: 0);
+        add_css_class ("linked");
+        this.entry = new Gtk.Entry () {
+            width_chars = 5,
+            max_width_chars = 6,
+            xalign = 0.5f,
+            input_purpose = Gtk.InputPurpose.DIGITS,
+        };
+        this.entry.add_css_class ("numeric");
+        this.entry.activate.connect (commit);
+        var focus = new Gtk.EventControllerFocus ();
+        focus.leave.connect (commit);
+        this.entry.add_controller (focus);
+
+        this.list = new Gtk.ListBox () { selection_mode = Gtk.SelectionMode.SINGLE };
+        this.list.add_css_class ("navigation-sidebar");
+        for (int slot = 0; slot < 24 * 60; slot += CalendarTime.STEP_MINUTES) {
+            var label = new Gtk.Label ("") { xalign = 0, use_markup = true };
+            var row = new Gtk.ListBoxRow () { child = label };
+            row.set_data ("minutes", slot);
+            this.list.append (row);
+        }
+        this.list.row_activated.connect ((row) => {
+            var minutes = row.get_data<int> ("minutes");
+            this.popover.popdown ();
+            set_hm (minutes / 60, minutes % 60);
+            picked (minutes / 60, minutes % 60);
+        });
+        var scroller = new Gtk.ScrolledWindow () {
+            child = this.list,
+            min_content_height = 260,
+            min_content_width = 170,
+            hscrollbar_policy = Gtk.PolicyType.NEVER,
+        };
+        this.popover = new Gtk.Popover () { child = scroller };
+        this.popover.show.connect (refresh_list);
+        var more = new Gtk.MenuButton () {
+            icon_name = Utils.icon ("pan-down-symbolic"),
+            popover = this.popover,
+            tooltip_text = _("Choose a time"),
+        };
+        append (this.entry);
+        append (more);
+    }
+
+    public void set_time (DateTime t) {
+        set_hm (t.get_hour (), t.get_minute ());
+    }
+
+    private void set_hm (int h, int m) {
+        this.hour = h;
+        this.minute = m;
+        this.entry.text = "%02d:%02d".printf (h, m);
+        this.entry.remove_css_class ("error");
+    }
+
+    private void commit () {
+        int h, m;
+        if (CalendarTime.parse_time (this.entry.text, out h, out m)) {
+            var changed = h != this.hour || m != this.minute;
+            set_hm (h, m);
+            if (changed)
+                picked (h, m);
+            return;
+        }
+        /* Unreadable: show it briefly, then restore the last good time. */
+        this.entry.add_css_class ("error");
+        Timeout.add (900, () => {
+            set_hm (this.hour, this.minute);
+            return Source.REMOVE;
+        });
+    }
+
+    private void refresh_list () {
+        Gtk.ListBoxRow? current = null;
+        for (var row = this.list.get_first_child (); row != null; row = row.get_next_sibling ()) {
+            var list_row = row as Gtk.ListBoxRow;
+            if (list_row == null)
+                continue;
+            var minutes = list_row.get_data<int> ("minutes");
+            var text = "%02d:%02d".printf (minutes / 60, minutes % 60);
+            if (this.reference != null) {
+                var length = minutes - (this.reference.get_hour () * 60 + this.reference.get_minute ());
+                if (length > 0)
+                    text += "  <span alpha=\"55%\">%s</span>".printf (
+                        Markup.escape_text (CalendarTime.format_duration (length)));
+            }
+            ((Gtk.Label) list_row.child).label = text;
+            if (minutes <= this.hour * 60 + this.minute)
+                current = list_row;
+        }
+        if (current != null) {
+            this.list.select_row (current);
+            var target = current;
+            Idle.add (() => {
+                target.grab_focus ();
+                return Source.REMOVE;
+            });
+        }
+    }
+}
+
+/* The day at a glance: hour ticks, other bookings in their calendar colour,
+ * and this event as a solid block that can be dragged in 15-minute steps.
+ * Pressing on an empty spot moves the event there. */
+private class Mail.EventDayStrip : Gtk.DrawingArea {
+    private unowned EventEditor editor;
+    private DateTime? drag_origin;
+    private int from_hour = 7;
+    private int to_hour = 21;
+
+    public EventDayStrip (EventEditor editor) {
+        this.editor = editor;
+        content_height = 64;
+        hexpand = true;
+        add_css_class ("event-day-strip");
+        set_draw_func (draw);
+        var drag = new Gtk.GestureDrag ();
+        drag.drag_begin.connect ((x, y) => {
+            var start = this.editor.current_start ();
+            var end = this.editor.current_end ();
+            var press = time_at (x);
+            if (press.compare (start) >= 0 && press.compare (end) < 0) {
+                this.drag_origin = start;
+            } else {
+                /* Jump: centre-ish on the pressed slot, then keep dragging. */
+                var length = (end.to_unix () - start.to_unix ()) / 60;
+                var target = snap (press.add_minutes (-(int) (length / 2)));
+                this.editor.move_to (clamp_start (target, (int) length));
+                this.drag_origin = this.editor.current_start ();
+            }
+            set_cursor_from_name ("grabbing");
+        });
+        drag.drag_update.connect ((dx, dy) => {
+            if (this.drag_origin == null)
+                return;
+            var start = this.editor.current_start ();
+            var length = (int) ((this.editor.current_end ().to_unix () - start.to_unix ()) / 60);
+            var minutes = (int) (dx / px_per_minute ());
+            var target = snap (this.drag_origin.add_minutes (minutes));
+            target = clamp_start (target, length);
+            if (target.compare (start) != 0)
+                this.editor.move_to (target);
+        });
+        drag.drag_end.connect (() => {
+            this.drag_origin = null;
+            set_cursor_from_name ("grab");
+        });
+        add_controller (drag);
+        set_cursor_from_name ("grab");
+    }
+
+    private void fit_window () {
+        var start = this.editor.current_start ();
+        var end = this.editor.current_end ();
+        this.from_hour = int.min (7, int.max (start.get_hour () - 1, 0));
+        var end_hour = same_day (start, end) ? end.get_hour () + (end.get_minute () > 0 ? 1 : 0) : 24;
+        this.to_hour = int.max (21, int.min (end_hour + 1, 24));
+    }
+
+    private double px_per_minute () {
+        var span = (this.to_hour - this.from_hour) * 60;
+        return span > 0 ? (double) get_width () / span : 1;
+    }
+
+    private DateTime day () {
+        var s = this.editor.current_start ();
+        return new DateTime.local (s.get_year (), s.get_month (), s.get_day_of_month (), 0, 0, 0);
+    }
+
+    private DateTime time_at (double x) {
+        var minutes = this.from_hour * 60 + (int) (x / px_per_minute ());
+        return day ().add_minutes (minutes);
+    }
+
+    private static DateTime snap (DateTime t) {
+        var m = t.get_hour () * 60 + t.get_minute ();
+        var snapped = ((m + CalendarTime.STEP_MINUTES / 2) / CalendarTime.STEP_MINUTES) * CalendarTime.STEP_MINUTES;
+        return new DateTime.local (t.get_year (), t.get_month (), t.get_day_of_month (), 0, 0, 0).add_minutes (snapped);
+    }
+
+    private DateTime clamp_start (DateTime t, int length) {
+        var first = day ();
+        var latest = first.add_minutes (24 * 60 - length);
+        if (t.compare (first) < 0)
+            return first;
+        if (t.compare (latest) > 0)
+            return latest;
+        return t;
+    }
+
+    private double x_of (DateTime t) {
+        var minutes = (t.to_unix () - day ().to_unix ()) / 60.0 - this.from_hour * 60;
+        return minutes * px_per_minute ();
+    }
+
+    private void draw (Gtk.DrawingArea area, Cairo.Context cr, int width, int height) {
+        fit_window ();
+        var fg = get_color ();
+        var bar_top = 18.0;
+        var bar_h = height - bar_top - 4;
+
+        /* Track and hour ticks. */
+        cr.set_source_rgba (fg.red, fg.green, fg.blue, 0.06);
+        rounded (cr, 0, bar_top, width, bar_h, 8);
+        cr.fill ();
+        var layout = Pango.cairo_create_layout (cr);
+        var font = get_pango_context ().get_font_description ().copy ();
+        font.set_size ((int) (font.get_size () * 0.78));
+        layout.set_font_description (font);
+        for (int h = this.from_hour; h <= this.to_hour; h++) {
+            var x = (h - this.from_hour) * 60 * px_per_minute ();
+            cr.set_source_rgba (fg.red, fg.green, fg.blue, 0.14);
+            cr.rectangle ((int) (x + 0.5), bar_top, 1, bar_h);
+            cr.fill ();
+            var every = width / (this.to_hour - this.from_hour) < 28 ? 3 : 1;
+            if ((h - this.from_hour) % every != 0 || h == this.to_hour)
+                continue;
+            layout.set_text ("%02d".printf (h), -1);
+            int lw, lh;
+            layout.get_pixel_size (out lw, out lh);
+            cr.set_source_rgba (fg.red, fg.green, fg.blue, 0.55);
+            cr.move_to (x + 2, 0);
+            Pango.cairo_show_layout (cr, layout);
+        }
+
+        /* Other bookings. */
+        var busy = this.editor.busy_on (day ());
+        for (uint i = 0; i < busy.length; i++) {
+            var other = busy[i];
+            var x0 = double.max (x_of (other.start), 0);
+            var x1 = double.min (x_of (other.end), width);
+            if (x1 <= x0)
+                continue;
+            var rgba = Gdk.RGBA ();
+            if (!rgba.parse (this.editor.color_of (other)))
+                rgba.parse ("#888888");
+            cr.set_source_rgba (rgba.red, rgba.green, rgba.blue, 0.28);
+            rounded (cr, x0 + 1, bar_top + 4, x1 - x0 - 2, bar_h - 8, 5);
+            cr.fill ();
+        }
+
+        /* This event. */
+        var start = this.editor.current_start ();
+        var end = this.editor.current_end ();
+        var ex0 = double.max (x_of (start), 0);
+        var ex1 = double.min (x_of (end), width);
+        var accent = Gdk.RGBA ();
+        if (!accent.parse (this.editor.current_color ()))
+            accent.parse ("#3584e4");
+        cr.set_source_rgba (accent.red, accent.green, accent.blue, 0.92);
+        rounded (cr, ex0, bar_top + 1, double.max (ex1 - ex0, 6), bar_h - 2, 6);
+        cr.fill ();
+        layout.set_text ("%s – %s".printf (start.format ("%H:%M"), end.format ("%H:%M")), -1);
+        int tw, th;
+        layout.get_pixel_size (out tw, out th);
+        if (tw + 12 < ex1 - ex0) {
+            cr.set_source_rgba (1, 1, 1, 0.95);
+            cr.move_to (ex0 + 6, bar_top + (bar_h - th) / 2);
+            Pango.cairo_show_layout (cr, layout);
+        }
+    }
+
+    private static void rounded (Cairo.Context cr, double x, double y, double w, double h, double r) {
+        r = double.min (r, double.min (w, h) / 2);
+        cr.new_sub_path ();
+        cr.arc (x + w - r, y + r, r, -Math.PI / 2, 0);
+        cr.arc (x + w - r, y + h - r, r, 0, Math.PI / 2);
+        cr.arc (x + r, y + h - r, r, Math.PI / 2, Math.PI);
+        cr.arc (x + r, y + r, r, Math.PI, 3 * Math.PI / 2);
+        cr.close_path ();
+    }
+
+    private static bool same_day (DateTime a, DateTime b) {
+        return a.get_year () == b.get_year () && a.get_day_of_year () == b.get_day_of_year ();
+    }
+}

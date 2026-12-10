@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Letter — IconOven Stroke round (location.svg → letter-mark-location). MIT: data/icons/third_party/iconoven/LICENSE -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <g id="letter-optical-scale" transform="translate(12.0 12.0) scale(1.12) translate(-12.0 -12.0)">
+  <path d="M12 21.25c-.35 0-.7-.13-.95-.38C8.1 18.1 4.75 14.4 4.75 10a7.25 7.25 0 0 1 14.5 0c0 4.4-3.35 8.1-6.3 10.87-.25.25-.6.38-.95.38Z" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <circle cx="12" cy="10" r="2.75" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  </g>
+</svg>

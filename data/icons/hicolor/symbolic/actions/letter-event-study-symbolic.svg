@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Letter — IconOven Stroke round (graduation-cap.svg → letter-event-study). MIT: data/icons/third_party/iconoven/LICENSE -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <g id="letter-optical-scale" transform="translate(12.0 12.0) scale(1.12) translate(-12.0 -12.0)">
+  <path d="M12.89 5.21L20.36 9.04Q21.25 9.5 20.36 9.96L12.89 13.79Q12 14.25 11.11 13.79L3.64 9.96Q2.75 9.5 3.64 9.04L11.11 5.21Q12 4.75 12.89 5.21Z" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M6.5 11.75v4.5c0 1.75 2.5 3.25 5.5 3.25s5.5-1.5 5.5-3.25v-4.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <path d="M20.25 10.25v4.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  </g>
+</svg>

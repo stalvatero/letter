@@ -15,7 +15,7 @@ public class Mail.CalendarView : Adw.Bin {
         AGENDA
     }
 
-    private class CalRef : Object {
+    internal class CalRef : Object {
         public string key = "";
         public string name = "";
         public string section = "";
@@ -28,9 +28,12 @@ public class Mail.CalendarView : Adw.Bin {
         public bool visible = true;
     }
 
-    private class CalChoice : Object {
+    internal class CalChoice : Object {
         public string key = "";
         public string name = "";
+        public string calendar_name = "";
+        public string section = "";
+        public string color = "#3584e4";
     }
 
     private class RemoteCalendar : Object {
@@ -64,7 +67,7 @@ public class Mail.CalendarView : Adw.Bin {
         public int height;
     }
 
-    private class EventItem : Object {
+    internal class EventItem : Object {
         public string id = "";
         public string calendar_key = "";
         public string title = "";
@@ -120,7 +123,7 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.Box timeline;
     private Gtk.SearchEntry search;
     private Span span = Span.WEEK;
-    DateTime shown_day;
+    internal DateTime shown_day;
     DateTime? covered_day;
     private bool system_busy;
     private bool system_again;
@@ -1014,28 +1017,30 @@ public class Mail.CalendarView : Adw.Bin {
         return new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { width_request = GUTTER_PX };
     }
 
+    /* Hour labels sit centred on their grid line. Drawn rather than laid
+     * out: a label pulled up over the line needs a negative margin, which
+     * GTK rejects (and warns about on every relayout). */
     private Gtk.Widget hour_gutter () {
-        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-            width_request = GUTTER_PX,
-            height_request = 24 * HOUR_PX,
+        var gutter = new Gtk.DrawingArea () {
+            content_width = GUTTER_PX,
+            content_height = 24 * HOUR_PX,
+            can_target = false,
         };
-        for (int hour = 0; hour < 24; hour++) {
-            var slot = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-                height_request = HOUR_PX,
-                width_request = GUTTER_PX,
-            };
-            var label = new Gtk.Label ("%02d:00".printf (hour)) {
-                xalign = 1,
-                yalign = 0,
-                margin_end = 8,
-                margin_top = hour == 0 ? 2 : -8,
-            };
-            label.add_css_class ("caption");
-            label.add_css_class ("dim-label");
-            slot.append (label);
-            box.append (slot);
-        }
-        return box;
+        gutter.add_css_class ("caption");
+        gutter.set_draw_func ((area, cr, width, height) => {
+            var fg = area.get_color ();
+            var layout = area.create_pango_layout (null);
+            for (int hour = 0; hour < 24; hour++) {
+                layout.set_text ("%02d:00".printf (hour), -1);
+                int text_w, text_h;
+                layout.get_pixel_size (out text_w, out text_h);
+                var y = hour == 0 ? 2 : hour * HOUR_PX - text_h / 2;
+                cr.set_source_rgba (fg.red, fg.green, fg.blue, fg.alpha * 0.55);
+                cr.move_to (width - 8 - text_w, y);
+                Pango.cairo_show_layout (cr, layout);
+            }
+        });
+        return gutter;
     }
 
     private Gtk.Widget week_heading (DateTime day, bool today) {
@@ -1143,6 +1148,20 @@ public class Mail.CalendarView : Adw.Bin {
             allocation.height = int.max (item.height, min_h);
             return true;
         });
+        /* Double-click an empty slot: new event there, on the half hour. */
+        var create = new Gtk.GestureClick () { button = 1 };
+        create.pressed.connect ((n_press, x, y) => {
+            if (n_press != 2)
+                return;
+            var picked = layer.pick (x, y, Gtk.PickFlags.DEFAULT);
+            if (picked != null && picked != layer && picked != lines)
+                return;
+            var minutes = ((int) (y * 60 / HOUR_PX) / 30) * 30;
+            minutes = minutes.clamp (0, 23 * 60 + 30);
+            create.set_state (Gtk.EventSequenceState.CLAIMED);
+            open_editor (null, start_of_day (day).add_minutes (minutes));
+        });
+        layer.add_controller (create);
         var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
         cell.add_css_class ("calendar-week-col");
         cell.append (layer);
@@ -1480,7 +1499,7 @@ public class Mail.CalendarView : Adw.Bin {
         return button;
     }
 
-    private GenericArray<EventItem> events_on (DateTime day) {
+    internal GenericArray<EventItem> events_on (DateTime day) {
         if (this.day_index == null)
             build_day_index ();
         var found = this.day_index.get (start_of_day (day).format ("%Y-%m-%d"));
@@ -1546,7 +1565,7 @@ public class Mail.CalendarView : Adw.Bin {
         return !this.hidden.contains (key);
     }
 
-    private string color_for (string key) {
+    internal string color_for (string key) {
         for (uint i = 0; i < this.calendars.length; i++) {
             if (this.calendars[i].key == key)
                 return this.calendars[i].color;
@@ -1562,12 +1581,12 @@ public class Mail.CalendarView : Adw.Bin {
         return event.notes.down ().contains (query);
     }
 
-    private void open_editor (EventItem? event) {
-        var dialog = new EventEditor (event, this);
+    private void open_editor (EventItem? event, DateTime? slot = null) {
+        var dialog = new EventEditor (event, this, slot);
         dialog.present (get_root () as Gtk.Widget);
     }
 
-    CalRef? preferred_calendar () {
+    internal CalRef? preferred_calendar () {
         for (uint i = 0; i < this.calendars.length; i++) {
             if (this.calendars[i].key == this.preferred_key && this.calendars[i].editable)
                 return this.calendars[i];
@@ -1579,7 +1598,7 @@ public class Mail.CalendarView : Adw.Bin {
         return null;
     }
 
-    GenericArray<CalChoice> writable_choices () {
+    internal GenericArray<CalChoice> writable_choices () {
         var list = new GenericArray<CalChoice> ();
         for (uint i = 0; i < this.calendars.length; i++) {
             var calendar = this.calendars[i];
@@ -1591,12 +1610,15 @@ public class Mail.CalendarView : Adw.Bin {
             list.add (new CalChoice () {
                 key = calendar.key,
                 name = name,
+                calendar_name = calendar.name,
+                section = calendar.local ? _("Local") : calendar.section,
+                color = calendar.color,
             });
         }
         return list;
     }
 
-    async void save_editor (EventEditor editor) throws Error {
+    internal async void save_editor (EventEditor editor) throws Error {
         var key = editor.calendar_key;
         var previous = editor.original_key;
         if (key.has_prefix ("local:")) {
@@ -1629,7 +1651,7 @@ public class Mail.CalendarView : Adw.Bin {
         rebuild_timeline ();
     }
 
-    async void delete_editor (EventEditor editor) throws Error {
+    internal async void delete_editor (EventEditor editor) throws Error {
         if (editor.original_key.has_prefix ("graph|")) {
             yield delete_remote_event (editor.original_key, editor.event_id);
             drop_remote_event (editor.original_key, editor.event_id);
@@ -1641,7 +1663,7 @@ public class Mail.CalendarView : Adw.Bin {
         rebuild_timeline ();
     }
 
-    void report_remote_error (Error e, bool saving) {
+    internal void report_remote_error (Error e, bool saving) {
         warning ("Calendar: %s", e.message);
         var window = get_root () as Window;
         if (window == null)
@@ -2585,208 +2607,5 @@ public class Mail.CalendarView : Adw.Bin {
 
     private static bool same_day (DateTime a, DateTime b) {
         return a.get_year () == b.get_year () && a.get_day_of_year () == b.get_day_of_year ();
-    }
-
-    private class EventEditor : Adw.Dialog {
-        public string event_id = "";
-        public string calendar_key = "";
-        public string original_key = "";
-        public string event_title = "";
-        public DateTime starts;
-        public DateTime ends;
-        public bool all_day;
-        public string place = "";
-        public string notes_text = "";
-        private unowned CalendarView owner;
-        private bool read_only;
-
-        public EventEditor (EventItem? event, CalendarView owner) {
-            this.owner = owner;
-            this.read_only = event != null && event.read_only;
-            var day = owner.shown_day;
-            this.starts = event != null ? event.start : day.add_hours (9);
-            this.ends = event != null ? event.end : day.add_hours (10);
-            this.all_day = event != null && event.all_day;
-            if (event != null) {
-                this.event_id = event.id;
-                this.event_title = event.title;
-                this.place = event.location;
-                this.notes_text = event.notes;
-                this.calendar_key = event.calendar_key;
-                this.original_key = event.calendar_key;
-            }
-            var preferred = owner.preferred_calendar ();
-            if (this.calendar_key.length == 0 && preferred != null)
-                this.calendar_key = preferred.key;
-
-            title = this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event"));
-            content_width = 520;
-            content_height = 560;
-
-            var title_row = new Adw.EntryRow () {
-                title = _("Title"),
-                text = this.event_title,
-            };
-            var all_day_row = new Adw.SwitchRow () {
-                title = _("All day"),
-                active = this.all_day,
-            };
-            var start_date = new Adw.EntryRow () {
-                title = _("Start date"),
-                text = this.starts.format ("%Y-%m-%d"),
-            };
-            var start_time = new Adw.EntryRow () {
-                title = _("Start time"),
-                text = this.starts.format ("%H:%M"),
-            };
-            var end_date = new Adw.EntryRow () {
-                title = _("End date"),
-                text = this.ends.format ("%Y-%m-%d"),
-            };
-            var end_time = new Adw.EntryRow () {
-                title = _("End time"),
-                text = this.ends.format ("%H:%M"),
-            };
-            var place_row = new Adw.EntryRow () {
-                title = _("Location"),
-                text = this.place,
-            };
-            var notes_row = new Adw.EntryRow () {
-                title = _("Notes"),
-                text = this.notes_text,
-            };
-            all_day_row.notify["active"].connect (() => {
-                start_time.visible = !all_day_row.active;
-                end_time.visible = !all_day_row.active;
-            });
-            start_time.visible = !this.all_day;
-            end_time.visible = !this.all_day;
-
-            var choices = owner.writable_choices ();
-            var names = new Gtk.StringList (null);
-            uint selected = 0;
-            for (uint i = 0; i < choices.length; i++) {
-                names.append (choices[i].name);
-                if (choices[i].key == this.calendar_key)
-                    selected = i;
-            }
-            var calendar_menu = new Gtk.DropDown (names, null) { selected = selected };
-            var calendar_row = new Adw.ActionRow () { title = _("Calendar") };
-            calendar_row.add_suffix (calendar_menu);
-
-            if (this.read_only) {
-                title_row.editable = false;
-                start_date.editable = false;
-                start_time.editable = false;
-                end_date.editable = false;
-                end_time.editable = false;
-                place_row.editable = false;
-                notes_row.editable = false;
-                all_day_row.sensitive = false;
-                calendar_menu.sensitive = false;
-            }
-
-            var group = new Adw.PreferencesGroup ();
-            group.add (title_row);
-            if (!this.read_only)
-                group.add (calendar_row);
-            else {
-                var notice = new Adw.ActionRow () {
-                    title = this.calendar_key.has_prefix ("graph|")
-                        ? _("This calendar cannot be edited.")
-                        : _("This calendar belongs to the computer and cannot be edited here."),
-                };
-                group.add (notice);
-            }
-            group.add (all_day_row);
-            group.add (start_date);
-            group.add (start_time);
-            group.add (end_date);
-            group.add (end_time);
-            group.add (place_row);
-            group.add (notes_row);
-            var page = new Adw.PreferencesPage ();
-            page.add (group);
-
-            var close = new Gtk.Button.with_label (this.read_only ? _("Close") : _("Cancel")) {
-                valign = Gtk.Align.CENTER,
-            };
-            close.clicked.connect (() => this.close ());
-            var header = new Adw.HeaderBar () {
-                show_start_title_buttons = false,
-                show_end_title_buttons = false,
-                title_widget = new Adw.WindowTitle (title, ""),
-            };
-            header.pack_start (close);
-            if (!this.read_only) {
-                if (event != null) {
-                    var remove = new Gtk.Button.with_label (_("Delete")) { valign = Gtk.Align.CENTER };
-                    remove.add_css_class ("destructive-action");
-                    remove.clicked.connect (() => {
-                        remove.sensitive = false;
-                        owner.delete_editor.begin (this, (obj, res) => {
-                            try {
-                                owner.delete_editor.end (res);
-                                this.close ();
-                            } catch (Error e) {
-                                remove.sensitive = true;
-                                owner.report_remote_error (e, false);
-                            }
-                        });
-                    });
-                    header.pack_start (remove);
-                }
-                var save = new Gtk.Button.with_label (_("Save")) { valign = Gtk.Align.CENTER };
-                save.add_css_class ("suggested-action");
-                save.clicked.connect (() => {
-                    var title_text = title_row.text.strip ();
-                    if (title_text.length == 0)
-                        return;
-                    var start = parse_when (start_date.text, all_day_row.active ? "00:00" : start_time.text);
-                    var end = parse_when (end_date.text, all_day_row.active ? "23:59" : end_time.text);
-                    if (start == null || end == null || end.to_unix () <= start.to_unix ())
-                        return;
-                    var pick = calendar_menu.selected;
-                    if (pick >= choices.length)
-                        return;
-                    this.calendar_key = choices[pick].key;
-                    this.event_title = title_text;
-                    this.starts = start;
-                    this.ends = end;
-                    this.all_day = all_day_row.active;
-                    this.place = place_row.text.strip ();
-                    this.notes_text = notes_row.text.strip ();
-                    save.sensitive = false;
-                    owner.save_editor.begin (this, (obj, res) => {
-                        try {
-                            owner.save_editor.end (res);
-                            this.close ();
-                        } catch (Error e) {
-                            save.sensitive = true;
-                            owner.report_remote_error (e, true);
-                        }
-                    });
-                });
-                header.pack_end (save);
-            }
-            var content = new Adw.ToolbarView () { content = page };
-            content.add_top_bar (header);
-            child = content;
-        }
-
-        private static DateTime? parse_when (string date, string time) {
-            var parts = date.strip ().split ("-");
-            if (parts.length != 3)
-                return null;
-            var clock = time.strip ().split (":");
-            if (clock.length < 2)
-                return null;
-            int year = 0, month = 0, day = 0, hour = 0, minute = 0;
-            if (!int.try_parse (parts[0], out year, null, 10) || !int.try_parse (parts[1], out month, null, 10)
-                || !int.try_parse (parts[2], out day, null, 10) || !int.try_parse (clock[0], out hour, null, 10)
-                || !int.try_parse (clock[1], out minute, null, 10))
-                return null;
-            return new DateTime.local (year, month, day, hour, minute, 0);
-        }
     }
 }

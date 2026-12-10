@@ -1,24 +1,23 @@
 #include "week-start.h"
 
 #include <langinfo.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
-/* glibc sometimes returns these two dates as the pointer value itself,
- * and sometimes as four bytes at a real address. 19971130 is a Sunday,
- * 19971201 is a Monday. Same pair GTK reads. */
+/* _NL_TIME_WEEK_1STDAY is a number carried in the pointer itself, never an
+ * address: read it the way GTK does (the low 32 bits). 19971130 is a
+ * Sunday, 19971201 a Monday. Dereferencing it crashes on some locales. */
 static uint32_t
 week_origin (void)
 {
-  const char *text = nl_langinfo (_NL_TIME_WEEK_1STDAY);
-  uintptr_t bits = (uintptr_t) text;
-  if (bits == 19971130 || bits == 19971201)
-    return (uint32_t) bits;
-  if (text == NULL || bits < 0x10000)
-    return 19971201;
-  uint32_t origin = 0;
-  memcpy (&origin, text, sizeof origin);
-  return origin;
+  union {
+    const char *string;
+    uint32_t word;
+  } info;
+  info.string = nl_langinfo (_NL_TIME_WEEK_1STDAY);
+  if (info.word == 19971130 || info.word == 19971201)
+    return info.word;
+  return 19971201;
 }
 
 static int

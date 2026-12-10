@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Letter — IconOven Stroke round (stethoscope.svg → letter-event-health). MIT: data/icons/third_party/iconoven/LICENSE -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:gpa="https://www.gtk.org/grappa" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <g id="letter-optical-scale" transform="translate(12.0 12.0) scale(1.12) translate(-12.0 -12.0)">
+  <path d="M4.25 3.25h1.5v5a4.5 4.5 0 0 0 9 0v-5h1.5M10.25 12.75v2.5a4.25 4.25 0 0 0 8.5 0V13.5" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  <circle cx="18.75" cy="10.75" r="2.25" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" class="transparent-fill foreground-stroke" gpa:stroke="foreground" gpa:fill="none" stroke-width="1.5"/>
+  </g>
+</svg>

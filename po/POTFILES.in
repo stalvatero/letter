@@ -57,6 +57,9 @@ src/outbox-store.vala
 src/theme-selector.vala
 src/invitation-bar.vala
 src/calendar-store.vala
+src/calendar-time.vala
+src/calendar-view.vala
+src/event-editor.vala
 src/message-window.vala
 src/eml-viewer.vala
 src/dependency-page.vala

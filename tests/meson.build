@@ -104,7 +104,7 @@ in_memory_settings_env = environment({
   'GSETTINGS_SCHEMA_DIR': meson.project_build_root() / 'data',
 })
 
-foreach name : ['account-avatars', 'content-policy', 'graph-json', 'header-merge', 'imap-protocol', 'mime-build', 'mime-parse', 'mutation-registry', 'remote-content', 'text-replace']
+foreach name : ['account-avatars', 'calendar-time', 'content-policy', 'graph-json', 'header-merge', 'imap-protocol', 'mime-build', 'mime-parse', 'mutation-registry', 'remote-content', 'text-replace']
   test(
     name,
     executable(

@@ -4762,3 +4762,67 @@ msgstr "Impossibile creare il calendario."
 
 msgid "Could not delete the calendar."
 msgstr "Impossibile eliminare il calendario."
+
+msgid "Add a title"
+msgstr "Aggiungi un titolo"
+
+msgid "Delete event"
+msgstr "Elimina evento"
+
+msgid "Starts"
+msgstr "Inizio"
+
+msgid "Ends"
+msgstr "Fine"
+
+msgid "When"
+msgstr "Quando"
+
+msgid "Where"
+msgstr "Dove"
+
+msgid "Add a place"
+msgstr "Aggiungi un luogo"
+
+msgid "Choose a time"
+msgstr "Scegli un orario"
+
+msgid "Local"
+msgstr "Locale"
+
+#, c-format
+msgid "Overlaps “%s” (%s – %s)"
+msgstr "Si sovrappone a «%s» (%s – %s)"
+
+#, c-format
+msgid "Overlaps %d event"
+msgid_plural "Overlaps %d events"
+msgstr[0] "Si sovrappone a %d evento"
+msgstr[1] "Si sovrappone a %d eventi"
+
+#, c-format
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d giorno"
+msgstr[1] "%d giorni"
+
+#, c-format
+msgid "%d h"
+msgstr "%d h"
+
+#, c-format
+msgid "%d min"
+msgstr "%d min"
+
+msgid "Delete this event?"
+msgstr "Eliminare questo evento?"
+
+#, c-format
+msgid "“%s” will be removed from the calendar."
+msgstr "«%s» verrà rimosso dal calendario."
+
+msgid "The event will be removed from the calendar."
+msgstr "L’evento verrà rimosso dal calendario."
+
+msgid "Duration"
+msgstr "Durata"
