@@ -3350,7 +3350,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         return sb.str;
     }
 
-    private static string recipients_json (string? raw) {
+    internal static string recipients_json (string? raw) {
         var list = LetterSmtp.MimeBuilder.parse_address_list (raw);
         var sb = new StringBuilder ();
         sb.append ("[");
@@ -3358,12 +3358,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             if (i > 0)
                 sb.append (",");
             var email = LetterSmtp.MimeBuilder.extract_email (list[i]);
-            var name = list[i].strip ();
-            var angle = name.index_of_char ('<');
-            if (angle > 0)
-                name = name.substring (0, angle).strip ().replace ("\"", "");
-            else
-                name = "";
+            var name = LetterSmtp.MimeBuilder.extract_display_name (list[i]);
             sb.append ("{\"emailAddress\":{");
             if (name.length > 0) {
                 sb.append_printf (

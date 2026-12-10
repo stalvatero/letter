@@ -84,6 +84,44 @@ void test_quoted_printable_encoder () {
     assert (!LetterSmtp.MimeBuilder.has_long_line ("breve\naltra riga"));
 }
 
+/* Compose hands the engines a Camel-encoded list: display names with a
+ * comma are quoted, non-ASCII names are RFC 2047 words. */
+string compose_list (string name_a, string email_a, string name_b, string email_b) {
+    var list = new GenericArray<Recipient> ();
+    list.add (new Recipient () { name = name_a, email = email_a });
+    list.add (new Recipient () { name = name_b, email = email_b });
+    return Utils.format_recipient_list (list);
+}
+
+void test_address_list_quoted_comma () {
+    var raw = compose_list ("CALVO, Silvia", "s.calvo@example.com", "CASANI, Anna", "a.casani@example.com");
+    var list = LetterSmtp.MimeBuilder.parse_address_list (raw);
+    assert (list.length == 2);
+    assert (LetterSmtp.MimeBuilder.extract_email (list[0]) == "s.calvo@example.com");
+    assert (LetterSmtp.MimeBuilder.extract_email (list[1]) == "a.casani@example.com");
+}
+
+void test_address_list_edge_cases () {
+    var list = LetterSmtp.MimeBuilder.parse_address_list (
+        "\"Rossi, \\\"Mario\\\"\" <m.rossi@example.com>, plain@example.com,, (Ufficio, Roma) <u@example.com>"
+    );
+    assert (list.length == 3);
+    assert (LetterSmtp.MimeBuilder.extract_email (list[0]) == "m.rossi@example.com");
+    assert (list[1] == "plain@example.com");
+    assert (LetterSmtp.MimeBuilder.extract_email (list[2]) == "u@example.com");
+    /* An angle bracket inside the quoted name is not the address. */
+    assert (LetterSmtp.MimeBuilder.extract_email ("\"A <b>\" <real@example.com>") == "real@example.com");
+}
+
+void test_graph_recipient_names () {
+    var raw = compose_list ("CALVO, Silvia", "s.calvo@example.com", "Nicolò Città", "n@example.com");
+    var json = GraphMailBackend.recipients_json (raw);
+    assert ("\"name\":\"CALVO, Silvia\"" in json);
+    assert ("\"address\":\"s.calvo@example.com\"" in json);
+    assert ("\"name\":\"Nicolò Città\"" in json);
+    assert (!("=?" in json));
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/mime-build/roundtrip", test_roundtrip);
@@ -91,5 +129,8 @@ int main (string[] args) {
     Test.add_func ("/mime-build/line-length", test_line_length_limit);
     Test.add_func ("/mime-build/long-html-roundtrip", test_long_html_roundtrip);
     Test.add_func ("/mime-build/qp-encoder", test_quoted_printable_encoder);
+    Test.add_func ("/mime-build/address-list-quoted-comma", test_address_list_quoted_comma);
+    Test.add_func ("/mime-build/address-list-edge-cases", test_address_list_edge_cases);
+    Test.add_func ("/mime-build/graph-recipient-names", test_graph_recipient_names);
     return Test.run ();
 }

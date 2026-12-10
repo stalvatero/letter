@@ -455,27 +455,107 @@ public class LetterSmtp.MimeBuilder : Object {
         }
     }
 
+    /* RFC 5322 address list. A comma or semicolon separates mailboxes only
+     * outside a quoted display name ("CALVO, Silvia"), a <…> address and a
+     * (comment); a backslash escapes the next character inside quotes. */
     public static GenericArray<string> parse_address_list (string? raw) {
         var list = new GenericArray<string> ();
         if (raw == null || raw.strip ().length == 0)
             return list;
-        var parts = raw.split (",");
-        for (uint i = 0; i < parts.length; i++) {
-            var p = parts[i].strip ();
-            if (p.length == 0)
-                continue;
-            list.add (p);
+        var current = new StringBuilder ();
+        var in_quotes = false;
+        var in_angle = false;
+        var comment_depth = 0;
+        var escaped = false;
+        for (int i = 0; i < raw.length; i++) {
+            var c = raw[i];
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\' && (in_quotes || comment_depth > 0)) {
+                escaped = true;
+            } else if (c == '"' && comment_depth == 0 && !in_angle) {
+                in_quotes = !in_quotes;
+            } else if (!in_quotes) {
+                if (c == '(' && !in_angle)
+                    comment_depth++;
+                else if (c == ')' && comment_depth > 0)
+                    comment_depth--;
+                else if (c == '<' && comment_depth == 0)
+                    in_angle = true;
+                else if (c == '>' && in_angle)
+                    in_angle = false;
+                else if ((c == ',' || c == ';') && !in_angle && comment_depth == 0) {
+                    add_mailbox (list, current.str);
+                    current.truncate (0);
+                    continue;
+                }
+            }
+            current.append_c (c);
         }
+        add_mailbox (list, current.str);
         return list;
+    }
+
+    private static void add_mailbox (GenericArray<string> list, string part) {
+        var p = part.strip ();
+        if (p.length > 0)
+            list.add (p);
+    }
+
+    /* Index of the '<' that opens the address, skipping any inside quotes. */
+    private static int address_open (string s) {
+        var in_quotes = false;
+        var escaped = false;
+        var open = -1;
+        for (int i = 0; i < s.length; i++) {
+            var c = s[i];
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\' && in_quotes) {
+                escaped = true;
+            } else if (c == '"') {
+                in_quotes = !in_quotes;
+            } else if (c == '<' && !in_quotes) {
+                open = i;
+            }
+        }
+        return open;
     }
 
     public static string extract_email (string mailbox) {
         var s = mailbox.strip ();
-        var lt = s.index_of_char ('<');
-        var gt = s.index_of_char ('>');
+        var lt = address_open (s);
+        var gt = lt >= 0 ? s.index_of_char ('>', lt) : -1;
         if (lt >= 0 && gt > lt)
             return s.substring (lt + 1, gt - lt - 1).strip ();
         return s;
+    }
+
+    /* Human display name of one mailbox: quotes removed, \" and \\ unescaped,
+     * RFC 2047 words decoded. Empty when the mailbox is a bare address. */
+    public static string extract_display_name (string mailbox) {
+        var s = mailbox.strip ();
+        var lt = address_open (s);
+        if (lt <= 0)
+            return "";
+        var phrase = s.substring (0, lt).strip ();
+        var sb = new StringBuilder ();
+        var escaped = false;
+        for (int i = 0; i < phrase.length; i++) {
+            var c = phrase[i];
+            if (escaped) {
+                sb.append_c (c);
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c != '"') {
+                sb.append_c (c);
+            }
+        }
+        var name = sb.str.strip ();
+        if (name.contains ("=?"))
+            name = (Mail.ImapMailBackend.decode_rfc2047 (name) ?? name).strip ();
+        return name;
     }
 
     private static string join_addrs (GenericArray<string> addrs) {
