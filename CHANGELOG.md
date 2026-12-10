@@ -19,8 +19,46 @@ refactors unless they affect behaviour.
 
 ## [Unreleased](https://github.com/stalvatero/letter/compare/v1.8.0...HEAD)
 
+### Added
+
+- **Calendar** and **Contacts** views for Microsoft 365 accounts signed in
+  with Letter Identity (Microsoft Graph). Calendar: day, week, month and
+  agenda views; create, edit and delete events; create and delete calendars
+  with colours. Contacts: address books, favourites and the Global Address
+  List; create, edit and delete contacts, categories and pictures; export
+  as vCard.
+
+### Changed
+
+- The Flatpak is about 60% smaller: the unused Evolution shell is no longer
+  shipped. GNOME Online Accounts remain available.
+- On desktops without GNOME Online Accounts or Evolution Data Server, Letter
+  no longer probes for them at startup.
+- The Flatpak no longer asks for read access to the host system
+  (`host-os`). The contact picture picker offers a file or initials; the
+  desktop's stock faces show up in native installs only.
+- Opening a message no longer waits behind a long first sync of a big folder
+  on GNOME Online Accounts: the folder sync pauses at its last saved page and
+  resumes right after the message opens.
+
 ### Fixed
 
+- Sent replies stay in their conversation.
+- Messages whose plain-text part sits after a MIME preamble no longer open
+  empty.
+- Sending text with very long lines (over 998 bytes) no longer risks a
+  rejected or mangled message: such parts go out as quoted-printable.
+- Folder names with emoji or other characters outside the Basic Multilingual
+  Plane show correctly on IMAP accounts.
+- Unread counts no longer go missing for IMAP folders whose names contain
+  parentheses.
+- Attachment names encoded the RFC 2231 way (common for non-ASCII names, and
+  long names split in parts) are shown correctly; a `filename=` parameter is
+  no longer mistaken for `name=`.
+- A message copied on an IMAP account no longer disappears from its original
+  folder when Letter restarts before the copy reaches the server.
+- Message previews made of unreadable bytes are hidden instead of shown as
+  garbage.
 - Update-available menu row stays native GMenu (correct padding); a 🔴 prefix
   marks **Check for Updates…** when a release is waiting. Italian translation
   for the main-menu “update available” tooltip.

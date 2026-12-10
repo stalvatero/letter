@@ -298,7 +298,9 @@ public class Mail.AvatarChooser : Adw.Dialog {
     private static string[] stock_faces () {
         var found = new GenericArray<string> ();
         var seen = new HashTable<string, uint8> (str_hash, str_equal);
-        /* Flatpak reserves /usr, so the host copy is under /run/host. */
+        /* Native installs read /usr. The Flatpak ships without host-os, so
+         * /run/host stays empty unless the user grants it with
+         * `flatpak override --filesystem=host-os:ro`. */
         string[] dirs = {
             "/usr/share/plasma/avatars",
             "/run/host/usr/share/plasma/avatars",
