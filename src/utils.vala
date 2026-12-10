@@ -568,6 +568,76 @@ namespace Mail.Utils {
         }
     }
 
+    /* Attachment and image temp files live in the user cache, not /tmp.
+     * In the Flatpak that is ~/.var/app/<id>/cache: the same path on the
+     * host, so the Documents portal can export it for Sushi and a host
+     * previewer can read it. The sandbox /tmp is private and neither can. */
+    private const string TEMP_SUBDIR = "tmp";
+    private const int64 TEMP_MAX_AGE_US = 24 * TimeSpan.HOUR;
+
+    public static File temp_root () throws Error {
+        var root = File.new_for_path (
+            Path.build_filename (Environment.get_user_cache_dir (), "letter", TEMP_SUBDIR)
+        );
+        try {
+            root.make_directory_with_parents ();
+        } catch (IOError.EXISTS e) {
+        }
+        return root;
+    }
+
+    /* /tmp emptied itself on reboot; the cache does not. Drop temp dirs older
+     * than a day — younger ones may still be open in another app. */
+    public static void prune_temp_files () {
+        new Thread<void*> ("letter-temp-prune", () => {
+            var root = File.new_for_path (
+                Path.build_filename (Environment.get_user_cache_dir (), "letter", TEMP_SUBDIR)
+            );
+            var cutoff = get_real_time () - TEMP_MAX_AGE_US;
+            try {
+                var children = root.enumerate_children (
+                    FileAttribute.STANDARD_NAME + "," + FileAttribute.STANDARD_TYPE + ","
+                        + FileAttribute.TIME_MODIFIED,
+                    FileQueryInfoFlags.NOFOLLOW_SYMLINKS
+                );
+                FileInfo? info;
+                while ((info = children.next_file ()) != null) {
+                    var name = info.get_name ();
+                    if (!name.has_prefix ("mail-attach-") && !name.has_prefix ("mail-image-"))
+                        continue;
+                    var modified = info.get_modification_date_time ();
+                    if (modified == null || modified.to_unix () * TimeSpan.SECOND > cutoff)
+                        continue;
+                    delete_temp_tree (root.get_child (name));
+                }
+            } catch (Error e) {
+                if (!(e is IOError.NOT_FOUND))
+                    debug ("temp prune: %s", e.message);
+            }
+            return null;
+        });
+    }
+
+    private static void delete_temp_tree (File dir) {
+        try {
+            var children = dir.enumerate_children (
+                FileAttribute.STANDARD_NAME + "," + FileAttribute.STANDARD_TYPE,
+                FileQueryInfoFlags.NOFOLLOW_SYMLINKS
+            );
+            FileInfo? info;
+            while ((info = children.next_file ()) != null) {
+                var child = dir.get_child (info.get_name ());
+                if (info.get_file_type () == FileType.DIRECTORY)
+                    delete_temp_tree (child);
+                else
+                    child.delete ();
+            }
+            dir.delete ();
+        } catch (Error e) {
+            debug ("temp prune %s: %s", dir.get_path (), e.message);
+        }
+    }
+
     public static File ensure_attachment_file (Attachment attachment) throws Error {
         if (attachment.file != null && attachment.file.query_exists ())
             return attachment.file;
@@ -577,7 +647,7 @@ namespace Mail.Utils {
             );
         }
 
-        var dir = File.new_for_path (Environment.get_tmp_dir ()).get_child (
+        var dir = temp_root ().get_child (
             "mail-attach-%u".printf (Random.next_int ())
         );
         dir.make_directory ();
@@ -838,7 +908,7 @@ namespace Mail.Utils {
     private static async File download_image_uri (string uri) throws Error {
         var source = File.new_for_uri (uri);
         var name = image_name_from_uri (uri, "image/jpeg");
-        var dir = File.new_for_path (Environment.get_tmp_dir ()).get_child (
+        var dir = temp_root ().get_child (
             "mail-image-%u".printf (Random.next_int ())
         );
         dir.make_directory ();
@@ -848,7 +918,7 @@ namespace Mail.Utils {
     }
 
     private static File write_temp_image (uint8[] bytes, string mime) throws Error {
-        var dir = File.new_for_path (Environment.get_tmp_dir ()).get_child (
+        var dir = temp_root ().get_child (
             "mail-image-%u".printf (Random.next_int ())
         );
         dir.make_directory ();
@@ -889,7 +959,7 @@ namespace Mail.Utils {
         return "image%s".printf (image_extension (mime));
     }
 
-    /* Flatpak Sushi (common on atomic distros) cannot see Letter’s /tmp.
+    /* Flatpak Sushi (common on atomic distros) cannot see Letter’s cache.
      * Export a transient Documents-portal path and grant read to the
      * previewer, then ShowFile that URI. Host Sushi can read it too.
      * If the portal fails, fall back to the original file URI (#45). */

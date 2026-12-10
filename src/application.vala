@@ -85,6 +85,7 @@ public class Mail.Application : Adw.Application {
 
         Utils.bind_app_settings (this.settings);
         Utils.migrate_legacy_app_dirs ();
+        Utils.prune_temp_files ();
         migrate_settings_from_mail ();
         migrate_welcome_tour_version ();
         normalize_body_cache_days ();

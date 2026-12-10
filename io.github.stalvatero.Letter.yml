@@ -41,7 +41,9 @@ finish-args:
   # Do not mount the host ~/.cache/evolution: that tree is the deb install’s
   # partial Archive and a :ro mount cannot commit a finished delta.
   - --filesystem=xdg-download:rw
-  - --filesystem=/tmp
+  # No host /tmp: attachment and image temp files stay in the sandbox /tmp.
+  # Opening goes through the OpenURI portal (FileLauncher passes an fd) and
+  # Sushi preview through a Documents-portal export.
   # No host-os: the desktop's stock faces under /usr are not visible here, so
   # the picture picker offers a file (FileChooser portal) and initials only.
   - --metadata=X-DConf=migrate-path=/io/github/stalvatero/Letter/
