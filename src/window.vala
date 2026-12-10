@@ -172,9 +172,6 @@ public partial class Mail.Window : Adw.ApplicationWindow {
     private bool selecting_account;
     private bool shell_mode_guard;
     private Gtk.Stack? shell_stack;
-    private Gtk.WindowControls end_window_controls;
-    private Gtk.WindowControls start_window_controls;
-    private Gtk.Box controls_pad;
     private ContactsView? contacts_view;
     private CalendarView? calendar_view;
     private Folder? selected_folder;
@@ -832,109 +829,37 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         reserve_window_controls ();
     }
 
-    /* The three window buttons sit on the window itself. Header bars stay
-     * inside panes that KDE can clip; these do not. */
+    /* Window buttons are the header bars' own (Adw.HeaderBar title buttons):
+     * GTK places, spaces and orders them from gtk-decoration-layout, the
+     * same on every view. The views fit the window minimum through
+     * breakpoints, so the bar that carries them is never clipped. */
     private void install_window_controls () {
-        var shell = this.toast_overlay.child;
-        if (shell == null)
-            return;
-        this.toast_overlay.child = null;
-        var layer = new Gtk.Overlay () {
-            hexpand = true,
-            vexpand = true,
-        };
-        layer.child = shell;
-        this.end_window_controls = new Gtk.WindowControls (Gtk.PackType.END) {
-            halign = Gtk.Align.END,
-            valign = Gtk.Align.START,
-            margin_top = 9,
-            margin_end = 8,
-        };
-        this.end_window_controls.add_css_class ("letter-window-controls");
-        this.start_window_controls = new Gtk.WindowControls (Gtk.PackType.START) {
-            halign = Gtk.Align.START,
-            valign = Gtk.Align.START,
-            margin_top = 9,
-        };
-        this.start_window_controls.add_css_class ("letter-window-controls");
-        layer.add_overlay (this.end_window_controls);
-        layer.add_overlay (this.start_window_controls);
-        this.toast_overlay.child = layer;
-        this.controls_pad = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = 108,
-        };
-        this.end_window_controls.notify["width"].connect (() => reserve_window_controls ());
-        this.start_window_controls.notify["width"].connect (() => reserve_window_controls ());
-        map.connect (() => reserve_window_controls ());
         place_main_menu (this.shell_stack.visible_child_name ?? "mail");
         reserve_window_controls ();
     }
 
-    /* Natural width is valid before the first allocation. The allocated
-     * width is used only when it is a real button cluster: the overlay can
-     * report the whole window on the first pass, and that is what shoves
-     * the menu away from minimize / maximize / close until a mode switch. */
-    private int end_controls_reserve () {
-        if (this.end_window_controls == null)
-            return 108;
-        int min_w = 0;
-        int nat_w = 0;
-        this.end_window_controls.measure (Gtk.Orientation.HORIZONTAL, -1,
-            out min_w, out nat_w, null, null);
-        int px = nat_w > 8 ? nat_w : min_w;
-        int allocated = this.end_window_controls.get_width ();
-        if (allocated > 8 && allocated < 200 && (px < 8 || allocated <= px + 8))
-            px = allocated;
-        if (px < 8 || px > 180)
-            px = 108;
-        return px + 6;
-    }
-
+    /* Only the leftmost bar of the visible view shows start buttons and only
+     * the rightmost shows end buttons; Contacts and Calendar pick theirs. */
     private void reserve_window_controls () {
-        if (this.end_window_controls == null)
-            return;
-        int end_px = end_controls_reserve ();
-        if (this.controls_pad != null)
-            this.controls_pad.width_request = end_px;
-        int start_px = this.start_window_controls.get_width ();
-        if (start_px > 8)
-            start_px += 8;
-        else
-            start_px = 0;
-        int rail = this.account_rail.visible ? this.account_rail.get_width () : 0;
-        if (rail < 8)
-            rail = this.account_rail.visible ? 48 : 0;
-        this.start_window_controls.margin_start = rail + 8;
-
-        this.account_header.margin_start = 0;
-        this.account_header.margin_end = 0;
-        this.folder_header.margin_start = 0;
-        this.folder_header.margin_end = 0;
-        this.list_header.margin_start = 0;
-        this.list_header.margin_end = 0;
-        this.reader_header.margin_start = 0;
-        this.reader_header.margin_end = 0;
-        this.conversation_header.margin_start = 0;
-        this.conversation_header.margin_end = 0;
-        /* The pad lives inside the header. A margin is clipped by the
-         * toolbar and the menu ends up on the close button. */
-        this.account_header.show_start_title_buttons = false;
-        this.account_header.show_end_title_buttons = false;
-        this.folder_header.show_start_title_buttons = false;
-        this.folder_header.show_end_title_buttons = false;
-        this.list_header.show_start_title_buttons = false;
-        this.list_header.show_end_title_buttons = false;
-        this.reader_header.show_start_title_buttons = false;
-        this.reader_header.show_end_title_buttons = false;
-        this.conversation_header.show_start_title_buttons = false;
-        this.conversation_header.show_end_title_buttons = false;
-
-        var mode = this.shell_stack != null ? this.shell_stack.visible_child_name : "mail";
-        this.calendar_view?.reserve_window_controls (mode == "calendar" ? start_px : 0, end_px);
-        this.contacts_view?.reserve_window_controls (mode == "contacts" ? start_px : 0, end_px);
+        Adw.HeaderBar[] mail_headers = {
+            this.account_header,
+            this.folder_header,
+            this.list_header,
+            this.reader_header,
+            this.conversation_header,
+        };
+        foreach (var header in mail_headers) {
+            header.margin_start = 0;
+            header.margin_end = 0;
+            header.show_start_title_buttons = false;
+            header.show_end_title_buttons = false;
+        }
         var left = leftmost_chrome_header ();
         if (left != null)
-            left.margin_start = start_px;
+            left.show_start_title_buttons = true;
+        var right = rightmost_chrome_header ();
+        if (right != null)
+            right.show_end_title_buttons = true;
     }
 
     /* One hamburger for mail, contacts and calendar. */
@@ -949,10 +874,7 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             return;
         }
         header_detach (this.conversation_sync_spinner);
-        header_detach (this.controls_pad);
         var header = this.reading_pane_split ? this.reader_header : this.conversation_header;
-        if (this.controls_pad != null)
-            header.pack_end (this.controls_pad);
         header.pack_end (this.menu_button);
         header.pack_end (this.conversation_sync_spinner);
     }

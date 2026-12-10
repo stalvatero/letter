@@ -107,13 +107,11 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.Label title_label;
     private Gtk.Box range_nav;
     private Gtk.Button sidebar_toggle;
-    private Gtk.Box controls_pad;
     private Adw.ToolbarView side_pane;
     /* Calendars panel. libadwaita collapses it to an overlay below
      * SIDEBAR_COLLAPSE_SP, so the bar never runs past the window edge. */
     private Adw.OverlaySplitView split_view;
     private Gtk.Box new_label_box;
-    private int start_controls_px;
     private Gtk.ScrolledWindow? agenda_scroll;
     private Gtk.Widget? agenda_content;
     private GenericArray<AgendaMark>? agenda_marks;
@@ -254,10 +252,7 @@ public class Mail.CalendarView : Adw.Bin {
         this.sidebar_toggle.clicked.connect (() => {
             this.split_view.show_sidebar = !this.split_view.show_sidebar;
         });
-        this.controls_pad = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = 108,
-        };
-        this.header.pack_end (this.controls_pad);
+        this.header.show_end_title_buttons = true;
         this.header.pack_end (this.search_toggle);
 
         this.mini = new Gtk.Calendar () {
@@ -382,20 +377,10 @@ public class Mail.CalendarView : Adw.Bin {
     public void attach_main_menu (Gtk.Widget menu) {
         if (this.search_toggle.parent != null)
             this.search_toggle.unparent ();
-        if (this.controls_pad.parent != null)
-            this.controls_pad.unparent ();
         if (menu.parent != null)
             menu.unparent ();
-        this.header.pack_end (this.controls_pad);
         this.header.pack_end (menu);
         this.header.pack_end (this.search_toggle);
-    }
-
-    public void reserve_window_controls (int start_px, int end_px) {
-        this.start_controls_px = start_px;
-        apply_start_controls ();
-        if (end_px > 8)
-            this.controls_pad.width_request = end_px;
     }
 
     /* Docked: the panel is on screen beside the calendar. Floating or hidden
@@ -404,12 +389,12 @@ public class Mail.CalendarView : Adw.Bin {
         return this.split_view.show_sidebar && !this.split_view.collapsed;
     }
 
+    /* Start-side window buttons (left decoration layouts) belong to the
+     * leftmost bar: the panel's while docked, the calendar's otherwise. */
     private void apply_start_controls () {
         var docked = sidebar_docked ();
-        this.side_header.margin_start = docked ? this.start_controls_px : 0;
-        this.side_header.margin_end = 0;
-        this.header.margin_start = docked ? 0 : this.start_controls_px;
-        this.header.margin_end = 0;
+        this.side_header.show_start_title_buttons = docked;
+        this.header.show_start_title_buttons = !docked;
     }
 
     private void place_sidebar_toggle () {

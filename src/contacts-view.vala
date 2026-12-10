@@ -151,7 +151,6 @@ public class Mail.ContactsView : Adw.Bin {
     private Gtk.Button books_toggle;
     private Gtk.Button new_button;
     private Gtk.Label new_label;
-    private int start_controls_px;
     /* Address-book panel width range (Adw: fraction × width inside it). */
     private const int BOOKS_MIN_PX = 220;
     private const int BOOKS_MAX_PX = 300;
@@ -166,7 +165,8 @@ public class Mail.ContactsView : Adw.Bin {
     private ContactsSearchField search_field;
     private Gtk.SearchBar search_bar;
     private Gtk.ToggleButton search_toggle;
-    private Gtk.Box controls_pad;
+    private Adw.HeaderBar empty_header;
+    private Gtk.Widget? main_menu;
     private Gtk.Box column_header;
     private Gtk.Stack list_stack;
     private Gtk.ListBox people_list;
@@ -223,11 +223,21 @@ public class Mail.ContactsView : Adw.Bin {
         load_local_books ();
         load_preferred ();
 
-        var empty = new Adw.StatusPage () {
+        var empty_status = new Adw.StatusPage () {
             title = _("No address books yet"),
             description = _("Microsoft 365 accounts show their contacts here."),
             icon_name = Utils.icon ("x-office-address-book-symbolic"),
         };
+        /* The empty page keeps a bar so window buttons and the main menu
+         * stay reachable before any address book loads. */
+        this.empty_header = new Adw.HeaderBar () {
+            title_widget = new Adw.WindowTitle (_("Contacts"), ""),
+        };
+        this.empty_header.add_css_class ("letter-toolbar");
+        var empty = new Adw.ToolbarView () {
+            content = empty_status,
+        };
+        empty.add_top_bar (this.empty_header);
 
         this.books_list = new Gtk.ListBox () {
             selection_mode = Gtk.SelectionMode.SINGLE,
@@ -318,10 +328,7 @@ public class Mail.ContactsView : Adw.Bin {
         this.header_sizes = new Gtk.SizeGroup (Gtk.SizeGroupMode.VERTICAL);
         this.header_sizes.add_widget (this.books_header);
         this.header_sizes.add_widget (this.people_header);
-        this.controls_pad = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = 108,
-        };
-        this.people_header.pack_end (this.controls_pad);
+        this.people_header.show_end_title_buttons = true;
         this.people_header.pack_end (this.search_toggle);
 
         this.column_header = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 12) {
@@ -411,6 +418,7 @@ public class Mail.ContactsView : Adw.Bin {
         this.books_split.notify["show-sidebar"].connect (() => place_books_toggle ());
         place_books_toggle ();
         this.pages.visible_child_name = "empty";
+        this.pages.notify["visible-child-name"].connect (() => place_main_menu ());
 
         /* Measured on the area right of the account rail, so the panel docks
          * or floats from the space it really gets — at startup too. */
@@ -437,22 +445,24 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     public void attach_main_menu (Gtk.Widget menu) {
-        if (this.search_toggle.parent != null)
-            this.search_toggle.unparent ();
-        if (this.controls_pad.parent != null)
-            this.controls_pad.unparent ();
-        if (menu.parent != null)
-            menu.unparent ();
-        this.people_header.pack_end (this.controls_pad);
-        this.people_header.pack_end (menu);
-        this.people_header.pack_end (this.search_toggle);
+        this.main_menu = menu;
+        place_main_menu ();
     }
 
-    public void reserve_window_controls (int start_px, int end_px) {
-        this.start_controls_px = start_px;
-        apply_start_controls ();
-        if (end_px > 8)
-            this.controls_pad.width_request = end_px;
+    /* The menu follows the visible page: the people bar, or the empty one. */
+    private void place_main_menu () {
+        if (this.main_menu == null)
+            return;
+        if (this.search_toggle.parent != null)
+            this.search_toggle.unparent ();
+        if (this.main_menu.parent != null)
+            this.main_menu.unparent ();
+        if (this.pages.visible_child_name == "empty") {
+            this.empty_header.pack_end (this.main_menu);
+        } else {
+            this.people_header.pack_end (this.main_menu);
+        }
+        this.people_header.pack_end (this.search_toggle);
     }
 
     /* Docked: the address books sit beside the list. A floating or hidden
@@ -461,12 +471,13 @@ public class Mail.ContactsView : Adw.Bin {
         return this.books_split.show_sidebar && !this.books_split.collapsed;
     }
 
+    /* Start-side window buttons (left decoration layouts) belong to the
+     * leftmost bar: the address books' while docked, the people bar's
+     * otherwise. */
     private void apply_start_controls () {
         var docked = books_docked ();
-        this.books_header.margin_start = docked ? this.start_controls_px : 0;
-        this.books_header.margin_end = 0;
-        this.people_header.margin_start = docked ? 0 : this.start_controls_px;
-        this.people_header.margin_end = 0;
+        this.books_header.show_start_title_buttons = docked;
+        this.people_header.show_start_title_buttons = !docked;
     }
 
     private void place_books_toggle () {

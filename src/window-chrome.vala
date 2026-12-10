@@ -331,17 +331,6 @@ public partial class Mail.Window {
      * places close/minimize/maximize from gtk-decoration-layout (Tweaks).
      * Without start on the folder pane, left-side decorations vanish. */
     private void sync_window_controls () {
-        this.account_header.show_start_title_buttons = false;
-        this.account_header.show_end_title_buttons = false;
-        this.folder_header.show_start_title_buttons = false;
-        this.folder_header.show_end_title_buttons = false;
-        this.list_header.show_start_title_buttons = false;
-        this.list_header.show_end_title_buttons = false;
-        this.reader_header.show_start_title_buttons = false;
-        this.reader_header.show_end_title_buttons = false;
-        this.conversation_header.show_start_title_buttons = false;
-        this.conversation_header.show_end_title_buttons = false;
-
         reserve_window_controls ();
 
         if (!this.folder_pane_split.collapsed) {

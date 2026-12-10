@@ -156,8 +156,6 @@ public partial class Mail.Window {
         this.list_header.pack_end (this.conversation_button);
 
         this.reader_header.pack_start (this.compose_button);
-        if (this.controls_pad != null)
-            this.reader_header.pack_end (this.controls_pad);
         this.reader_header.pack_end (this.menu_button);
         this.reader_header.pack_end (this.conversation_sync_spinner);
 
@@ -181,8 +179,6 @@ public partial class Mail.Window {
         this.conversation_header.pack_start (this.unread_filter_button);
         this.conversation_header.pack_start (this.search_toggle_button);
         this.conversation_header.title_widget = this.conversation_title;
-        if (this.controls_pad != null)
-            this.conversation_header.pack_end (this.controls_pad);
         this.conversation_header.pack_end (this.menu_button);
         this.conversation_header.pack_end (this.conversation_sync_spinner);
 
@@ -201,7 +197,6 @@ public partial class Mail.Window {
         header_detach (this.search_toggle_button);
         header_detach (this.menu_button);
         header_detach (this.conversation_sync_spinner);
-        header_detach (this.controls_pad);
         if (this.conversation_header.title_widget == this.conversation_title)
             this.conversation_header.title_widget = null;
         if (this.list_header.title_widget == this.conversation_title)
