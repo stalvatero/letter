@@ -4826,3 +4826,54 @@ msgstr "L’evento verrà rimosso dal calendario."
 
 msgid "Duration"
 msgstr "Durata"
+
+msgid "Call"
+msgstr "Chiamata"
+
+msgid "Video call"
+msgstr "Videochiamata"
+
+msgid "Travel"
+msgstr "Viaggio"
+
+msgid "Lunch or dinner"
+msgstr "Pranzo o cena"
+
+msgid "Birthday"
+msgstr "Compleanno"
+
+msgid "Health"
+msgstr "Salute"
+
+msgid "Sport"
+msgstr "Sport"
+
+msgid "Holiday"
+msgstr "Vacanza"
+
+msgid "Deadline"
+msgstr "Scadenza"
+
+msgid "Study"
+msgstr "Studio"
+
+msgctxt "event kind"
+msgid "None"
+msgstr "Nessuno"
+
+msgid "Choose a kind"
+msgstr "Scegli un tipo"
+
+#, c-format
+msgid "%s (suggested from the title)"
+msgstr "%s (suggerito dal titolo)"
+
+msgid "Not sent to Microsoft yet"
+msgstr "Non ancora inviato a Microsoft"
+
+#, c-format
+msgid "Microsoft refused the change to “%s”; its calendar copy is shown again."
+msgstr "Microsoft ha rifiutato la modifica a «%s»: viene mostrata di nuovo la sua versione."
+
+msgid "Microsoft refused some calendar changes; its copy is shown again."
+msgstr "Microsoft ha rifiutato alcune modifiche al calendario: viene mostrata di nuovo la sua versione."

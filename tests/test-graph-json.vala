@@ -163,6 +163,35 @@ void test_event_write_all_day () {
     assert (o.get_object_member ("end").get_string_member ("dateTime") == "2026-12-11T00:00:00");
 }
 
+void test_event_kind_roundtrip () {
+    var start = new DateTime.local (2026, 12, 10, 9, 30, 0);
+    var json = Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", null, "call");
+    var o = parse (json);
+    assert (!o.has_member ("body"));
+    var props = o.get_array_member ("singleValueExtendedProperties");
+    assert (props.get_length () == 1);
+    assert (props.get_object_element (0).get_string_member ("value") == "call");
+    var untouched = parse (Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", "x"));
+    assert (!untouched.has_member ("singleValueExtendedProperties"));
+    assert (untouched.get_object_member ("body").get_string_member ("content") == "x");
+
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "k1", "subject": "Volo",
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T10:00:00.0000000", "timeZone": "UTC"},
+        "singleValueExtendedProperties": [
+            {"id": "String {45C4DC6C-2D77-46D4-8653-C1C4912C9493} Name LetterKind", "value": "travel"}
+        ]
+    }"""), "cal");
+    assert (e != null && e.kind == "travel");
+    var plain = Client.graph_event_from_json (parse ("""{
+        "id": "k2", "subject": "Volo",
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T10:00:00.0000000", "timeZone": "UTC"}
+    }"""), "cal");
+    assert (plain != null && plain.kind == "");
+}
+
 int main (string[] args) {
     Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
@@ -171,6 +200,7 @@ int main (string[] args) {
     Test.add_func ("/graph-json/null-members", test_null_members);
     Test.add_func ("/graph-json/folder", test_folder);
     Test.add_func ("/graph-json/event-utc", test_event_utc);
+    Test.add_func ("/graph-json/event-kind", test_event_kind_roundtrip);
     Test.add_func ("/graph-json/event-named-zone", test_event_named_zone);
     Test.add_func ("/graph-json/event-all-day-shifted", test_event_all_day_shifted);
     Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);

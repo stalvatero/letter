@@ -60,6 +60,8 @@ src/calendar-store.vala
 src/calendar-time.vala
 src/calendar-view.vala
 src/event-editor.vala
+src/event-kind.vala
+src/pim-journal.vala
 src/message-window.vala
 src/eml-viewer.vala
 src/dependency-page.vala

@@ -1478,3 +1478,30 @@ menubutton.has-update-badge > button:checked {
 .event-delete {
   color: var(--destructive-color);
 }
+
+.event-kind-button > button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 10px;
+}
+
+/* A kind guessed from the title: shown, but visibly not yet chosen. */
+.event-kind-button.suggested > button {
+  background: none;
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.25);
+}
+
+.event-kind-cell {
+  min-width: 84px;
+  border-radius: 8px;
+}
+
+.calendar-kind-icon {
+  opacity: 0.85;
+}
+
+/* Saved in Letter, not yet on the server. */
+.calendar-unsynced {
+  opacity: 0.6;
+}

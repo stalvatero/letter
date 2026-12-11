@@ -77,6 +77,8 @@ public class Mail.CalendarView : Adw.Bin {
         public string location = "";
         public string notes = "";
         public bool read_only;
+        /* EventKind id, "" for none. */
+        public string kind = "";
     }
 
     private class LocalCalendar : Object {
@@ -142,6 +144,9 @@ public class Mail.CalendarView : Adw.Bin {
     private HashTable<string, bool> hidden = new HashTable<string, bool> (str_hash, str_equal);
     private HashTable<string, string> color_overrides = new HashTable<string, string> (str_hash, str_equal);
     private Gtk.CssProvider color_css = new Gtk.CssProvider ();
+    private PimJournal? pending;
+    private uint flush_timer;
+    private bool flushing;
     private bool color_css_ready;
     private string color_css_text = "";
     /* Week view scroll, kept across repaints of the same week so a refresh
@@ -434,7 +439,15 @@ public class Mail.CalendarView : Adw.Bin {
      * calendar does not delay the mail. */
     public void sync_with_mail () {
         prepare_store ();
-        refresh_system.begin ();
+        sync_now.begin ();
+    }
+
+    /* Timer, F5, startup: send what waits, then read the server. */
+    private async void sync_now () {
+        journal ().wake ();
+        yield flush_pending ();
+        if (this.alive)
+            refresh_system.begin ();
     }
 
     public void set_accounts (GenericArray<Account> next) {
@@ -1272,7 +1285,7 @@ public class Mail.CalendarView : Adw.Bin {
             hexpand = true,
             valign = Gtk.Align.START,
         };
-        text.append (title);
+        text.append (with_kind_icon (event, title, 12));
         if (timed && height >= 40) {
             var when = new Gtk.Label ("%s – %s".printf (
                 event.start.format ("%H:%M"),
@@ -1307,6 +1320,7 @@ public class Mail.CalendarView : Adw.Bin {
         button.add_css_class ("flat");
         button.add_css_class ("calendar-block");
         paint_color (button, color_for (event.calendar_key), true);
+        mark_unsynced (button, event);
         button.clicked.connect (() => open_editor (event));
         return button;
     }
@@ -1488,6 +1502,32 @@ public class Mail.CalendarView : Adw.Bin {
             this.title_label.label = agenda_heading (current);
     }
 
+    /* Changes still on their way to Microsoft look a little faded. */
+    private void mark_unsynced (Gtk.Widget widget, EventItem event) {
+        if (!event.calendar_key.has_prefix ("graph|") || !is_unsynced (event))
+            return;
+        widget.add_css_class ("calendar-unsynced");
+        widget.tooltip_text = _("Not sent to Microsoft yet");
+    }
+
+    /* The event's kind icon in front of its title; the title alone when
+     * the event has no kind. */
+    private static Gtk.Widget with_kind_icon (EventItem event, Gtk.Widget title, int size) {
+        if (!EventKind.is_known (event.kind))
+            return title;
+        var line = new Gtk.Box (Gtk.Orientation.HORIZONTAL, size >= 16 ? 6 : 3) { hexpand = true };
+        var icon = new Gtk.Image.from_icon_name (EventKind.icon (event.kind)) {
+            pixel_size = size,
+            valign = Gtk.Align.START,
+            margin_top = size >= 16 ? 1 : 2,
+            tooltip_text = EventKind.label (event.kind),
+        };
+        icon.add_css_class ("calendar-kind-icon");
+        line.append (icon);
+        line.append (title);
+        return line;
+    }
+
     private Gtk.Widget event_pill (EventItem event) {
         var label = new Gtk.Label (event.title) {
             xalign = 0,
@@ -1496,12 +1536,13 @@ public class Mail.CalendarView : Adw.Bin {
         };
         label.add_css_class ("caption");
         var pill = new Gtk.Button () {
-            child = label,
+            child = with_kind_icon (event, label, 12),
             hexpand = true,
         };
         pill.add_css_class ("flat");
         pill.add_css_class ("calendar-pill");
         paint_color (pill, color_for (event.calendar_key), true);
+        mark_unsynced (pill, event);
         pill.clicked.connect (() => open_editor (event));
         return pill;
     }
@@ -1528,7 +1569,7 @@ public class Mail.CalendarView : Adw.Bin {
         place.add_css_class ("dim-label");
         place.add_css_class ("caption");
         var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
-        text.append (title);
+        text.append (with_kind_icon (event, title, 16));
         if (event.location.length > 0)
             text.append (place);
         var swatch = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
@@ -1548,6 +1589,7 @@ public class Mail.CalendarView : Adw.Bin {
         };
         button.add_css_class ("flat");
         button.add_css_class ("calendar-event");
+        mark_unsynced (button, event);
         button.clicked.connect (() => open_editor (event));
         return button;
     }
@@ -1671,13 +1713,16 @@ public class Mail.CalendarView : Adw.Bin {
         return list;
     }
 
+    /* Saving never waits for the network: Letter's copy changes now and the
+     * server gets it from the journal (right away when online, on the next
+     * sync otherwise). */
     internal async void save_editor (EventEditor editor) throws Error {
         var key = editor.calendar_key;
         var previous = editor.original_key;
         if (key.has_prefix ("local:")) {
             write_local_event (editor, key);
             if (previous.has_prefix ("graph|") && previous != key) {
-                yield delete_remote_event (previous, editor.event_id);
+                queue_remote_delete (previous, editor.event_id);
                 drop_remote_event (previous, editor.event_id);
             }
             else if (previous.has_prefix ("local:") && previous != key)
@@ -1686,34 +1731,280 @@ public class Mail.CalendarView : Adw.Bin {
             rebuild_timeline ();
             return;
         }
-        if (!key.has_prefix ("graph|"))
-            return;
         string account_id, calendar_id;
         if (!split_graph_key (key, out account_id, out calendar_id))
             return;
-        var same = previous == key;
-        var saved = yield push_remote_event (account_id, calendar_id, same ? editor.event_id : "", same, editor);
+        var same = previous == key && editor.event_id.length > 0;
+        var id = same ? editor.event_id : PimJournal.new_pending_id ();
+        var fields = new Json.Object ();
+        fields.set_string_member ("title", editor.event_title);
+        fields.set_int_member ("start", editor.starts.to_unix ());
+        fields.set_int_member ("end", editor.ends.to_unix ());
+        fields.set_boolean_member ("all_day", editor.all_day);
+        fields.set_string_member ("location", editor.place);
+        /* An update sends only what changed among the fields Letter reads in
+         * part: the body is a plain preview, and Outlook keeps the original. */
+        if (!same || editor.notes_text != editor.original_notes)
+            fields.set_string_member ("notes", editor.notes_text);
+        if ((!same && editor.kind.length > 0) || (same && editor.kind != editor.original_kind))
+            fields.set_string_member ("kind", editor.kind);
+        journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         if (previous.has_prefix ("local:"))
             remove_local_event (previous, editor.event_id);
         else if (previous.has_prefix ("graph|") && previous != key && editor.event_id.length > 0) {
-            yield delete_remote_event (previous, editor.event_id);
+            queue_remote_delete (previous, editor.event_id);
             drop_remote_event (previous, editor.event_id);
         }
-        remember_remote_event (editor, key, saved);
+        remember_remote_event (editor, key, id);
         save_local ();
         rebuild_timeline ();
+        schedule_flush ();
     }
 
     internal async void delete_editor (EventEditor editor) throws Error {
         if (editor.original_key.has_prefix ("graph|")) {
-            yield delete_remote_event (editor.original_key, editor.event_id);
+            queue_remote_delete (editor.original_key, editor.event_id);
             drop_remote_event (editor.original_key, editor.event_id);
             rebuild_timeline ();
+            schedule_flush ();
             return;
         }
         remove_local_event (editor.original_key, editor.event_id);
         save_local ();
         rebuild_timeline ();
+    }
+
+    private void queue_remote_delete (string key, string event_id) {
+        if (event_id.length == 0)
+            return;
+        string account_id, calendar_id;
+        if (!split_graph_key (key, out account_id, out calendar_id))
+            return;
+        journal ().enqueue_delete ("calendar", account_id, calendar_id, event_id);
+    }
+
+    /* ---------- pending changes ---------- */
+
+    private PimJournal journal () {
+        if (this.pending == null) {
+            this.pending = new PimJournal (
+                Path.build_filename (Environment.get_user_data_dir (), "letter", "calendar-pending.json"));
+            this.pending.load ();
+        }
+        return this.pending;
+    }
+
+    internal bool is_unsynced (EventItem event) {
+        if (PimJournal.is_pending_id (event.id))
+            return true;
+        string account_id, calendar_id;
+        if (!split_graph_key (event.calendar_key, out account_id, out calendar_id))
+            return false;
+        return journal ().has_item ("calendar", account_id, event.id);
+    }
+
+    /* A short pause first, so a quick series of edits goes as one request. */
+    private void schedule_flush () {
+        if (this.flush_timer != 0)
+            Source.remove (this.flush_timer);
+        this.flush_timer = Timeout.add_seconds (3, () => {
+            this.flush_timer = 0;
+            flush_pending.begin ();
+            return Source.REMOVE;
+        });
+    }
+
+    /* Send what is due, one change at a time. Network trouble leaves the
+     * change for later; a refusal from Microsoft drops it and brings the
+     * server's copy back. Returns when nothing more is due now. */
+    private async void flush_pending () {
+        if (this.flushing)
+            return;
+        this.flushing = true;
+        var pending = journal ();
+        var refused = new GenericArray<string> ();
+        while (this.alive) {
+            var op = pending.next_due (get_monotonic_time ());
+            if (op == null)
+                break;
+            var ident = identity_by_id (op.account_id);
+            if (ident == null) {
+                /* Account gone or not loaded yet: nothing to send it with. */
+                pending.defer (op, "no account", get_monotonic_time ());
+                continue;
+            }
+            pending.begin (op);
+            string? created = null;
+            Error? err = null;
+            SourceFunc resume = flush_pending.callback;
+            new Thread<void*> ("letter-calendar-push", () => {
+                try {
+                    created = push_op (ident, op);
+                } catch (Error e) {
+                    err = e;
+                }
+                Idle.add (() => {
+                    resume ();
+                    return Source.REMOVE;
+                });
+                return null;
+            });
+            yield;
+            if (err == null) {
+                if (created != null && created.length > 0 && op.is_create) {
+                    var old_id = op.item_id;
+                    pending.rekey ("calendar", op.account_id, old_id, created);
+                    rekey_remote_event (op.account_id, old_id, created);
+                }
+                pending.done (op);
+                continue;
+            }
+            var status = http_status (err.message);
+            if (op.action == "delete" && status == 404) {
+                pending.done (op);
+                continue;
+            }
+            if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
+                warning ("Calendar change refused (%u): %s", status, err.message);
+                refused.add (op.fields.has_member ("title") ? op.fields.get_string_member ("title") : "");
+                if (op.is_create)
+                    drop_remote_event_by_id (op.account_id, op.item_id);
+                pending.done (op);
+                continue;
+            }
+            debug ("Calendar change waits: %s", err.message);
+            pending.defer (op, err.message, get_monotonic_time ());
+        }
+        this.flushing = false;
+        if (refused.length > 0 && this.alive) {
+            var window = get_root () as Window;
+            if (refused.length == 1 && refused[0].length > 0)
+                window?.show_toast (_("Microsoft refused the change to “%s”; its calendar copy is shown again.").printf (refused[0]));
+            else
+                window?.show_toast (_("Microsoft refused some calendar changes; its copy is shown again."));
+            if (this.opened)
+                refresh_system.begin ();
+        }
+        if (this.opened)
+            rebuild_timeline ();
+    }
+
+    /* Runs on a worker thread. */
+    private static string? push_op (IdentityAccount ident, PimOp op) throws Error {
+        var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
+        var client = new LetterGraph.Client (token);
+        if (op.action == "delete") {
+            client.delete_calendar_event_sync (op.item_id, null);
+            return null;
+        }
+        var f = op.fields;
+        var all_day = f.has_member ("all_day") && f.get_boolean_member ("all_day");
+        return client.save_calendar_event_sync (
+            op.container_id,
+            op.is_create ? null : op.item_id,
+            !op.is_create,
+            f.has_member ("title") ? f.get_string_member ("title") : "",
+            new DateTime.from_unix_local (f.get_int_member ("start")),
+            new DateTime.from_unix_local (f.get_int_member ("end")),
+            all_day,
+            f.has_member ("location") ? f.get_string_member ("location") : "",
+            f.has_member ("notes") ? f.get_string_member ("notes") : null,
+            f.has_member ("kind") ? f.get_string_member ("kind") : null,
+            null
+        );
+    }
+
+    private static uint http_status (string message) {
+        var at = message.index_of (" HTTP ");
+        if (at < 0)
+            return 0;
+        uint64 code = 0;
+        if (!uint64.try_parse (message.substring (at + 6, 3), out code, null, 10))
+            return 0;
+        return (uint) code;
+    }
+
+    private void rekey_remote_event (string account_id, string old_id, string new_id) {
+        var prefix = "graph|%s|".printf (account_id);
+        /* A refresh during the create may already have brought the server
+         * copy: then the placeholder just goes. */
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            if (this.remote_events[i].id == new_id && this.remote_events[i].calendar_key.has_prefix (prefix)) {
+                drop_remote_event_by_id (account_id, old_id);
+                return;
+            }
+        }
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            var event = this.remote_events[i];
+            if (event.id == old_id && event.calendar_key.has_prefix (prefix)) {
+                event.id = new_id;
+                save_remote_cache ();
+                return;
+            }
+        }
+    }
+
+    private void drop_remote_event_by_id (string account_id, string id) {
+        var prefix = "graph|%s|".printf (account_id);
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            if (this.remote_events[i].id == id && this.remote_events[i].calendar_key.has_prefix (prefix)) {
+                this.remote_events.remove_index (i);
+                save_remote_cache ();
+                return;
+            }
+        }
+    }
+
+    /* Server data just arrived: lay the changes still waiting on top, so a
+     * refresh never undoes (or resurrects) what the user did. */
+    private void overlay_pending (GenericArray<EventItem> events, GenericArray<RemoteCalendar> calendars) {
+        var pending = journal ();
+        for (uint i = 0; i < pending.length; i++) {
+            var op = pending.get_op (i);
+            if (op.domain != "calendar")
+                continue;
+            var prefix = "graph|%s|".printf (op.account_id);
+            EventItem? found = null;
+            uint at = 0;
+            for (uint e = 0; e < events.length; e++) {
+                if (events[e].id == op.item_id && events[e].calendar_key.has_prefix (prefix)) {
+                    found = events[e];
+                    at = e;
+                    break;
+                }
+            }
+            if (op.action == "delete") {
+                if (found != null)
+                    events.remove_index (at);
+                continue;
+            }
+            var key = prefix + op.container_id;
+            if (found == null) {
+                found = new EventItem () { id = op.item_id };
+                events.add (found);
+            }
+            var f = op.fields;
+            found.calendar_key = key;
+            if (f.has_member ("title"))
+                found.title = f.get_string_member ("title");
+            if (f.has_member ("start"))
+                found.start = new DateTime.from_unix_local (f.get_int_member ("start"));
+            if (f.has_member ("end"))
+                found.end = new DateTime.from_unix_local (f.get_int_member ("end"));
+            if (f.has_member ("all_day"))
+                found.all_day = f.get_boolean_member ("all_day");
+            if (f.has_member ("location"))
+                found.location = f.get_string_member ("location");
+            if (f.has_member ("notes"))
+                found.notes = f.get_string_member ("notes");
+            if (f.has_member ("kind"))
+                found.kind = f.get_string_member ("kind");
+        }
+        /* Placeholders from an earlier session whose change is gone. */
+        for (int e = (int) events.length - 1; e >= 0; e--) {
+            if (PimJournal.is_pending_id (events[e].id) && !is_unsynced (events[e]))
+                events.remove_index (e);
+        }
     }
 
     internal void report_remote_error (Error e, bool saving) {
@@ -1961,6 +2252,7 @@ public class Mail.CalendarView : Adw.Bin {
         event.all_day = editor.all_day;
         event.location = editor.place;
         event.notes = editor.notes_text;
+        event.kind = editor.kind;
         event.calendar_key = key;
     }
 
@@ -1976,80 +2268,6 @@ public class Mail.CalendarView : Adw.Bin {
             local.events.remove_index (i);
             return;
         }
-    }
-
-    private async string push_remote_event (
-        string account_id,
-        string calendar_id,
-        string event_id,
-        bool same_calendar,
-        EventEditor editor
-    ) throws Error {
-        var ident = identity_by_id (account_id);
-        if (ident == null)
-            throw new IOError.NOT_FOUND (_("No calendar is available for this account."));
-        string? saved = null;
-        Error? err = null;
-        SourceFunc resume = push_remote_event.callback;
-        new Thread<void*> ("letter-calendar-save", () => {
-            try {
-                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
-                var client = new LetterGraph.Client (token);
-                saved = client.save_calendar_event_sync (
-                    calendar_id,
-                    event_id,
-                    same_calendar,
-                    editor.event_title,
-                    editor.starts,
-                    editor.ends,
-                    editor.all_day,
-                    editor.place,
-                    editor.notes_text,
-                    null
-                );
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                resume ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        if (err != null)
-            throw err;
-        return saved ?? "";
-    }
-
-    private async void delete_remote_event (string key, string event_id) throws Error {
-        if (event_id.length == 0)
-            return;
-        string account_id, calendar_id;
-        if (!split_graph_key (key, out account_id, out calendar_id))
-            return;
-        var ident = identity_by_id (account_id);
-        if (ident == null)
-            throw new IOError.NOT_FOUND (_("No calendar is available for this account."));
-        Error? err = null;
-        SourceFunc resume = delete_remote_event.callback;
-        new Thread<void*> ("letter-calendar-delete", () => {
-            try {
-                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
-                var client = new LetterGraph.Client (token);
-                client.delete_calendar_event_sync (event_id, null);
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                resume ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        if (err != null)
-            throw err;
     }
 
     private void remember_remote_event (EventEditor editor, string key, string id) {
@@ -2076,6 +2294,7 @@ public class Mail.CalendarView : Adw.Bin {
         event.all_day = editor.all_day;
         event.location = editor.place;
         event.notes = editor.notes_text;
+        event.kind = editor.kind;
         event.read_only = false;
         save_remote_cache ();
     }
@@ -2233,6 +2452,7 @@ public class Mail.CalendarView : Adw.Bin {
                 all_day = hit.all_day,
                 location = hit.location,
                 notes = hit.notes,
+                kind = EventKind.is_known (hit.kind) ? hit.kind : "",
                 read_only = !calendar.can_edit,
             });
         }
@@ -2258,6 +2478,7 @@ public class Mail.CalendarView : Adw.Bin {
             merged_cals.add (remote_cals[i]);
         for (uint i = 0; i < remote.length; i++)
             merged_events.add (remote[i]);
+        overlay_pending (merged_events, merged_cals);
         if (fetched_ids.length > 0)
             this.covered_day = cover;
         this.system_events = new GenericArray<EventItem> ();
@@ -2290,9 +2511,9 @@ public class Mail.CalendarView : Adw.Bin {
         }
         for (uint i = 0; i < events.length; i++) {
             var e = events[i];
-            sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d\n", e.calendar_key, e.id, e.title,
+            sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d|%s\n", e.calendar_key, e.id, e.title,
                 e.start.to_unix ().to_string (), e.end.to_unix ().to_string (), (int) e.all_day,
-                e.location, e.notes, (int) e.read_only);
+                e.location, e.notes, (int) e.read_only, e.kind);
         }
         return Checksum.compute_for_string (ChecksumType.SHA1, sig.str);
     }
@@ -2339,6 +2560,7 @@ public class Mail.CalendarView : Adw.Bin {
                             all_day = event_obj.has_member ("all_day") && event_obj.get_boolean_member ("all_day"),
                             location = json_string (event_obj, "location"),
                             notes = json_string (event_obj, "notes"),
+                            kind = json_string (event_obj, "kind"),
                         };
                         if (item.id.length == 0 || !read_when (event_obj, item))
                             continue;
@@ -2381,6 +2603,8 @@ public class Mail.CalendarView : Adw.Bin {
                 write_when (event_obj, event);
                 event_obj.set_string_member ("location", event.location);
                 event_obj.set_string_member ("notes", event.notes);
+                if (event.kind.length > 0)
+                    event_obj.set_string_member ("kind", event.kind);
                 events.add_object_element (event_obj);
             }
             obj.set_array_member ("events", events);
@@ -2457,6 +2681,7 @@ public class Mail.CalendarView : Adw.Bin {
                         all_day = o.has_member ("all_day") && o.get_boolean_member ("all_day"),
                         location = json_string (o, "location"),
                         notes = json_string (o, "notes"),
+                        kind = json_string (o, "kind"),
                         read_only = o.has_member ("read_only") && o.get_boolean_member ("read_only"),
                     };
                     if (read_when (o, item))
@@ -2494,6 +2719,8 @@ public class Mail.CalendarView : Adw.Bin {
             write_when (o, event);
             o.set_string_member ("location", event.location);
             o.set_string_member ("notes", event.notes);
+            if (event.kind.length > 0)
+                o.set_string_member ("kind", event.kind);
             o.set_boolean_member ("read_only", event.read_only);
             events.add_object_element (o);
         }

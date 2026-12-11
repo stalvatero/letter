@@ -12,6 +12,10 @@ internal class Mail.EventEditor : Adw.Dialog {
     public bool all_day;
     public string place = "";
     public string notes_text = "";
+    /* EventKind id ("" none) and what the event had when opened. */
+    public string kind = "";
+    public string original_kind = "";
+    public string original_notes = "";
 
     private unowned CalendarView owner;
     private bool read_only;
@@ -23,6 +27,17 @@ internal class Mail.EventEditor : Adw.Dialog {
     private bool syncing;
 
     private Gtk.Entry title_entry;
+    private Gtk.MenuButton kind_button;
+    private Gtk.Image kind_image;
+    private Gtk.Popover kind_popover;
+    /* The kind came from the user (or the saved event), not a guess. */
+    private bool kind_chosen;
+    /* Kind defaults (length, all day) only shape new events whose length
+     * the user has not set by hand. */
+    private bool is_new;
+    private bool length_touched;
+    private bool applying_kind;
+    private bool all_day_from_kind;
     private Gtk.MenuButton calendar_button;
     private Gtk.DrawingArea calendar_dot;
     private Gtk.Label calendar_name;
@@ -55,12 +70,17 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.event_title = event.title;
             this.place = event.location;
             this.notes_text = event.notes;
+            this.original_notes = event.notes;
+            this.kind = EventKind.is_known (event.kind) ? event.kind : "";
+            this.original_kind = this.kind;
+            this.kind_chosen = this.kind.length > 0;
             this.calendar_key = event.calendar_key;
             this.original_key = event.calendar_key;
             this.all_day = event.all_day;
             this.start = event.start;
             this.end = event.all_day ? day_of (event.end).add_days (1) : event.end;
         } else {
+            this.is_new = true;
             this.start = slot ?? suggested_start ();
             this.end = this.start.add_hours (1);
         }
@@ -182,8 +202,15 @@ internal class Mail.EventEditor : Adw.Dialog {
             hexpand = true,
         };
         this.title_entry.add_css_class ("event-title-entry");
-        this.title_entry.changed.connect (sync_validity);
-        box.append (this.title_entry);
+        this.title_entry.changed.connect (() => {
+            sync_validity ();
+            if (!this.kind_chosen && !this.read_only)
+                set_kind (EventKind.suggest (this.title_entry.text), false);
+        });
+        var title_row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        title_row.append (build_kind_button ());
+        title_row.append (this.title_entry);
+        box.append (title_row);
 
         this.calendar_dot = new Gtk.DrawingArea () {
             content_width = 10,
@@ -260,6 +287,112 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.calendar_button.add_css_class ("event-calendar-chip");
         box.append (this.calendar_button);
         return box;
+    }
+
+    /* Kind picker: a square button holding the kind's icon, opening a grid
+     * of the twelve kinds plus None. */
+    private Gtk.Widget build_kind_button () {
+        this.kind_image = new Gtk.Image () { pixel_size = 24 };
+        var grid = new Gtk.Grid () {
+            column_spacing = 4,
+            row_spacing = 4,
+            column_homogeneous = true,
+            margin_top = 6,
+            margin_bottom = 6,
+            margin_start = 6,
+            margin_end = 6,
+        };
+        string[] ids = {};
+        foreach (var id in EventKind.IDS)
+            ids += id;
+        ids += "";
+        for (int i = 0; i < ids.length; i++) {
+            var id = ids[i];
+            var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
+                margin_top = 6,
+                margin_bottom = 6,
+            };
+            cell.append (new Gtk.Image.from_icon_name (EventKind.icon (id)) { pixel_size = 24 });
+            var name = new Gtk.Label (EventKind.label (id)) {
+                ellipsize = Pango.EllipsizeMode.END,
+                max_width_chars = 12,
+            };
+            name.add_css_class ("caption");
+            cell.append (name);
+            var pick = new Gtk.Button () { child = cell, tooltip_text = EventKind.label (id) };
+            pick.add_css_class ("flat");
+            pick.add_css_class ("event-kind-cell");
+            pick.clicked.connect (() => {
+                this.kind_popover.popdown ();
+                set_kind (id, true);
+            });
+            /* None sits alone on the last row, centred. */
+            if (id.length == 0)
+                grid.attach (pick, 1, i / 4, 2, 1);
+            else
+                grid.attach (pick, i % 4, i / 4);
+        }
+        this.kind_popover = new Gtk.Popover () { child = grid };
+        this.kind_button = new Gtk.MenuButton () {
+            child = this.kind_image,
+            popover = this.kind_popover,
+            valign = Gtk.Align.CENTER,
+            always_show_arrow = false,
+        };
+        this.kind_button.add_css_class ("event-kind-button");
+        sync_kind ();
+        return this.kind_button;
+    }
+
+    private void set_kind (string id, bool chosen) {
+        if (chosen)
+            this.kind_chosen = true;
+        var changed = id != this.kind;
+        this.kind = id;
+        sync_kind ();
+        if (changed || chosen)
+            apply_kind_defaults ();
+    }
+
+    private void sync_kind () {
+        if (this.kind_image == null)
+            return;
+        this.kind_image.icon_name = EventKind.icon (this.kind);
+        if (this.kind.length == 0) {
+            this.kind_button.tooltip_text = _("Choose a kind");
+            this.kind_button.remove_css_class ("suggested");
+            this.kind_image.add_css_class ("dim-label");
+        } else {
+            this.kind_image.remove_css_class ("dim-label");
+            this.kind_button.tooltip_text = this.kind_chosen
+                ? EventKind.label (this.kind)
+                : _("%s (suggested from the title)").printf (EventKind.label (this.kind));
+            if (this.kind_chosen)
+                this.kind_button.remove_css_class ("suggested");
+            else
+                this.kind_button.add_css_class ("suggested");
+        }
+    }
+
+    private void apply_kind_defaults () {
+        if (!this.is_new || this.length_touched || this.read_only)
+            return;
+        this.applying_kind = true;
+        if (EventKind.default_all_day (this.kind)) {
+            if (!this.all_day) {
+                toggle_all_day (true);
+                this.all_day_from_kind = true;
+            }
+        } else {
+            if (this.all_day && this.all_day_from_kind) {
+                toggle_all_day (false);
+                this.all_day_from_kind = false;
+            }
+            var minutes = EventKind.default_minutes (this.kind);
+            if (!this.all_day)
+                set_end_to (this.start.add_minutes (minutes > 0 ? minutes : 60));
+        }
+        this.applying_kind = false;
     }
 
     private Gtk.Widget build_when () {
@@ -460,6 +593,8 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private void set_end_to (DateTime moved) {
+        if (!this.applying_kind)
+            this.length_touched = true;
         if (moved.compare (this.start) <= 0) {
             /* Ending before the start drags the start along. */
             var length = this.end.to_unix () - this.start.to_unix ();
@@ -475,6 +610,10 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private void toggle_all_day (bool on) {
+        if (!this.applying_kind) {
+            this.length_touched = true;
+            this.all_day_from_kind = false;
+        }
         this.all_day = on;
         if (on) {
             var first = day_of (this.start);
@@ -576,6 +715,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             return;
         this.title_entry.editable = false;
         this.calendar_button.sensitive = false;
+        this.kind_button.sensitive = false;
         this.start_date_button.sensitive = false;
         this.end_date_button.sensitive = false;
         this.start_field.sensitive = false;

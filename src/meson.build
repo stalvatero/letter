@@ -105,6 +105,8 @@ mail_sources = files(
   'collected-addresses-dialog.vala',
   'calendar-store.vala',
   'calendar-time.vala',
+  'event-kind.vala',
+  'pim-journal.vala',
   'calendar-view.vala',
   'event-editor.vala',
   'invitation-bar.vala',

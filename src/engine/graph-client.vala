@@ -175,9 +175,15 @@ public class LetterGraph.GraphEvent : Object {
     public bool all_day;
     public string location = "";
     public string notes = "";
+    /* Letter event kind (EventKind id), "" when none. */
+    public string kind = "";
 }
 
 public class LetterGraph.Client : Object {
+    /* Letter's private event property: the event kind. Outlook keeps it
+     * with the event and never shows it; only Calendars.ReadWrite needed. */
+    internal const string KIND_PROPERTY = "String {45c4dc6c-2d77-46d4-8653-c1c4912c9493} Name LetterKind";
+
     private Soup.Session session;
     private string access_token;
 
@@ -613,10 +619,11 @@ public class LetterGraph.Client : Object {
         GenericArray<GraphEvent> into,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled".printf (
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled&$expand=%s".printf (
             Uri.escape_string (calendar_id, null, false),
             Uri.escape_string (start_iso, null, false),
-            Uri.escape_string (end_iso, null, false)
+            Uri.escape_string (end_iso, null, false),
+            Uri.escape_string ("singleValueExtendedProperties($filter=id eq '%s')".printf (KIND_PROPERTY), null, false)
         );
         var pages = 0;
         while (url != null && pages < 30) {
@@ -650,10 +657,11 @@ public class LetterGraph.Client : Object {
         DateTime end,
         bool all_day,
         string location,
-        string notes,
+        string? notes,
+        string? kind,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        var body = calendar_event_json (title, start, end, all_day, location, notes);
+        var body = calendar_event_json (title, start, end, all_day, location, notes, kind);
         if (same_calendar && event_id != null && event_id.length > 0) {
             var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
                 Uri.escape_string (event_id, null, false)
@@ -736,7 +744,25 @@ public class LetterGraph.Client : Object {
             all_day = all_day,
             location = place,
             notes = (string_member_or_null (o, "bodyPreview") ?? "").strip (),
+            kind = extended_value (o, KIND_PROPERTY),
         };
+    }
+
+    private static string extended_value (Json.Object o, string property) {
+        if (!o.has_member ("singleValueExtendedProperties"))
+            return "";
+        var node = o.get_member ("singleValueExtendedProperties");
+        if (node == null || node.get_node_type () != Json.NodeType.ARRAY)
+            return "";
+        var wanted = property.casefold ();
+        foreach (var item in node.get_array ().get_elements ()) {
+            if (item.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var entry = item.get_object ();
+            if ((string_member_or_null (entry, "id") ?? "").casefold () == wanted)
+                return (string_member_or_null (entry, "value") ?? "").strip ();
+        }
+        return "";
     }
 
     internal static string calendar_event_json (
@@ -745,7 +771,8 @@ public class LetterGraph.Client : Object {
         DateTime end,
         bool all_day,
         string location,
-        string notes
+        string? notes,
+        string? kind = null
     ) {
         var start_o = new Json.Object ();
         var end_o = new Json.Object ();
@@ -768,16 +795,29 @@ public class LetterGraph.Client : Object {
         }
         var place = new Json.Object ();
         place.set_string_member ("displayName", location);
-        var body = new Json.Object ();
-        body.set_string_member ("contentType", "text");
-        body.set_string_member ("content", notes);
         var root = new Json.Object ();
         root.set_string_member ("subject", title);
         root.set_boolean_member ("isAllDay", all_day);
         root.set_object_member ("start", start_o);
         root.set_object_member ("end", end_o);
         root.set_object_member ("location", place);
-        root.set_object_member ("body", body);
+        /* null notes: leave the body alone. Letter only reads a plain
+         * preview, so writing it back would flatten Outlook's rich text. */
+        if (notes != null) {
+            var body = new Json.Object ();
+            body.set_string_member ("contentType", "text");
+            body.set_string_member ("content", notes);
+            root.set_object_member ("body", body);
+        }
+        /* null kind: leave it alone; "" clears it. */
+        if (kind != null) {
+            var prop = new Json.Object ();
+            prop.set_string_member ("id", KIND_PROPERTY);
+            prop.set_string_member ("value", kind);
+            var props = new Json.Array ();
+            props.add_object_element (prop);
+            root.set_array_member ("singleValueExtendedProperties", props);
+        }
         var generator = new Json.Generator ();
         var node = new Json.Node (Json.NodeType.OBJECT);
         node.set_object (root);
