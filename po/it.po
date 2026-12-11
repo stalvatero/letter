@@ -4970,3 +4970,106 @@ msgstr "Tra 30 minuti"
 
 msgid "In 1 hour"
 msgstr "Tra 1 ora"
+
+msgid "Calendar reminders"
+msgstr "Promemoria del calendario"
+
+msgid "Event reminders"
+msgstr "Promemoria degli eventi"
+
+msgid "Alerts before calendar events, with View and Snooze. They stay until you act if the desktop allows it."
+msgstr "Avvisi prima degli eventi del calendario, con Visualizza e Posponi. Restano finché non intervieni, se il desktop lo consente."
+
+msgid "Alarm"
+msgstr "Sveglia"
+
+msgid "Played with event reminders."
+msgstr "Riprodotto con i promemoria degli eventi."
+
+msgid "Every day"
+msgstr "Ogni giorno"
+
+msgid "Every weekday (Monday to Friday)"
+msgstr "Ogni giorno feriale (dal lunedì al venerdì)"
+
+#, c-format
+msgid "Every week on %s"
+msgstr "Ogni %s"
+
+#, c-format
+msgid "Every 2 weeks on %s"
+msgstr "Ogni 2 settimane, il %s"
+
+#, c-format
+msgid "Every month on day %d"
+msgstr "Ogni mese il giorno %d"
+
+#, c-format
+msgid "Every year on %s"
+msgstr "Ogni anno il %s"
+
+msgid "Custom repeat"
+msgstr "Ripetizione personalizzata"
+
+msgid "Custom repeat (set in Outlook)"
+msgstr "Ripetizione personalizzata (impostata in Outlook)"
+
+msgid "Repeat"
+msgstr "Ripeti"
+
+msgid "No end"
+msgstr "Senza fine"
+
+msgid "Last day of the series"
+msgstr "Ultimo giorno della serie"
+
+msgid "Until"
+msgstr "Fino al"
+
+msgid "Does not repeat"
+msgstr "Non si ripete"
+
+msgid "A repeating event stays in its calendar"
+msgstr "Un evento ricorrente resta nel suo calendario"
+
+msgid "Delete a repeating event"
+msgstr "Elimina un evento ricorrente"
+
+msgid "Change a repeating event"
+msgstr "Modifica un evento ricorrente"
+
+msgid "Delete only this occurrence, or every event in the series?"
+msgstr "Eliminare solo questa occorrenza o tutti gli eventi della serie?"
+
+msgid "Apply the changes to this occurrence only, or to every event in the series?"
+msgstr "Applicare le modifiche solo a questa occorrenza o a tutti gli eventi della serie?"
+
+msgid "Delete all"
+msgstr "Elimina tutti"
+
+msgid "All events"
+msgstr "Tutti gli eventi"
+
+msgid "Delete this one"
+msgstr "Elimina questo"
+
+msgid "This event"
+msgstr "Questo evento"
+
+msgid "Desktop alerts for calendar events."
+msgstr "Avvisi desktop per gli eventi del calendario."
+
+msgid "Repeating event"
+msgstr "Evento ricorrente"
+
+msgid "Delete only this occurrence, or this one and all the following?"
+msgstr "Eliminare solo questa occorrenza o anche tutte quelle successive?"
+
+msgid "Apply the changes to this occurrence only, or to this one and all the following? Earlier events stay as they are."
+msgstr "Applicare le modifiche solo a questa occorrenza o anche a tutte quelle successive? Gli eventi precedenti restano invariati."
+
+msgid "Delete all future events"
+msgstr "Elimina tutti gli eventi futuri"
+
+msgid "All future events"
+msgstr "Tutti gli eventi futuri"

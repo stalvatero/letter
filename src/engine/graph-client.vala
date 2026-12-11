@@ -181,6 +181,18 @@ public class LetterGraph.GraphEvent : Object {
     public int reminder = -1;
     /* Graph showAs: free, tentative, busy, oof, workingElsewhere. */
     public string show_as = "busy";
+    /* The series this occurrence belongs to, "" for a single event. */
+    public string series_id = "";
+}
+
+/* A recurring series as Outlook stores it: the rule and the first event. */
+public class LetterGraph.GraphSeries : Object {
+    public string id = "";
+    /* patternedRecurrence, as JSON text. */
+    public string recurrence = "";
+    public int64 start_unix;
+    public int64 end_unix;
+    public bool all_day;
 }
 
 public class LetterGraph.Client : Object {
@@ -623,7 +635,7 @@ public class LetterGraph.Client : Object {
         GenericArray<GraphEvent> into,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs&$expand=%s".printf (
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs,type,seriesMasterId&$expand=%s".printf (
             Uri.escape_string (calendar_id, null, false),
             Uri.escape_string (start_iso, null, false),
             Uri.escape_string (end_iso, null, false),
@@ -649,6 +661,86 @@ public class LetterGraph.Client : Object {
     }
 
     /**
+     * The series behind occurrences seen in a calendar view: their rule and
+     * first event. One filtered list per calendar; a mailbox that refuses
+     * the filter is asked series by series.
+     */
+    public void list_series_sync (
+        string calendar_id,
+        GenericArray<string> wanted,
+        GenericArray<GraphSeries> into,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        if (wanted.length == 0)
+            return;
+        var select = "id,recurrence,start,end,isAllDay";
+        try {
+            string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/events?$filter=%s&$select=%s&$top=100".printf (
+                Uri.escape_string (calendar_id, null, false),
+                Uri.escape_string ("type eq 'seriesMaster'", null, false),
+                select
+            );
+            var pages = 0;
+            while (url != null && pages < 20) {
+                var obj = get_json_sync_prefer (url, calendar_prefer (), cancellable);
+                pages++;
+                if (obj.has_member ("value")) {
+                    foreach (var node in obj.get_array_member ("value").get_elements ()) {
+                        if (node.get_node_type () != Json.NodeType.OBJECT)
+                            continue;
+                        var hit = graph_series_from_json (node.get_object ());
+                        if (hit != null)
+                            into.add (hit);
+                    }
+                }
+                url = string_member_or_null (obj, "@odata.nextLink");
+            }
+            return;
+        } catch (Error e) {
+            if (e is IOError.CANCELLED)
+                throw e;
+            debug ("Series list filter refused, one by one: %s", e.message);
+        }
+        for (uint i = 0; i < wanted.length && i < 50; i++) {
+            var url = "https://graph.microsoft.com/v1.0/me/events/%s?$select=%s".printf (
+                Uri.escape_string (wanted[i], null, false),
+                select
+            );
+            try {
+                var hit = graph_series_from_json (get_json_sync_prefer (url, calendar_prefer (), cancellable));
+                if (hit != null)
+                    into.add (hit);
+            } catch (Error e) {
+                if (e is IOError.CANCELLED)
+                    throw e;
+                warning ("Series “%s”: %s", wanted[i], e.message);
+            }
+        }
+    }
+
+    internal static GraphSeries? graph_series_from_json (Json.Object o) {
+        var id = string_member_or_null (o, "id") ?? "";
+        if (id.length == 0 || !o.has_member ("recurrence") || o.get_member ("recurrence").get_node_type () != Json.NodeType.OBJECT)
+            return null;
+        var all_day = bool_member (o, "isAllDay", false);
+        var start = graph_clock (o, "start", all_day);
+        var end = graph_clock (o, "end", all_day);
+        if (start == null || end == null)
+            return null;
+        if (all_day)
+            end = end.add_minutes (-1);
+        var generator = new Json.Generator ();
+        generator.set_root (o.get_member ("recurrence"));
+        return new GraphSeries () {
+            id = id,
+            recurrence = generator.to_data (null),
+            start_unix = start.to_unix (),
+            end_unix = end.to_unix (),
+            all_day = all_day,
+        };
+    }
+
+    /**
      * Create or update one event. same_calendar patches the existing id;
      * a different calendar creates a new event (caller deletes the old one).
      */
@@ -657,17 +749,19 @@ public class LetterGraph.Client : Object {
         string? event_id,
         bool same_calendar,
         string title,
-        DateTime start,
-        DateTime end,
+        DateTime? start,
+        DateTime? end,
         bool all_day,
         string location,
         string? notes,
         string? kind,
         int? reminder,
         string? show_as,
+        string? recurrence = null,
+        bool wall_clock = false,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        var body = calendar_event_json (title, start, end, all_day, location, notes, kind, reminder, show_as);
+        var body = calendar_event_json (title, start, end, all_day, location, notes, kind, reminder, show_as, recurrence, wall_clock);
         if (same_calendar && event_id != null && event_id.length > 0) {
             var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
                 Uri.escape_string (event_id, null, false)
@@ -755,6 +849,7 @@ public class LetterGraph.Client : Object {
                 && o.get_member ("reminderMinutesBeforeStart").get_value_type () == typeof (int64)
                 ? (int) o.get_int_member ("reminderMinutesBeforeStart").clamp (0, 60 * 24 * 60) : -1,
             show_as = string_member_or_null (o, "showAs") ?? "busy",
+            series_id = string_member_or_null (o, "seriesMasterId") ?? "",
         };
     }
 
@@ -775,17 +870,59 @@ public class LetterGraph.Client : Object {
         return "";
     }
 
+    /* start null: leave the times alone. recurrence null leaves the rule
+     * alone, "" makes the event single, else a patternedRecurrence (JSON).
+     * wall_clock: timed series go out in the local zone, so occurrences keep
+     * their hour across daylight saving changes. */
     internal static string calendar_event_json (
         string title,
-        DateTime start,
-        DateTime end,
+        DateTime? start,
+        DateTime? end,
         bool all_day,
         string location,
         string? notes,
         string? kind = null,
         int? reminder = null,
-        string? show_as = null
+        string? show_as = null,
+        string? recurrence = null,
+        bool wall_clock = false
     ) {
+        var root = new Json.Object ();
+        if (start != null && end != null)
+            write_times (root, start, end, all_day, wall_clock);
+        var place = new Json.Object ();
+        place.set_string_member ("displayName", location);
+        root.set_string_member ("subject", title);
+        root.set_object_member ("location", place);
+        if (recurrence != null) {
+            Json.Node? rule = null;
+            if (recurrence.length > 0) {
+                try {
+                    var parser = new Json.Parser ();
+                    parser.load_from_data (recurrence);
+                    rule = parser.get_root ().copy ();
+                } catch (Error e) {
+                    warning ("Recurrence: %s", e.message);
+                }
+            }
+            if (rule != null)
+                root.set_member ("recurrence", rule);
+            else if (recurrence.length == 0)
+                root.set_null_member ("recurrence");
+        }
+        return finish_event_json (root, notes, kind, reminder, show_as);
+    }
+
+    /* The zone Outlook should use for a series: its own name when known. */
+    public static string series_zone () {
+        var zone = outlook_timezone ();
+        if (zone != "UTC")
+            return zone;
+        var id = new DateTime.now_local ().get_timezone ().get_identifier ();
+        return id.length > 0 ? id : "UTC";
+    }
+
+    private static void write_times (Json.Object root, DateTime start, DateTime end, bool all_day, bool wall_clock) {
         var start_o = new Json.Object ();
         var end_o = new Json.Object ();
         if (all_day) {
@@ -797,6 +934,12 @@ public class LetterGraph.Client : Object {
             end_o.set_string_member ("dateTime", exclusive.format ("%Y-%m-%dT00:00:00"));
             start_o.set_string_member ("timeZone", zone);
             end_o.set_string_member ("timeZone", zone);
+        } else if (wall_clock) {
+            var zone = series_zone ();
+            start_o.set_string_member ("dateTime", start.format ("%Y-%m-%dT%H:%M:%S"));
+            end_o.set_string_member ("dateTime", end.format ("%Y-%m-%dT%H:%M:%S"));
+            start_o.set_string_member ("timeZone", zone);
+            end_o.set_string_member ("timeZone", zone);
         } else {
             /* Timed events go out in UTC: exact whatever the local zone, and
              * Outlook shows them in each reader's own zone. */
@@ -805,14 +948,12 @@ public class LetterGraph.Client : Object {
             start_o.set_string_member ("timeZone", "UTC");
             end_o.set_string_member ("timeZone", "UTC");
         }
-        var place = new Json.Object ();
-        place.set_string_member ("displayName", location);
-        var root = new Json.Object ();
-        root.set_string_member ("subject", title);
         root.set_boolean_member ("isAllDay", all_day);
         root.set_object_member ("start", start_o);
         root.set_object_member ("end", end_o);
-        root.set_object_member ("location", place);
+    }
+
+    private static string finish_event_json (Json.Object root, string? notes, string? kind, int? reminder, string? show_as) {
         /* null notes: leave the body alone. Letter only reads a plain
          * preview, so writing it back would flatten Outlook's rich text. */
         if (notes != null) {

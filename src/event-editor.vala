@@ -21,6 +21,17 @@ internal class Mail.EventEditor : Adw.Dialog {
     public int original_reminder = -1;
     public string show_as = "busy";
     public string original_show_as = "busy";
+    /* How it repeats (null: once) and how it did when opened. */
+    public Recurrence? recurrence;
+    public Recurrence? original_recurrence;
+    /* Opened on an occurrence of a series: the series and the occurrence. */
+    public string series_id = "";
+    public DateTime? occurrence_start;
+    public DateTime? occurrence_end;
+    public int64 series_start;
+    public int64 series_end;
+    /* For an occurrence: "single" (this event) or "series" (all). */
+    public string scope = "";
 
     private unowned CalendarView owner;
     private bool read_only;
@@ -48,6 +59,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.DropDown reminder_drop;
     private Gtk.DropDown show_as_drop;
     private int[] reminder_values = {};
+    private Gtk.DropDown repeat_drop;
+    private string[] repeat_ids = {};
+    private Gtk.MenuButton until_button;
+    private Gtk.Calendar until_calendar;
+    private Gtk.Box until_box;
     private Gtk.MenuButton calendar_button;
     private Gtk.DrawingArea calendar_dot;
     private Gtk.Label calendar_name;
@@ -88,6 +104,13 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.original_reminder = event.reminder;
             this.show_as = event.show_as;
             this.original_show_as = event.show_as;
+            this.recurrence = event.recurrence != null ? event.recurrence.copy () : null;
+            this.original_recurrence = event.recurrence;
+            this.series_id = event.series_id;
+            this.occurrence_start = event.start;
+            this.occurrence_end = event.end;
+            this.series_start = event.series_start;
+            this.series_end = event.series_end;
             this.calendar_key = event.calendar_key;
             this.original_key = event.calendar_key;
             this.all_day = event.all_day;
@@ -176,6 +199,13 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private void confirm_delete (Gtk.Button remove) {
+        if (this.series_id.length > 0) {
+            ask_scope (true, (scope) => {
+                this.scope = scope;
+                run_delete (remove);
+            });
+            return;
+        }
         var title_text = this.title_entry.text.strip ();
         var alert = new Adw.AlertDialog (
             _("Delete this event?"),
@@ -189,22 +219,25 @@ internal class Mail.EventEditor : Adw.Dialog {
         alert.default_response = "cancel";
         alert.close_response = "cancel";
         alert.response.connect ((response) => {
-            if (response != "delete")
-                return;
-            remove.sensitive = false;
-            this.save_button.sensitive = false;
-            this.owner.delete_editor.begin (this, (obj, res) => {
-                try {
-                    this.owner.delete_editor.end (res);
-                    this.close ();
-                } catch (Error e) {
-                    remove.sensitive = true;
-                    sync_validity ();
-                    this.owner.report_remote_error (e, false);
-                }
-            });
+            if (response == "delete")
+                run_delete (remove);
         });
         alert.present (this);
+    }
+
+    private void run_delete (Gtk.Button remove) {
+        remove.sensitive = false;
+        this.save_button.sensitive = false;
+        this.owner.delete_editor.begin (this, (obj, res) => {
+            try {
+                this.owner.delete_editor.end (res);
+                this.close ();
+            } catch (Error e) {
+                remove.sensitive = true;
+                sync_validity ();
+                this.owner.report_remote_error (e, false);
+            }
+        });
     }
 
     /* ---------- sections ---------- */
@@ -549,6 +582,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.conflict_box.append (this.conflict_label);
         card.append (this.conflict_box);
         card.append (build_options ());
+        card.append (build_repeat ());
 
         return titled (_("When"), card);
     }
@@ -603,6 +637,139 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private const string[] SHOW_AS = { "free", "tentative", "busy", "oof", "workingElsewhere" };
+
+    /* Repeat rule and its last day. */
+    private Gtk.Widget build_repeat () {
+        this.repeat_drop = new Gtk.DropDown (null, null) {
+            tooltip_text = _("Repeat"),
+        };
+        this.repeat_drop.notify["selected"].connect (() => {
+            if (this.syncing)
+                return;
+            var index = (int) this.repeat_drop.selected;
+            if (index < 0 || index >= this.repeat_ids.length)
+                return;
+            var id = this.repeat_ids[index];
+            var current = this.recurrence != null ? this.recurrence.choice_id () : "";
+            if (id == current)
+                return;
+            if (id == "") {
+                this.recurrence = null;
+            } else if (id != "custom") {
+                var until = this.recurrence != null ? this.recurrence.until : "";
+                this.recurrence = new Recurrence.choice (id);
+                this.recurrence.until = until;
+            }
+            /* Never swap the list from inside its own selection: GTK
+             * re-selects and the two chased each other forever. */
+            sync_until ();
+        });
+        this.until_calendar = new Gtk.Calendar ();
+        this.until_calendar.day_selected.connect (() => {
+            if (this.syncing || this.recurrence == null)
+                return;
+            var picked = this.until_calendar.get_date ();
+            this.recurrence.until = picked.format ("%Y-%m-%d");
+            this.until_button.popover.popdown ();
+            sync_until ();
+        });
+        var no_end = new Gtk.Button.with_label (_("No end")) {
+            margin_top = 6,
+        };
+        no_end.add_css_class ("flat");
+        no_end.clicked.connect (() => {
+            if (this.recurrence != null)
+                this.recurrence.until = "";
+            this.until_button.popover.popdown ();
+            sync_until ();
+        });
+        var pop_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+        pop_box.append (this.until_calendar);
+        pop_box.append (no_end);
+        this.until_button = new Gtk.MenuButton () {
+            popover = new Gtk.Popover () { child = pop_box },
+            always_show_arrow = false,
+            tooltip_text = _("Last day of the series"),
+        };
+        this.until_button.add_css_class ("event-date-button");
+        this.until_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        this.until_box.append (field_caption (_("Until")));
+        this.until_box.append (this.until_button);
+
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        row.add_css_class ("event-options");
+        var icon = new Gtk.Image.from_icon_name ("letter-event-repeat-symbolic") {
+            tooltip_text = _("Repeat"),
+        };
+        icon.add_css_class ("dim-label");
+        row.append (icon);
+        row.append (this.repeat_drop);
+        row.append (new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { hexpand = true });
+        row.append (this.until_box);
+        return row;
+    }
+
+    private string repeat_labels_for = "";
+
+    /* Labels follow the start day ("every week on Thursday"); the list is
+     * rebuilt only when they change. */
+    private void sync_repeat () {
+        if (this.repeat_drop == null)
+            return;
+        var was = this.syncing;
+        this.syncing = true;
+        var current_id = this.recurrence != null ? this.recurrence.choice_id () : "";
+        var labels_key = this.start.format ("%Y-%m-%d") + "|" + (current_id == "custom" ? this.recurrence.label (this.start) : "");
+        if (labels_key == this.repeat_labels_for) {
+            for (int i = 0; i < this.repeat_ids.length; i++) {
+                if (this.repeat_ids[i] == current_id && this.repeat_drop.selected != i)
+                    this.repeat_drop.selected = i;
+            }
+            this.syncing = was;
+            sync_until ();
+            return;
+        }
+        this.repeat_labels_for = labels_key;
+        string[] ids = { "" };
+        string[] labels = { _("Does not repeat") };
+        foreach (var id in Recurrence.CHOICES) {
+            ids += id;
+            labels += Recurrence.label_for (id, this.start);
+        }
+        var current = this.recurrence != null ? this.recurrence.choice_id () : "";
+        if (current == "custom") {
+            ids += "custom";
+            labels += this.recurrence.label (this.start);
+        }
+        uint selected = 0;
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == current)
+                selected = i;
+        }
+        this.repeat_ids = ids;
+        this.repeat_drop.model = new Gtk.StringList (labels);
+        this.repeat_drop.selected = selected;
+        this.syncing = was;
+        sync_until ();
+    }
+
+    private void sync_until () {
+        var was = this.syncing;
+        this.syncing = true;
+        this.until_box.visible = this.recurrence != null && this.recurrence.editable;
+        if (this.recurrence != null && this.recurrence.until.length > 0) {
+            var parts = this.recurrence.until.split ("-");
+            if (parts.length == 3) {
+                var day = new DateTime.local (int.parse (parts[0]), int.parse (parts[1]), int.parse (parts[2]), 0, 0, 0);
+                this.until_button.label = date_text (day);
+                select_day (this.until_calendar, day);
+            }
+        } else {
+            this.until_button.label = _("No end");
+            select_day (this.until_calendar, this.start.add_months (3));
+        }
+        this.syncing = was;
+    }
 
     /* Choices depend on all day; an unusual stored value gets its own row. */
     private void sync_options () {
@@ -785,6 +952,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.strip.queue_draw ();
         if (this.reminder_drop != null)
             sync_options ();
+        sync_repeat ();
         this.syncing = false;
         sync_calendar ();
         sync_conflicts ();
@@ -846,6 +1014,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private void apply_read_only () {
+        /* A series stays in its calendar: moving one means a new series. */
+        if (this.series_id.length > 0) {
+            this.calendar_button.sensitive = false;
+            this.calendar_button.tooltip_text = _("A repeating event stays in its calendar");
+        }
         if (!this.read_only)
             return;
         this.title_entry.editable = false;
@@ -853,6 +1026,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.kind_button.sensitive = false;
         this.reminder_drop.sensitive = false;
         this.show_as_drop.sensitive = false;
+        this.repeat_drop.sensitive = false;
+        this.until_button.sensitive = false;
         this.start_date_button.sensitive = false;
         this.end_date_button.sensitive = false;
         this.start_field.sensitive = false;
@@ -878,6 +1053,46 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.starts = this.start;
             this.ends = this.end;
         }
+        this.scope = "";
+        if (this.series_id.length > 0) {
+            /* A new rule is about the series; else ask. */
+            if (!Recurrence.equal (this.recurrence, this.original_recurrence)) {
+                this.scope = "series";
+            } else {
+                ask_scope (false, (scope) => {
+                    this.scope = scope;
+                    commit_save ();
+                });
+                return;
+            }
+        }
+        commit_save ();
+    }
+
+    private delegate void ScopePicked (string scope);
+
+    /* Occurrence of a series: this one, or all of them? */
+    private void ask_scope (bool deleting, owned ScopePicked picked) {
+        var alert = new Adw.AlertDialog (
+            deleting ? _("Delete a repeating event") : _("Change a repeating event"),
+            deleting ? _("Delete only this occurrence, or this one and all the following?")
+                     : _("Apply the changes to this occurrence only, or to this one and all the following? Earlier events stay as they are.")
+        );
+        alert.add_response ("cancel", _("Cancel"));
+        alert.add_response ("series", deleting ? _("Delete all future events") : _("All future events"));
+        alert.add_response ("single", deleting ? _("Delete this one") : _("This event"));
+        alert.set_response_appearance ("cancel", Adw.ResponseAppearance.DESTRUCTIVE);
+        alert.set_response_appearance ("single", Adw.ResponseAppearance.SUGGESTED);
+        alert.default_response = "single";
+        alert.close_response = "cancel";
+        alert.response.connect ((response) => {
+            if (response == "single" || response == "series")
+                picked (response);
+        });
+        alert.present (this);
+    }
+
+    private void commit_save () {
         this.save_button.sensitive = false;
         this.owner.save_editor.begin (this, (obj, res) => {
             try {

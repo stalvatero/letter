@@ -146,6 +146,7 @@ install_data(
     'icons/hicolor/symbolic/actions/letter-event-study-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-event-none-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-event-reminder-symbolic.svg',
+    'icons/hicolor/symbolic/actions/letter-event-repeat-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-heart-circle-users-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-help-about-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-id-card-symbolic.svg',

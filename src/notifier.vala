@@ -117,7 +117,7 @@ public class Mail.Notifier : Object {
         hints.add ("{sv}", "urgency", new Variant.byte (1));
         hints.add ("{sv}", "category", new Variant.string ("x-letter.calendar.reminder"));
         hints.add ("{sv}", "image-path", new Variant.string ("x-office-calendar"));
-        add_sound_hint (hints, true);
+        add_sound_hint (hints, true, "event-notification-sound");
         string[] action_list = {
             "default", _("View"),
             "view", _("View"),
@@ -270,8 +270,8 @@ public class Mail.Notifier : Object {
         return false;
     }
 
-    private void add_sound_hint (VariantBuilder hints, bool sound) {
-        var choice = this.settings.get_string ("notification-sound");
+    private void add_sound_hint (VariantBuilder hints, bool sound, string key = "notification-sound") {
+        var choice = this.settings.get_string (key);
         if (!sound || choice == "none") {
             hints.add ("{sv}", "suppress-sound", new Variant.boolean (true));
             return;
@@ -287,7 +287,7 @@ public class Mail.Notifier : Object {
         }
 
         var path = Utils.notification_sound_filename (choice);
-        if (path != null && Utils.notification_sound_is_file (choice)) {
+        if (path != null && (Utils.notification_sound_is_file (choice) || choice == Utils.REMINDER_SOUND)) {
             hints.add ("{sv}", "sound-file", new Variant.string (path));
             return;
         }

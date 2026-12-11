@@ -3,7 +3,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
     private Window? host;
     private Adw.PreferencesGroup cache_group;
     private Adw.ActionRow total_row;
-    private Adw.ComboRow sound_row;
+    private SoundRow sound_row;
     private Adw.SwitchRow aggregate_sound_row;
     private Adw.ComboRow interval_row;
     private Adw.ComboRow cache_days_row;
@@ -19,18 +19,9 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
     private GenericArray<Adw.ActionRow> account_rows = new GenericArray<Adw.ActionRow> ();
     private GenericArray<Adw.ActionRow> cache_account_rows = new GenericArray<Adw.ActionRow> ();
     private Adw.ActionRow? account_drop_highlight;
-    private bool updating_sound;
     private bool updating_rail_swatches;
     private bool updating_account_order;
 
-    private const string[] SOUND_IDS = {
-        "message-new-instant",
-        "message",
-        "complete",
-        "bell",
-    };
-    private const uint SOUND_CUSTOM = 4;
-    private const uint SOUND_SILENT = 5;
     private const int PAGE_CONTENT_WIDTH = 800;
 
     public PreferencesDialog (AccountStore store, Window? host) {
@@ -272,31 +263,15 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         });
         add_prefs_row (notifications, notify_row);
 
-        this.sound_row = new Adw.ComboRow () {
-            title = _("Notification sound"),
-            subtitle_lines = 2,
-            model = new Gtk.StringList ({
-                _("Default"),
-                _("Message"),
-                _("Complete"),
-                _("Bell"),
-                _("Custom file…"),
-                _("Silent"),
-            }),
+        this.sound_row = new SoundRow (
+            this.settings,
+            "notification-sound",
+            { "message-new-instant", "message", "complete", "bell" },
+            { _("Default"), _("Message"), _("Complete"), _("Bell") },
+            _("Played with new-mail alerts.")
+        ) {
             sensitive = notify_row.active,
         };
-        var play = new Gtk.Button.from_icon_name (Utils.icon ("media-playback-start-symbolic")) {
-            valign = Gtk.Align.CENTER,
-            tooltip_text = _("Play the selected sound"),
-            has_frame = false,
-        };
-        play.add_css_class ("flat");
-        play.clicked.connect (on_preview_sound);
-        this.sound_row.add_suffix (play);
-        refresh_sound_row ();
-        this.sound_row.notify["selected"].connect (() => {
-            on_sound_selected.begin ();
-        });
         add_prefs_row (notifications, this.sound_row);
 
         this.aggregate_sound_row = new Adw.SwitchRow () {
@@ -310,6 +285,30 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             this.settings.set_boolean ("notification-sound-aggregate", this.aggregate_sound_row.active);
         });
         add_prefs_row (notifications, this.aggregate_sound_row);
+
+        var reminders = new Adw.PreferencesGroup () {
+            title = _("Calendar reminders"),
+        };
+        var reminder_row = new Adw.SwitchRow () {
+            title = _("Event reminders"),
+            subtitle = _("Desktop alerts for calendar events."),
+            active = this.settings.get_boolean ("event-notifications"),
+        };
+        var reminder_sound = new SoundRow (
+            this.settings,
+            "event-notification-sound",
+            { Utils.REMINDER_SOUND, "message", "complete", "bell" },
+            { _("Alarm"), _("Message"), _("Complete"), _("Bell") },
+            _("Played with event reminders.")
+        ) {
+            sensitive = reminder_row.active,
+        };
+        reminder_row.notify["active"].connect (() => {
+            this.settings.set_boolean ("event-notifications", reminder_row.active);
+            reminder_sound.sensitive = reminder_row.active;
+        });
+        add_prefs_row (reminders, reminder_row);
+        add_prefs_row (reminders, reminder_sound);
 
         var sync = new Adw.PreferencesGroup () {
             title = _("Synchronization"),
@@ -509,6 +508,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         behavior_page.add (sync);
         behavior_page.add (contacts_compose);
         behavior_page.add (notifications);
+        behavior_page.add (reminders);
 
         add (accounts_page);
         add (appearance_page);
@@ -1449,71 +1449,95 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         row.sensitive = false;
         return row;
     }
+}
 
-    private void on_preview_sound () {
-        Utils.play_notification_sound (this.settings.get_string ("notification-sound"));
+/* A notification sound choice bound to one settings key: themed names, a
+ * file of your own, or silence, with a button to hear it. */
+private class Mail.SoundRow : Adw.ComboRow {
+    private Settings settings;
+    private string key;
+    private string[] ids;
+    private string played_with;
+    private bool updating;
+
+    public SoundRow (Settings settings, string key, string[] ids, string[] labels, string played_with) {
+        this.settings = settings;
+        this.key = key;
+        this.ids = ids;
+        this.played_with = played_with;
+        title = _("Notification sound");
+        subtitle_lines = 2;
+        var names = new Gtk.StringList (null);
+        foreach (var label in labels)
+            names.append (label);
+        names.append (_("Custom file…"));
+        names.append (_("Silent"));
+        model = names;
+        var play = new Gtk.Button.from_icon_name (Utils.icon ("media-playback-start-symbolic")) {
+            valign = Gtk.Align.CENTER,
+            tooltip_text = _("Play the selected sound"),
+            has_frame = false,
+        };
+        play.add_css_class ("flat");
+        play.clicked.connect (() => Utils.play_notification_sound (this.settings.get_string (this.key)));
+        add_suffix (play);
+        refresh ();
+        notify["selected"].connect (() => on_selected.begin ());
     }
 
-    private uint sound_choice_index (string choice) {
+    private uint custom_index { get { return this.ids.length; } }
+    private uint silent_index { get { return this.ids.length + 1; } }
+
+    private uint index_of (string choice) {
         if (choice == "none")
-            return SOUND_SILENT;
+            return this.silent_index;
         if (choice == "message-new-email")
             return 0;
         if (Utils.notification_sound_is_file (choice))
-            return SOUND_CUSTOM;
-        for (uint i = 0; i < SOUND_IDS.length; i++) {
-            if (SOUND_IDS[i] == choice)
+            return this.custom_index;
+        for (uint i = 0; i < this.ids.length; i++) {
+            if (this.ids[i] == choice)
                 return i;
         }
         return 0;
     }
 
-    private void refresh_sound_row () {
-        this.updating_sound = true;
-        this.sound_row.selected = sound_choice_index (this.settings.get_string ("notification-sound"));
-        this.updating_sound = false;
-        update_sound_subtitle ();
+    private void refresh () {
+        this.updating = true;
+        selected = index_of (this.settings.get_string (this.key));
+        this.updating = false;
+        update_subtitle ();
     }
 
-    private void update_sound_subtitle () {
-        var choice = this.settings.get_string ("notification-sound");
+    private void update_subtitle () {
+        var choice = this.settings.get_string (this.key);
         if (Utils.notification_sound_is_file (choice)) {
             var path = Utils.notification_sound_filename (choice);
-            this.sound_row.subtitle = path != null
-                ? File.new_for_path (path).get_basename ()
-                : _("Custom file…");
-        } else if (choice == "none")
-            this.sound_row.subtitle = _("No notification sound.");
-        else
-            this.sound_row.subtitle = _("Played with new-mail alerts.");
+            subtitle = path != null ? File.new_for_path (path).get_basename () : _("Custom file…");
+        } else if (choice == "none") {
+            subtitle = _("No notification sound.");
+        } else {
+            subtitle = this.played_with;
+        }
     }
 
-    private async void on_sound_selected () {
-        if (this.updating_sound)
+    private async void on_selected () {
+        if (this.updating)
             return;
-
-        var selected = this.sound_row.selected;
-        if (selected == SOUND_SILENT) {
-            this.settings.set_string ("notification-sound", "none");
-            update_sound_subtitle ();
-            return;
-        }
-
-        if (selected == SOUND_CUSTOM) {
+        var index = selected;
+        if (index == this.silent_index) {
+            this.settings.set_string (this.key, "none");
+        } else if (index == this.custom_index) {
             var picked = yield pick_custom_sound ();
             if (picked == null) {
-                refresh_sound_row ();
+                refresh ();
                 return;
             }
-            this.settings.set_string ("notification-sound", picked);
-            update_sound_subtitle ();
-            return;
+            this.settings.set_string (this.key, picked);
+        } else if (index < this.ids.length) {
+            this.settings.set_string (this.key, this.ids[index]);
         }
-
-        if (selected < SOUND_IDS.length) {
-            this.settings.set_string ("notification-sound", SOUND_IDS[selected]);
-            update_sound_subtitle ();
-        }
+        update_subtitle ();
     }
 
     private async string? pick_custom_sound () {
@@ -1548,7 +1572,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             filters = filters,
             default_filter = audio,
         };
-        var stored = this.settings.get_string ("notification-sound");
+        var stored = this.settings.get_string (this.key);
         if (Utils.notification_sound_is_file (stored)) {
             var current = Utils.notification_sound_filename (stored);
             if (current != null) {
@@ -1566,7 +1590,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         } catch (Error e) {
             if (e is IOError.CANCELLED || e is Gtk.DialogError.DISMISSED)
                 return null;
-            add_toast (new Adw.Toast (e.message) {
+            (get_ancestor (typeof (Adw.PreferencesDialog)) as Adw.PreferencesDialog)?.add_toast (new Adw.Toast (e.message) {
                 timeout = 4,
             });
             return null;

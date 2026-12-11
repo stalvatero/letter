@@ -1060,9 +1060,30 @@ namespace Mail.Utils {
         return choice.has_prefix ("/") || choice.has_prefix ("file:");
     }
 
+    /* Letter's own reminder sound, shipped in the resources: GSound and the
+     * desktop need a file, so it is written to the cache once. */
+    public const string REMINDER_SOUND = "letter-reminder";
+
+    private static string? bundled_sound (string name) {
+        var path = Path.build_filename (Environment.get_user_cache_dir (), "letter", "sounds", name + ".oga");
+        if (FileUtils.test (path, FileTest.IS_REGULAR))
+            return path;
+        try {
+            var bytes = resources_lookup_data ("%s/sounds/%s.oga".printf (Config.RESOURCE_PATH, name), ResourceLookupFlags.NONE);
+            DirUtils.create_with_parents (Path.get_dirname (path), 0700);
+            FileUtils.set_data (path, bytes.get_data ());
+            return path;
+        } catch (Error e) {
+            warning ("Sound “%s”: %s", name, e.message);
+            return null;
+        }
+    }
+
     public static string? notification_sound_filename (string choice) {
         if (choice.length == 0 || choice == "none")
             return null;
+        if (choice == REMINDER_SOUND)
+            return bundled_sound (choice);
         if (choice.has_prefix ("/"))
             return FileUtils.test (choice, FileTest.IS_REGULAR) ? choice : null;
         if (choice.has_prefix ("file:")) {

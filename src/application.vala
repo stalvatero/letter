@@ -1041,9 +1041,7 @@ public class Mail.Application : Adw.Application {
         notification.add_button_with_target_value (_("View"), "app.event-view", new Variant.string (key));
         notification.add_button_with_target_value (_("Snooze"), "app.event-snooze", new Variant.string (key));
         send_notification (event_notification_id (token), notification);
-        var sound = this.settings.get_string ("notification-sound");
-        if (sound != "none")
-            Utils.play_notification_sound (sound);
+        Utils.play_notification_sound (this.settings.get_string ("event-notification-sound"));
     }
 
     /* The calendar asks for a reminder. */

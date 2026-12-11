@@ -1521,3 +1521,8 @@ menubutton.has-update-badge > button:checked {
   padding-top: 10px;
   border-top: 1px solid alpha(currentColor, 0.1);
 }
+
+/* Event of a repeating series. */
+.calendar-repeat-icon {
+  opacity: 0.7;
+}

@@ -83,6 +83,41 @@ public class Mail.CalendarView : Adw.Bin {
         public int reminder = -1;
         /* Graph showAs value; local events use the same words. */
         public string show_as = "busy";
+        /* How the series repeats; null for a single event. */
+        public Recurrence? recurrence;
+        /* Occurrence of a series: the series id (Graph master, or the
+         * local event that repeats) and where the series starts. */
+        public string series_id = "";
+        public int64 series_start;
+        public int64 series_end;
+        /* Local occurrence: the event that repeats. */
+        public EventItem? master;
+
+        public bool in_series { get { return this.series_id.length > 0; } }
+
+        /* One occurrence of a local repeating event. */
+        public EventItem occurrence_at (DateTime when) {
+            var length = this.end.difference (this.start);
+            return new EventItem () {
+                id = this.id,
+                calendar_key = this.calendar_key,
+                title = this.title,
+                start = when,
+                end = when.add (length),
+                all_day = this.all_day,
+                location = this.location,
+                notes = this.notes,
+                read_only = this.read_only,
+                kind = this.kind,
+                reminder = this.reminder,
+                show_as = this.show_as,
+                recurrence = this.recurrence,
+                series_id = this.id,
+                series_start = this.start.to_unix (),
+                series_end = this.end.to_unix (),
+                master = this,
+            };
+        }
     }
 
     private class LocalCalendar : Object {
@@ -1530,19 +1565,35 @@ public class Mail.CalendarView : Adw.Bin {
 
     /* The event's kind icon in front of its title; the title alone when
      * the event has no kind. */
+    /* Title line of a block, pill or agenda row: the kind icon before it,
+     * a repeat mark after it for events of a series. */
     private static Gtk.Widget with_kind_icon (EventItem event, Gtk.Widget title, int size) {
-        if (!EventKind.is_known (event.kind))
+        var repeats = event.in_series || event.recurrence != null;
+        if (!EventKind.is_known (event.kind) && !repeats)
             return title;
         var line = new Gtk.Box (Gtk.Orientation.HORIZONTAL, size >= 16 ? 6 : 3) { hexpand = true };
-        var icon = new Gtk.Image.from_icon_name (EventKind.icon (event.kind)) {
-            pixel_size = size,
-            valign = Gtk.Align.START,
-            margin_top = size >= 16 ? 1 : 2,
-            tooltip_text = EventKind.label (event.kind),
-        };
-        icon.add_css_class ("calendar-kind-icon");
-        line.append (icon);
+        if (EventKind.is_known (event.kind)) {
+            var icon = new Gtk.Image.from_icon_name (EventKind.icon (event.kind)) {
+                pixel_size = size,
+                valign = Gtk.Align.START,
+                margin_top = size >= 16 ? 1 : 2,
+                tooltip_text = EventKind.label (event.kind),
+            };
+            icon.add_css_class ("calendar-kind-icon");
+            line.append (icon);
+        }
+        title.hexpand = true;
         line.append (title);
+        if (repeats) {
+            var mark = new Gtk.Image.from_icon_name ("letter-event-repeat-symbolic") {
+                pixel_size = size >= 16 ? 14 : 11,
+                valign = Gtk.Align.START,
+                margin_top = size >= 16 ? 2 : 2,
+                tooltip_text = _("Repeating event"),
+            };
+            mark.add_css_class ("calendar-repeat-icon");
+            line.append (mark);
+        }
         return line;
     }
 
@@ -1631,11 +1682,10 @@ public class Mail.CalendarView : Adw.Bin {
         this.day_index = new HashTable<string, GenericArray<EventItem>> (str_hash, str_equal);
         var visible = new HashTable<string, bool> (str_hash, str_equal);
         var all = new GenericArray<EventItem> ();
-        for (uint i = 0; i < this.local_calendars.length; i++) {
-            var calendar = this.local_calendars[i];
-            for (uint e = 0; e < calendar.events.length; e++)
-                all.add (calendar.events[e]);
-        }
+        var from = this.shown_day.add_days (-62);
+        var to = this.shown_day.add_days (400);
+        for (uint i = 0; i < this.local_calendars.length; i++)
+            add_local_events (this.local_calendars[i], from, to, all);
         for (uint i = 0; i < this.system_events.length; i++)
             all.add (this.system_events[i]);
         for (uint i = 0; i < this.remote_events.length; i++)
@@ -1669,6 +1719,22 @@ public class Mail.CalendarView : Adw.Bin {
                 return a.start.compare (b.start);
             });
         });
+    }
+
+    /* A local calendar's events in [from, to): repeating ones as their
+     * occurrences. */
+    private static void add_local_events (LocalCalendar calendar, DateTime from, DateTime to, GenericArray<EventItem> into) {
+        for (uint e = 0; e < calendar.events.length; e++) {
+            var event = calendar.events[e];
+            if (event.recurrence == null) {
+                into.add (event);
+                continue;
+            }
+            var length = event.end.difference (event.start);
+            var starts = event.recurrence.starts_between (event.start, from.add (-length), to);
+            for (uint s = 0; s < starts.length; s++)
+                into.add (event.occurrence_at (starts[s]));
+        }
     }
 
     private bool calendar_visible (string key) {
@@ -1736,6 +1802,16 @@ public class Mail.CalendarView : Adw.Bin {
      * server gets it from the journal (right away when online, on the next
      * sync otherwise). */
     internal async void save_editor (EventEditor editor) throws Error {
+        if (editor.series_id.length > 0 && editor.scope == "series") {
+            save_series (editor);
+            return;
+        }
+        if (editor.series_id.length > 0 && editor.original_key.has_prefix ("local:")) {
+            /* This occurrence only: it leaves the series as an event of its own. */
+            skip_local_occurrence (editor);
+            editor.event_id = "";
+            editor.recurrence = null;
+        }
         var key = editor.calendar_key;
         var previous = editor.original_key;
         if (key.has_prefix ("local:")) {
@@ -1771,6 +1847,11 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_int_member ("reminder", editor.reminder);
         if (!same || editor.show_as != editor.original_show_as)
             fields.set_string_member ("show_as", editor.show_as);
+        /* A single event that starts (or stops) repeating. An occurrence on
+         * its own never carries the rule. */
+        if (editor.series_id.length == 0
+            && ((!same && editor.recurrence != null) || (same && !Recurrence.equal (editor.recurrence, editor.original_recurrence))))
+            put_rule (fields, editor.recurrence, editor.starts, editor.all_day);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         if (previous.has_prefix ("local:"))
             remove_local_event (previous, editor.event_id);
@@ -1785,6 +1866,41 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     internal async void delete_editor (EventEditor editor) throws Error {
+        if (editor.series_id.length > 0 && editor.original_key.has_prefix ("local:")) {
+            var master = find_local_event (editor.original_key, editor.series_id);
+            if (editor.scope == "single")
+                skip_local_occurrence (editor);
+            else if (master != null && master.recurrence != null && !series_head (editor, master.start.to_unix ()))
+                master.recurrence.until = day_before (editor.occurrence_start);
+            else
+                remove_local_event (editor.original_key, editor.series_id);
+            save_local ();
+            rebuild_timeline ();
+            return;
+        }
+        if (editor.series_id.length > 0 && editor.scope == "series" && can_split_remote (editor)) {
+            /* This and the later ones: the series now ends the day before. */
+            var cut = editor.original_recurrence.copy ();
+            cut.until = day_before (editor.occurrence_start);
+            enqueue_series_rule (editor, cut);
+            drop_remote_from (editor);
+            save_remote_cache ();
+            rebuild_timeline ();
+            schedule_flush ();
+            return;
+        }
+        if (editor.series_id.length > 0 && editor.scope == "series") {
+            queue_remote_delete (editor.original_key, editor.series_id);
+            for (int i = (int) this.remote_events.length - 1; i >= 0; i--) {
+                if (this.remote_events[i].calendar_key == editor.original_key
+                    && this.remote_events[i].series_id == editor.series_id)
+                    this.remote_events.remove_index (i);
+            }
+            save_remote_cache ();
+            rebuild_timeline ();
+            schedule_flush ();
+            return;
+        }
         if (editor.original_key.has_prefix ("graph|")) {
             queue_remote_delete (editor.original_key, editor.event_id);
             drop_remote_event (editor.original_key, editor.event_id);
@@ -1795,6 +1911,264 @@ public class Mail.CalendarView : Adw.Bin {
         remove_local_event (editor.original_key, editor.event_id);
         save_local ();
         rebuild_timeline ();
+    }
+
+    /* "rule": the Graph pattern (JSON) or "" to stop repeating; timed
+     * series travel in local wall-clock time. */
+    private static void put_rule (Json.Object fields, Recurrence? rule, DateTime start, bool all_day) {
+        if (rule == null) {
+            fields.set_string_member ("recurrence", "");
+            return;
+        }
+        var zone = LetterGraph.Client.series_zone ();
+        fields.set_string_member ("recurrence", Json.to_string (wrap_json (rule.to_graph (start, zone)), false));
+        fields.set_boolean_member ("wall_clock", !all_day);
+    }
+
+    /* The local series stops showing this occurrence. */
+    private void skip_local_occurrence (EventEditor editor) {
+        var master = find_local_event (editor.original_key, editor.series_id);
+        if (master == null || master.recurrence == null || editor.occurrence_start == null)
+            return;
+        var skip = master.recurrence.skip;
+        skip += editor.occurrence_start.format ("%Y-%m-%d");
+        master.recurrence.skip = skip;
+    }
+
+    private EventItem? find_local_event (string key, string id) {
+        if (!key.has_prefix ("local:"))
+            return null;
+        var local = find_local (key.substring (6));
+        if (local == null)
+            return null;
+        for (uint i = 0; i < local.events.length; i++) {
+            if (local.events[i].id == id)
+                return local.events[i];
+        }
+        return null;
+    }
+
+    /* Every event of the series: the edit moves the series by as much as
+     * this occurrence moved, and a new rule replaces the old one. */
+    private void save_series (EventEditor editor) {
+        if (editor.original_key.has_prefix ("local:")) {
+            var master = find_local_event (editor.original_key, editor.series_id);
+            if (master != null && master.recurrence != null && !series_head (editor, master.start.to_unix ())) {
+                split_local_series (editor, master);
+                return;
+            }
+        } else if (can_split_remote (editor)) {
+            split_remote_series (editor);
+            return;
+        }
+        whole_series (editor);
+    }
+
+    /* The occurrence being edited is the first of its series. */
+    private static bool series_head (EventEditor editor, int64 series_start) {
+        return editor.occurrence_start == null || series_start <= 0
+            || same_day (editor.occurrence_start, new DateTime.from_unix_local (series_start));
+    }
+
+    private static string day_before (DateTime? day) {
+        return (day ?? new DateTime.now_local ()).add_days (-1).format ("%Y-%m-%d");
+    }
+
+    /* A Microsoft series Letter can end early: its rule is known and this
+     * is not its first event. */
+    private static bool can_split_remote (EventEditor editor) {
+        return editor.original_key.has_prefix ("graph|") && editor.original_recurrence != null
+            && editor.original_recurrence.editable && editor.series_start > 0
+            && !series_head (editor, editor.series_start);
+    }
+
+    /* The old series stops the day before; the edited occurrence starts a
+     * new one with the new details (or stands alone). */
+    private void split_local_series (EventEditor editor, EventItem master) {
+        var occurrence_day = editor.occurrence_start.format ("%Y-%m-%d");
+        var next_rule = editor.recurrence != null ? editor.recurrence.copy () : null;
+        if (next_rule != null) {
+            string[] later = {};
+            foreach (var day in next_rule.skip) {
+                if (day >= occurrence_day)
+                    later += day;
+            }
+            next_rule.skip = later;
+        }
+        master.recurrence.until = day_before (editor.occurrence_start);
+        var local = find_local (editor.original_key.substring (6));
+        if (local == null)
+            return;
+        local.events.add (new EventItem () {
+            id = Uuid.string_random (),
+            calendar_key = editor.original_key,
+            title = editor.event_title,
+            start = editor.starts,
+            end = editor.ends,
+            all_day = editor.all_day,
+            location = editor.place,
+            notes = editor.notes_text,
+            kind = editor.kind,
+            reminder = editor.reminder,
+            show_as = editor.show_as,
+            recurrence = next_rule,
+        });
+        save_local ();
+        rebuild_timeline ();
+    }
+
+    private void split_remote_series (EventEditor editor) {
+        string account_id, calendar_id;
+        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+            return;
+        var cut = editor.original_recurrence.copy ();
+        cut.until = day_before (editor.occurrence_start);
+        enqueue_series_rule (editor, cut);
+        drop_remote_from (editor);
+        var id = PimJournal.new_pending_id ();
+        var fields = new Json.Object ();
+        fields.set_string_member ("title", editor.event_title);
+        fields.set_int_member ("start", editor.starts.to_unix ());
+        fields.set_int_member ("end", editor.ends.to_unix ());
+        fields.set_boolean_member ("all_day", editor.all_day);
+        fields.set_string_member ("location", editor.place);
+        fields.set_string_member ("notes", editor.notes_text);
+        if (editor.kind.length > 0)
+            fields.set_string_member ("kind", editor.kind);
+        fields.set_int_member ("reminder", editor.reminder);
+        fields.set_string_member ("show_as", editor.show_as);
+        if (editor.recurrence != null)
+            put_rule (fields, editor.recurrence, editor.starts, editor.all_day);
+        journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
+        var event = new EventItem () {
+            id = id,
+            calendar_key = editor.original_key,
+            title = editor.event_title,
+            start = editor.starts,
+            end = editor.ends,
+            all_day = editor.all_day,
+            location = editor.place,
+            notes = editor.notes_text,
+            kind = editor.kind,
+            reminder = editor.reminder,
+            show_as = editor.show_as,
+            recurrence = editor.recurrence,
+        };
+        this.remote_events.add (event);
+        save_remote_cache ();
+        rebuild_timeline ();
+        schedule_flush ();
+    }
+
+    /* A new rule for the Microsoft series (here: an earlier end). */
+    private void enqueue_series_rule (EventEditor editor, Recurrence rule) {
+        string account_id, calendar_id;
+        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+            return;
+        var fields = new Json.Object ();
+        fields.set_boolean_member ("series", true);
+        var first = new DateTime.from_unix_local (editor.series_start);
+        var zone = LetterGraph.Client.series_zone ();
+        fields.set_string_member ("recurrence", Json.to_string (wrap_json (rule.to_graph (first, zone)), false));
+        journal ().enqueue_upsert ("calendar", account_id, calendar_id, editor.series_id, fields);
+    }
+
+    /* Letter's copy: occurrences from this one on go now. */
+    private void drop_remote_from (EventEditor editor) {
+        var from = editor.occurrence_start.to_unix ();
+        for (int i = (int) this.remote_events.length - 1; i >= 0; i--) {
+            var event = this.remote_events[i];
+            if (event.calendar_key == editor.original_key && event.series_id == editor.series_id
+                && event.start.to_unix () >= from)
+                this.remote_events.remove_index (i);
+        }
+    }
+
+    /* From the first event: the whole series changes. */
+    private void whole_series (EventEditor editor) {
+        var key = editor.original_key;
+        var occurrence = editor.occurrence_start ?? editor.starts;
+        var moved = editor.starts.difference (occurrence);
+        var length = editor.ends.difference (editor.starts);
+        var times_changed = moved != 0 || (editor.occurrence_end != null && editor.ends.difference (editor.occurrence_end) != 0);
+        var rule_changed = !Recurrence.equal (editor.recurrence, editor.original_recurrence);
+        if (key.has_prefix ("local:")) {
+            var master = find_local_event (key, editor.series_id);
+            if (master == null)
+                return;
+            if (editor.recurrence == null) {
+                /* No longer repeating: the event stays where it was edited. */
+                master.start = editor.starts;
+                master.end = editor.ends;
+            } else {
+                master.start = master.start.add (moved);
+                master.end = master.start.add (length);
+            }
+            master.recurrence = editor.recurrence;
+            master.title = editor.event_title;
+            master.all_day = editor.all_day;
+            master.location = editor.place;
+            master.notes = editor.notes_text;
+            master.kind = editor.kind;
+            master.reminder = editor.reminder;
+            master.show_as = editor.show_as;
+            save_local ();
+            rebuild_timeline ();
+            return;
+        }
+        string account_id, calendar_id;
+        if (!split_graph_key (key, out account_id, out calendar_id))
+            return;
+        var fields = new Json.Object ();
+        fields.set_boolean_member ("series", true);
+        fields.set_string_member ("title", editor.event_title);
+        fields.set_string_member ("location", editor.place);
+        if (editor.notes_text != editor.original_notes)
+            fields.set_string_member ("notes", editor.notes_text);
+        if (editor.kind != editor.original_kind)
+            fields.set_string_member ("kind", editor.kind);
+        if (editor.reminder != editor.original_reminder)
+            fields.set_int_member ("reminder", editor.reminder);
+        if (editor.show_as != editor.original_show_as)
+            fields.set_string_member ("show_as", editor.show_as);
+        var first = editor.series_start > 0 ? new DateTime.from_unix_local (editor.series_start).add (moved) : editor.starts;
+        var day_moved = editor.series_start > 0 && !same_day (first, new DateTime.from_unix_local (editor.series_start));
+        if (editor.series_start > 0 && (times_changed || rule_changed)) {
+            fields.set_int_member ("start", first.to_unix ());
+            fields.set_int_member ("end", first.add (length).to_unix ());
+            fields.set_boolean_member ("all_day", editor.all_day);
+            fields.set_boolean_member ("wall_clock", !editor.all_day);
+        }
+        /* Weekly and monthly rules name the day: a series that moves day
+         * gets its rule again. */
+        if (rule_changed || (day_moved && editor.recurrence != null && editor.recurrence.editable))
+            put_rule (fields, editor.recurrence, first, editor.all_day);
+        journal ().enqueue_upsert ("calendar", account_id, calendar_id, editor.series_id, fields);
+        /* Letter's copy now; a new rule shows its days after the sync. */
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            var event = this.remote_events[i];
+            if (event.calendar_key != key || event.series_id != editor.series_id)
+                continue;
+            event.title = editor.event_title;
+            event.location = editor.place;
+            event.notes = editor.notes_text;
+            event.kind = editor.kind;
+            event.reminder = editor.reminder;
+            event.show_as = editor.show_as;
+            event.all_day = editor.all_day;
+            if (times_changed) {
+                event.start = event.start.add (moved);
+                event.end = event.start.add (length);
+            }
+            event.recurrence = editor.recurrence;
+            if (editor.series_start > 0) {
+                event.series_start = first.to_unix ();
+                event.series_end = first.add (length).to_unix ();
+            }
+        }
+        save_remote_cache ();
+        rebuild_timeline ();
+        schedule_flush ();
     }
 
     private void queue_remote_delete (string key, string event_id) {
@@ -1831,11 +2205,13 @@ public class Mail.CalendarView : Adw.Bin {
         var now = new DateTime.now_local ().to_unix ();
         check_snoozed (now);
         var due = new GenericArray<EventItem> ();
-        for (uint i = 0; i < this.local_calendars.length; i++) {
-            var events = this.local_calendars[i].events;
-            for (uint e = 0; e < events.length; e++)
-                collect_due (events[e], now, due);
-        }
+        var today = new DateTime.now_local ();
+        /* Reminders reach at most a week (and a day) ahead. */
+        var local = new GenericArray<EventItem> ();
+        for (uint i = 0; i < this.local_calendars.length; i++)
+            add_local_events (this.local_calendars[i], today.add_days (-2), today.add_days (9), local);
+        for (uint e = 0; e < local.length; e++)
+            collect_due (local[e], now, due);
         var own = new HashTable<string, bool> (str_hash, str_equal);
         for (uint i = 0; i < this.remote_calendars.length; i++) {
             if (this.remote_calendars[i].own)
@@ -1856,7 +2232,7 @@ public class Mail.CalendarView : Adw.Bin {
 
     private void notify_reminder (EventItem event) {
         var settings = new Settings (Config.APP_ID);
-        if (!settings.get_boolean ("notifications"))
+        if (!settings.get_boolean ("event-notifications"))
             return;
         var app = GLib.Application.get_default () as Application;
         app?.show_calendar_reminder (event.title, reminder_body (event), EVENT_TOKEN + event_key (event));
@@ -1870,12 +2246,17 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private EventItem? event_by_key (string key) {
-        for (uint i = 0; i < this.local_calendars.length; i++) {
-            var events = this.local_calendars[i].events;
-            for (uint e = 0; e < events.length; e++) {
-                if (event_key (events[e]) == key)
-                    return events[e];
-            }
+        var parts = key.split ("|");
+        int64 when = 0;
+        if (parts.length > 0)
+            int64.try_parse (parts[parts.length - 1], out when);
+        var around = new DateTime.from_unix_local (when);
+        var local = new GenericArray<EventItem> ();
+        for (uint i = 0; i < this.local_calendars.length; i++)
+            add_local_events (this.local_calendars[i], around.add_days (-1), around.add_days (2), local);
+        for (uint e = 0; e < local.length; e++) {
+            if (event_key (local[e]) == key)
+                return local[e];
         }
         for (uint i = 0; i < this.remote_events.length; i++) {
             if (event_key (this.remote_events[i]) == key)
@@ -2062,7 +2443,8 @@ public class Mail.CalendarView : Adw.Bin {
         string account_id, calendar_id;
         if (!split_graph_key (event.calendar_key, out account_id, out calendar_id))
             return false;
-        return journal ().has_item ("calendar", account_id, event.id);
+        return journal ().has_item ("calendar", account_id, event.id)
+            || (event.series_id.length > 0 && journal ().has_item ("calendar", account_id, event.series_id));
     }
 
     /* A short pause first, so a quick series of edits goes as one request. */
@@ -2085,6 +2467,8 @@ public class Mail.CalendarView : Adw.Bin {
         this.flushing = true;
         var pending = journal ();
         var refused = new GenericArray<string> ();
+        /* Series changes: Outlook decides the occurrences, so ask again. */
+        var reshaped = false;
         while (this.alive) {
             var op = pending.next_due (get_monotonic_time ());
             if (op == null)
@@ -2113,6 +2497,7 @@ public class Mail.CalendarView : Adw.Bin {
             });
             yield;
             if (err == null) {
+                reshaped = reshaped || op.action == "delete" || op.fields.has_member ("recurrence") || op.fields.has_member ("series");
                 if (created != null && created.length > 0 && op.is_create) {
                     var old_id = op.item_id;
                     pending.rekey ("calendar", op.account_id, old_id, created);
@@ -2149,6 +2534,8 @@ public class Mail.CalendarView : Adw.Bin {
         }
         if (this.opened)
             rebuild_timeline ();
+        if (reshaped && this.opened && refused.length == 0)
+            refresh_system.begin ();
     }
 
     /* Runs on a worker thread. */
@@ -2164,19 +2551,22 @@ public class Mail.CalendarView : Adw.Bin {
         int? reminder = null;
         if (f.has_member ("reminder"))
             reminder = (int) f.get_int_member ("reminder");
+        var timed = f.has_member ("start") && f.has_member ("end");
         return client.save_calendar_event_sync (
             op.container_id,
             op.is_create ? null : op.item_id,
             !op.is_create,
             f.has_member ("title") ? f.get_string_member ("title") : "",
-            new DateTime.from_unix_local (f.get_int_member ("start")),
-            new DateTime.from_unix_local (f.get_int_member ("end")),
+            timed ? new DateTime.from_unix_local (f.get_int_member ("start")) : null,
+            timed ? new DateTime.from_unix_local (f.get_int_member ("end")) : null,
             all_day,
             f.has_member ("location") ? f.get_string_member ("location") : "",
             f.has_member ("notes") ? f.get_string_member ("notes") : null,
             f.has_member ("kind") ? f.get_string_member ("kind") : null,
             reminder,
             f.has_member ("show_as") ? f.get_string_member ("show_as") : null,
+            f.has_member ("recurrence") ? f.get_string_member ("recurrence") : null,
+            f.has_member ("wall_clock") && f.get_boolean_member ("wall_clock"),
             null
         );
     }
@@ -2243,6 +2633,19 @@ public class Mail.CalendarView : Adw.Bin {
             if (op.action == "delete") {
                 if (found != null)
                     events.remove_index (at);
+                for (int e = (int) events.length - 1; e >= 0; e--) {
+                    if (events[e].series_id == op.item_id && events[e].calendar_key.has_prefix (prefix))
+                        events.remove_index (e);
+                }
+                continue;
+            }
+            if (op.fields.has_member ("series") && op.fields.get_boolean_member ("series")) {
+                /* The series itself is not shown: its occurrences are. Times
+                 * and rules come back from Outlook after the sync. */
+                for (uint e = 0; e < events.length; e++) {
+                    if (events[e].series_id == op.item_id && events[e].calendar_key.has_prefix (prefix))
+                        overlay_text (events[e], op.fields);
+                }
                 continue;
             }
             var key = prefix + op.container_id;
@@ -2276,6 +2679,21 @@ public class Mail.CalendarView : Adw.Bin {
             if (PimJournal.is_pending_id (events[e].id) && !is_unsynced (events[e]))
                 events.remove_index (e);
         }
+    }
+
+    private static void overlay_text (EventItem event, Json.Object f) {
+        if (f.has_member ("title"))
+            event.title = f.get_string_member ("title");
+        if (f.has_member ("location"))
+            event.location = f.get_string_member ("location");
+        if (f.has_member ("notes"))
+            event.notes = f.get_string_member ("notes");
+        if (f.has_member ("kind"))
+            event.kind = f.get_string_member ("kind");
+        if (f.has_member ("reminder"))
+            event.reminder = (int) f.get_int_member ("reminder");
+        if (f.has_member ("show_as"))
+            event.show_as = f.get_string_member ("show_as");
     }
 
     internal void report_remote_error (Error e, bool saving) {
@@ -2526,6 +2944,7 @@ public class Mail.CalendarView : Adw.Bin {
         event.kind = editor.kind;
         event.reminder = editor.reminder;
         event.show_as = editor.show_as;
+        event.recurrence = editor.recurrence;
         event.calendar_key = key;
     }
 
@@ -2571,6 +2990,8 @@ public class Mail.CalendarView : Adw.Bin {
         event.reminder = editor.reminder;
         event.show_as = editor.show_as;
         event.read_only = false;
+        if (editor.series_id.length == 0)
+            event.recurrence = editor.recurrence;
         save_remote_cache ();
     }
 
@@ -2645,6 +3066,7 @@ public class Mail.CalendarView : Adw.Bin {
         var end_iso = this.shown_day.add_days (80).to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
         var remote_cals = new GenericArray<RemoteCalendar> ();
         var remote_hits = new GenericArray<LetterGraph.GraphEvent> ();
+        var series_hits = new GenericArray<LetterGraph.GraphSeries> ();
         /* Owning mailbox of each hit: a shared calendar can be listed by two
          * accounts, so the calendar id alone is not a unique key. */
         var hit_accounts = new GenericArray<string> ();
@@ -2674,10 +3096,23 @@ public class Mail.CalendarView : Adw.Bin {
                             is_default = cal.is_default,
                             own = owner.length == 0 || owner == own_address || cal.is_default,
                         });
+                        var first_hit = remote_hits.length;
                         try {
                             client.list_calendar_view_sync (cal.id, start_iso, end_iso, remote_hits, null);
                         } catch (Error e) {
                             warning ("Calendar “%s”: %s", cal.name, e.message);
+                        }
+                        /* The rule and first event of each series seen. */
+                        var wanted = new GenericArray<string> ();
+                        for (uint h = first_hit; h < remote_hits.length; h++) {
+                            var series = remote_hits[h].series_id;
+                            if (series.length > 0 && !wanted.find_with_equal_func (series, str_equal))
+                                wanted.add (series);
+                        }
+                        try {
+                            client.list_series_sync (cal.id, wanted, series_hits, null);
+                        } catch (Error e) {
+                            warning ("Calendar series “%s”: %s", cal.name, e.message);
                         }
                         while (hit_accounts.length < remote_hits.length)
                             hit_accounts.add (box.id);
@@ -2712,6 +3147,9 @@ public class Mail.CalendarView : Adw.Bin {
         var keys = new HashTable<string, RemoteCalendar> (str_hash, str_equal);
         for (uint i = 0; i < remote_cals.length; i++)
             keys.set (remote_cals[i].key, remote_cals[i]);
+        var series_by_id = new HashTable<string, LetterGraph.GraphSeries> (str_hash, str_equal);
+        for (uint i = 0; i < series_hits.length; i++)
+            series_by_id.set (series_hits[i].id, series_hits[i]);
         var remote = new GenericArray<EventItem> ();
         for (uint i = 0; i < remote_hits.length; i++) {
             var hit = remote_hits[i];
@@ -2731,7 +3169,20 @@ public class Mail.CalendarView : Adw.Bin {
                 reminder = hit.reminder,
                 show_as = hit.show_as,
                 read_only = !calendar.can_edit,
+                series_id = hit.series_id,
             });
+            var series = hit.series_id.length > 0 ? series_by_id.get (hit.series_id) : null;
+            if (series != null) {
+                var item = remote[remote.length - 1];
+                item.series_start = series.start_unix;
+                item.series_end = series.end_unix;
+                try {
+                    var parser = new Json.Parser ();
+                    parser.load_from_data (series.recurrence);
+                    item.recurrence = Recurrence.from_graph (parser.get_root ());
+                } catch (Error e) {
+                }
+            }
         }
         var before = remote_signature (this.remote_calendars, this.remote_events);
         var merged_cals = new GenericArray<RemoteCalendar> ();
@@ -2785,11 +3236,25 @@ public class Mail.CalendarView : Adw.Bin {
         var shown = json_string (o, "show_as");
         if (shown.length > 0)
             item.show_as = shown;
+        if (o.has_member ("recurrence"))
+            item.recurrence = Recurrence.from_json (o.get_member ("recurrence"));
+        item.series_id = json_string (o, "series_id");
+        if (o.has_member ("series_start"))
+            item.series_start = o.get_int_member ("series_start");
+        if (o.has_member ("series_end"))
+            item.series_end = o.get_int_member ("series_end");
     }
 
     private static void write_options (Json.Object o, EventItem event) {
         o.set_int_member ("reminder", event.reminder);
         o.set_string_member ("show_as", event.show_as);
+        if (event.recurrence != null)
+            o.set_object_member ("recurrence", event.recurrence.to_json ());
+        if (event.in_series && event.master == null) {
+            o.set_string_member ("series_id", event.series_id);
+            o.set_int_member ("series_start", event.series_start);
+            o.set_int_member ("series_end", event.series_end);
+        }
     }
 
     private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {
@@ -2803,9 +3268,16 @@ public class Mail.CalendarView : Adw.Bin {
             var e = events[i];
             sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d|%s\n", e.calendar_key, e.id, e.title,
                 e.start.to_unix ().to_string (), e.end.to_unix ().to_string (), (int) e.all_day,
-                e.location, e.notes, (int) e.read_only, "%s|%d|%s".printf (e.kind, e.reminder, e.show_as));
+                e.location, e.notes, (int) e.read_only, "%s|%d|%s|%s|%s|%s".printf (e.kind, e.reminder, e.show_as,
+                e.series_id, e.series_start.to_string (), e.recurrence != null ? Json.to_string (wrap_json (e.recurrence.to_json ()), false) : ""));
         }
         return Checksum.compute_for_string (ChecksumType.SHA1, sig.str);
+    }
+
+    private static Json.Node wrap_json (Json.Object o) {
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (o);
+        return node;
     }
 
     private void load_local () {

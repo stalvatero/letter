@@ -48,6 +48,8 @@
     <file alias="icons/scalable/actions/letter-event-study-symbolic.svg">letter-event-study-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-event-none-symbolic.svg">letter-event-none-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-event-reminder-symbolic.svg">letter-event-reminder-symbolic.svg</file>
+    <file alias="sounds/letter-reminder.oga">letter-reminder.oga</file>
+    <file alias="icons/scalable/actions/letter-event-repeat-symbolic.svg">letter-event-repeat-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-heart-circle-users-symbolic.svg">letter-heart-circle-users-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-help-about-symbolic.svg">letter-help-about-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-id-card-symbolic.svg">letter-id-card-symbolic.svg</file>

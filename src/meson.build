@@ -23,6 +23,7 @@ mail_resources = gnome.compile_resources(
     meson.current_source_dir(),
     meson.project_source_root() / 'data' / 'icons' / 'hicolor' / 'scalable' / 'apps',
     meson.project_source_root() / 'data' / 'icons' / 'hicolor' / 'symbolic' / 'actions',
+    meson.project_source_root() / 'data' / 'sounds',
   ],
   dependencies: blueprints,
 )
@@ -106,6 +107,7 @@ mail_sources = files(
   'calendar-store.vala',
   'calendar-time.vala',
   'event-kind.vala',
+  'event-recurrence.vala',
   'pim-journal.vala',
   'calendar-view.vala',
   'event-editor.vala',

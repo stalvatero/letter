@@ -180,6 +180,16 @@
       <summary>Aggregate notification sound</summary>
       <description>When enabled, play only one sound for all new mail found in the same check cycle. When disabled, play a sound for every new message.</description>
     </key>
+    <key name="event-notifications" type="b">
+      <default>true</default>
+      <summary>Calendar reminders</summary>
+      <description>Show a notification before calendar events that have a reminder, with actions to view or snooze it.</description>
+    </key>
+    <key name="event-notification-sound" type="s">
+      <default>'letter-reminder'</default>
+      <summary>Calendar reminder sound</summary>
+      <description>Freedesktop sound name, a file URI, or none to stay silent for calendar reminders.</description>
+    </key>
     <key name="last-download-folder" type="s">
       <default>''</default>
       <summary>Last download folder</summary>
