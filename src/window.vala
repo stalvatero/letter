@@ -801,6 +801,11 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             show_shell_mode ("mail");
     }
 
+    /* A calendar reminder was clicked. */
+    public void show_calendar () {
+        show_shell_mode ("calendar");
+    }
+
     private void show_shell_mode (string mode) {
         if (this.shell_stack == null)
             return;
@@ -1107,6 +1112,13 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         if (this.mail_session != null && account != null)
             identity = this.mail_session.get_identity (account);
         this.message_reader.set_mailbox (account, identity);
+    }
+
+    /* A calendar reminder: View opens the event, Snooze asks when again. */
+    public void handle_event_notification (string kind, string token) {
+        present ();
+        show_shell_mode ("calendar");
+        this.calendar_view?.reminder_action (kind, token);
     }
 
     public void handle_notification (string kind, string token) {

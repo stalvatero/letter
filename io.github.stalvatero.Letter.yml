@@ -29,6 +29,10 @@ finish-args:
   - --share=network
   - --system-talk-name=org.freedesktop.login1
   - --talk-name=org.freedesktop.secrets
+  # Calendar reminders must stay on screen until the user acts (View /
+  # Snooze), as their own source. The notification portal (v1 on Plasma)
+  # has no persistent option and always groups under the app.
+  - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.Flatpak
   - --talk-name=org.gnome.ControlCenter
   - --talk-name=org.gnome.Settings

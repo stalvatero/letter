@@ -79,6 +79,10 @@ public class Mail.CalendarView : Adw.Bin {
         public bool read_only;
         /* EventKind id, "" for none. */
         public string kind = "";
+        /* Minutes before the start, -1 none. */
+        public int reminder = -1;
+        /* Graph showAs value; local events use the same words. */
+        public string show_as = "busy";
     }
 
     private class LocalCalendar : Object {
@@ -145,6 +149,10 @@ public class Mail.CalendarView : Adw.Bin {
     private HashTable<string, string> color_overrides = new HashTable<string, string> (str_hash, str_equal);
     private Gtk.CssProvider color_css = new Gtk.CssProvider ();
     private PimJournal? pending;
+    private uint reminder_timer;
+    private HashTable<string, int64?>? fired_reminders;
+    /* Snoozed reminders: event key → when to show again (unix). */
+    private HashTable<string, int64?>? snoozed_reminders;
     private uint flush_timer;
     private bool flushing;
     private bool color_css_ready;
@@ -477,6 +485,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (this.local_calendars.length == 0)
             add_local_calendar (_("Personal calendar"), "#3584e4", false);
         load_remote_cache ();
+        start_reminders ();
     }
 
     private Gtk.ToggleButton span_button (
@@ -1321,6 +1330,7 @@ public class Mail.CalendarView : Adw.Bin {
         button.add_css_class ("calendar-block");
         paint_color (button, color_for (event.calendar_key), true);
         mark_unsynced (button, event);
+        mark_show_as (button, event);
         button.clicked.connect (() => open_editor (event));
         return button;
     }
@@ -1502,6 +1512,14 @@ public class Mail.CalendarView : Adw.Bin {
             this.title_label.label = agenda_heading (current);
     }
 
+    /* Free time reads lighter; tentative is striped. */
+    private static void mark_show_as (Gtk.Widget widget, EventItem event) {
+        if (event.show_as == "free")
+            widget.add_css_class ("calendar-free");
+        else if (event.show_as == "tentative")
+            widget.add_css_class ("calendar-tentative");
+    }
+
     /* Changes still on their way to Microsoft look a little faded. */
     private void mark_unsynced (Gtk.Widget widget, EventItem event) {
         if (!event.calendar_key.has_prefix ("graph|") || !is_unsynced (event))
@@ -1543,6 +1561,7 @@ public class Mail.CalendarView : Adw.Bin {
         pill.add_css_class ("calendar-pill");
         paint_color (pill, color_for (event.calendar_key), true);
         mark_unsynced (pill, event);
+        mark_show_as (pill, event);
         pill.clicked.connect (() => open_editor (event));
         return pill;
     }
@@ -1748,6 +1767,10 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_string_member ("notes", editor.notes_text);
         if ((!same && editor.kind.length > 0) || (same && editor.kind != editor.original_kind))
             fields.set_string_member ("kind", editor.kind);
+        if (!same || editor.reminder != editor.original_reminder)
+            fields.set_int_member ("reminder", editor.reminder);
+        if (!same || editor.show_as != editor.original_show_as)
+            fields.set_string_member ("show_as", editor.show_as);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         if (previous.has_prefix ("local:"))
             remove_local_event (previous, editor.event_id);
@@ -1781,6 +1804,243 @@ public class Mail.CalendarView : Adw.Bin {
         if (!split_graph_key (key, out account_id, out calendar_id))
             return;
         journal ().enqueue_delete ("calendar", account_id, calendar_id, event_id);
+    }
+
+    /* ---------- reminders ---------- */
+
+    /* Desktop reminders for local calendars and the user's own Microsoft
+     * calendars (not colleagues' shared ones). Checked every 30 s while
+     * Letter runs; a reminder whose moment passed while Letter was closed
+     * still shows if the event has not started yet. */
+    private void start_reminders () {
+        if (this.reminder_timer != 0)
+            return;
+        load_fired_reminders ();
+        check_reminders ();
+        this.reminder_timer = Timeout.add_seconds (30, () => {
+            if (!this.alive) {
+                this.reminder_timer = 0;
+                return Source.REMOVE;
+            }
+            check_reminders ();
+            return Source.CONTINUE;
+        });
+    }
+
+    private void check_reminders () {
+        var now = new DateTime.now_local ().to_unix ();
+        check_snoozed (now);
+        var due = new GenericArray<EventItem> ();
+        for (uint i = 0; i < this.local_calendars.length; i++) {
+            var events = this.local_calendars[i].events;
+            for (uint e = 0; e < events.length; e++)
+                collect_due (events[e], now, due);
+        }
+        var own = new HashTable<string, bool> (str_hash, str_equal);
+        for (uint i = 0; i < this.remote_calendars.length; i++) {
+            if (this.remote_calendars[i].own)
+                own.set (this.remote_calendars[i].key, true);
+        }
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            if (own.contains (this.remote_events[i].calendar_key))
+                collect_due (this.remote_events[i], now, due);
+        }
+        if (due.length == 0)
+            return;
+        for (uint i = 0; i < due.length; i++) {
+            this.fired_reminders.set (reminder_key (due[i]), due[i].start.to_unix ());
+            notify_reminder (due[i]);
+        }
+        save_fired_reminders ();
+    }
+
+    private void notify_reminder (EventItem event) {
+        var settings = new Settings (Config.APP_ID);
+        if (!settings.get_boolean ("notifications"))
+            return;
+        var app = GLib.Application.get_default () as Application;
+        app?.show_calendar_reminder (event.title, reminder_body (event), EVENT_TOKEN + event_key (event));
+    }
+
+    private const string EVENT_TOKEN = "event\x1f";
+
+    /* One occurrence of one event. */
+    private static string event_key (EventItem event) {
+        return "%s|%s|%s".printf (event.calendar_key, event.id, event.start.to_unix ().to_string ());
+    }
+
+    private EventItem? event_by_key (string key) {
+        for (uint i = 0; i < this.local_calendars.length; i++) {
+            var events = this.local_calendars[i].events;
+            for (uint e = 0; e < events.length; e++) {
+                if (event_key (events[e]) == key)
+                    return events[e];
+            }
+        }
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            if (event_key (this.remote_events[i]) == key)
+                return this.remote_events[i];
+        }
+        return null;
+    }
+
+    /* Snoozes that came due; an event that ended or vanished just goes. */
+    private void check_snoozed (int64 now) {
+        var keys = this.snoozed_reminders.get_keys ();
+        var changed = false;
+        foreach (var key in keys) {
+            var at = this.snoozed_reminders.get (key);
+            if (at == null || now < at)
+                continue;
+            this.snoozed_reminders.remove (key);
+            changed = true;
+            var event = event_by_key (key);
+            if (event != null && event.end.to_unix () > now)
+                notify_reminder (event);
+        }
+        if (changed)
+            save_fired_reminders ();
+    }
+
+    /* From the notification: View opens the event, Snooze asks when. */
+    public void reminder_action (string kind, string token) {
+        ensure_open ();
+        if (!token.has_prefix (EVENT_TOKEN))
+            return;
+        var key = token.substring (EVENT_TOKEN.length);
+        var event = event_by_key (key);
+        if (event == null) {
+            var window = get_root () as Window;
+            window?.show_toast (_("This event is no longer in the calendar."));
+            return;
+        }
+        if (kind == "snooze") {
+            ask_snooze.begin (event, key);
+            return;
+        }
+        this.shown_day = start_of_day (event.start);
+        this.mini.set_date (this.shown_day);
+        rebuild_timeline ();
+        cover_shown_day ();
+        open_editor (event);
+    }
+
+    private async void ask_snooze (EventItem event, string key) {
+        var parent = get_root () as Gtk.Widget;
+        if (parent == null)
+            return;
+        var alert = new Adw.AlertDialog (_("Remind me again"), event.title);
+        /* Stacked buttons show last-added on top: add from the bottom up,
+         * so the list reads 5 min, 10 min, … with Cancel last. */
+        var now = new DateTime.now_local ().to_unix ();
+        var start = event.start.to_unix ();
+        alert.add_response ("cancel", _("Cancel"));
+        if (!event.all_day && start > now + 60)
+            alert.add_response ("start", _("At the start"));
+        alert.add_response ("60", _("In 1 hour"));
+        alert.add_response ("30", _("In 30 minutes"));
+        alert.add_response ("10", _("In 10 minutes"));
+        alert.add_response ("5", _("In 5 minutes"));
+        alert.prefer_wide_layout = false;
+        alert.close_response = "cancel";
+        alert.default_response = "10";
+        var response = yield alert.choose (parent, null);
+        if (response == "cancel" || !this.alive)
+            return;
+        int64 at = response == "start" ? start : now + int64.parse (response) * 60;
+        this.snoozed_reminders.set (key, at);
+        save_fired_reminders ();
+    }
+
+    private void collect_due (EventItem event, int64 now, GenericArray<EventItem> due) {
+        if (event.reminder < 0 || event.start == null)
+            return;
+        var start = event.start.to_unix ();
+        var at = start - (int64) event.reminder * 60;
+        /* All-day events stay worth a reminder until the day is over. */
+        var until = event.all_day ? event.end.to_unix () : start + 60;
+        if (now < at || now > until)
+            return;
+        if (this.fired_reminders.contains (reminder_key (event)))
+            return;
+        due.add (event);
+    }
+
+    private static string reminder_key (EventItem event) {
+        return "%s|%s|%s|%d".printf (event.calendar_key, event.id, event.start.to_unix ().to_string (), event.reminder);
+    }
+
+    private static string reminder_body (EventItem event) {
+        var now = new DateTime.now_local ();
+        string when;
+        if (event.all_day) {
+            when = same_day (event.start, now) ? _("Today, all day")
+                : same_day (event.start, now.add_days (1)) ? _("Tomorrow, all day")
+                : event.start.format ("%a %e %b");
+        } else {
+            var range = "%s – %s".printf (event.start.format ("%H:%M"), event.end.format ("%H:%M"));
+            when = same_day (event.start, now) ? range
+                : same_day (event.start, now.add_days (1)) ? _("Tomorrow, %s").printf (range)
+                : "%s, %s".printf (event.start.format ("%a %e %b"), range);
+        }
+        if (event.location.length > 0)
+            return "%s · %s".printf (when, event.location);
+        return when;
+    }
+
+    private static string reminders_path () {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", "calendar-reminders.json");
+    }
+
+    private void load_fired_reminders () {
+        this.fired_reminders = new HashTable<string, int64?> (str_hash, str_equal);
+        this.snoozed_reminders = new HashTable<string, int64?> (str_hash, str_equal);
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_file (reminders_path ());
+            var root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
+                return;
+            var top = root.get_object ();
+            read_times (top.has_member ("fired") ? top.get_object_member ("fired") : top, this.fired_reminders);
+            if (top.has_member ("snoozed"))
+                read_times (top.get_object_member ("snoozed"), this.snoozed_reminders);
+        } catch (Error e) {
+            /* First run: nothing fired yet. */
+        }
+    }
+
+    private static void read_times (Json.Object from, HashTable<string, int64?> into) {
+        foreach (var key in from.get_members ()) {
+            var node = from.get_member (key);
+            if (node.get_node_type () == Json.NodeType.VALUE && node.get_value_type () == typeof (int64))
+                into.set (key, node.get_int ());
+        }
+    }
+
+    /* Keeps two days of history: enough to never repeat one. */
+    private void save_fired_reminders () {
+        var horizon = new DateTime.now_local ().add_days (-2).to_unix ();
+        var fired = new Json.Object ();
+        this.fired_reminders.foreach ((key, start) => {
+            if (start >= horizon)
+                fired.set_int_member (key, start);
+        });
+        var snoozed = new Json.Object ();
+        this.snoozed_reminders.foreach ((key, at) => snoozed.set_int_member (key, at));
+        var top = new Json.Object ();
+        top.set_object_member ("fired", fired);
+        top.set_object_member ("snoozed", snoozed);
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (top);
+        var generator = new Json.Generator ();
+        generator.set_root (node);
+        try {
+            DirUtils.create_with_parents (Path.get_dirname (reminders_path ()), 0700);
+            FileUtils.set_contents (reminders_path (), generator.to_data (null));
+        } catch (Error e) {
+            warning ("Calendar reminders: %s", e.message);
+        }
     }
 
     /* ---------- pending changes ---------- */
@@ -1899,6 +2159,9 @@ public class Mail.CalendarView : Adw.Bin {
         }
         var f = op.fields;
         var all_day = f.has_member ("all_day") && f.get_boolean_member ("all_day");
+        int? reminder = null;
+        if (f.has_member ("reminder"))
+            reminder = (int) f.get_int_member ("reminder");
         return client.save_calendar_event_sync (
             op.container_id,
             op.is_create ? null : op.item_id,
@@ -1910,6 +2173,8 @@ public class Mail.CalendarView : Adw.Bin {
             f.has_member ("location") ? f.get_string_member ("location") : "",
             f.has_member ("notes") ? f.get_string_member ("notes") : null,
             f.has_member ("kind") ? f.get_string_member ("kind") : null,
+            reminder,
+            f.has_member ("show_as") ? f.get_string_member ("show_as") : null,
             null
         );
     }
@@ -1999,6 +2264,10 @@ public class Mail.CalendarView : Adw.Bin {
                 found.notes = f.get_string_member ("notes");
             if (f.has_member ("kind"))
                 found.kind = f.get_string_member ("kind");
+            if (f.has_member ("reminder"))
+                found.reminder = (int) f.get_int_member ("reminder");
+            if (f.has_member ("show_as"))
+                found.show_as = f.get_string_member ("show_as");
         }
         /* Placeholders from an earlier session whose change is gone. */
         for (int e = (int) events.length - 1; e >= 0; e--) {
@@ -2253,6 +2522,8 @@ public class Mail.CalendarView : Adw.Bin {
         event.location = editor.place;
         event.notes = editor.notes_text;
         event.kind = editor.kind;
+        event.reminder = editor.reminder;
+        event.show_as = editor.show_as;
         event.calendar_key = key;
     }
 
@@ -2295,6 +2566,8 @@ public class Mail.CalendarView : Adw.Bin {
         event.location = editor.place;
         event.notes = editor.notes_text;
         event.kind = editor.kind;
+        event.reminder = editor.reminder;
+        event.show_as = editor.show_as;
         event.read_only = false;
         save_remote_cache ();
     }
@@ -2453,6 +2726,8 @@ public class Mail.CalendarView : Adw.Bin {
                 location = hit.location,
                 notes = hit.notes,
                 kind = EventKind.is_known (hit.kind) ? hit.kind : "",
+                reminder = hit.reminder,
+                show_as = hit.show_as,
                 read_only = !calendar.can_edit,
             });
         }
@@ -2502,6 +2777,19 @@ public class Mail.CalendarView : Adw.Bin {
         }
     }
 
+    private static void read_options (Json.Object o, EventItem item) {
+        if (o.has_member ("reminder") && o.get_member ("reminder").get_value_type () == typeof (int64))
+            item.reminder = (int) o.get_int_member ("reminder");
+        var shown = json_string (o, "show_as");
+        if (shown.length > 0)
+            item.show_as = shown;
+    }
+
+    private static void write_options (Json.Object o, EventItem event) {
+        o.set_int_member ("reminder", event.reminder);
+        o.set_string_member ("show_as", event.show_as);
+    }
+
     private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {
         var sig = new StringBuilder ();
         for (uint i = 0; i < cals.length; i++) {
@@ -2513,7 +2801,7 @@ public class Mail.CalendarView : Adw.Bin {
             var e = events[i];
             sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d|%s\n", e.calendar_key, e.id, e.title,
                 e.start.to_unix ().to_string (), e.end.to_unix ().to_string (), (int) e.all_day,
-                e.location, e.notes, (int) e.read_only, e.kind);
+                e.location, e.notes, (int) e.read_only, "%s|%d|%s".printf (e.kind, e.reminder, e.show_as));
         }
         return Checksum.compute_for_string (ChecksumType.SHA1, sig.str);
     }
@@ -2562,6 +2850,7 @@ public class Mail.CalendarView : Adw.Bin {
                             notes = json_string (event_obj, "notes"),
                             kind = json_string (event_obj, "kind"),
                         };
+                        read_options (event_obj, item);
                         if (item.id.length == 0 || !read_when (event_obj, item))
                             continue;
                         local.events.add (item);
@@ -2605,6 +2894,7 @@ public class Mail.CalendarView : Adw.Bin {
                 event_obj.set_string_member ("notes", event.notes);
                 if (event.kind.length > 0)
                     event_obj.set_string_member ("kind", event.kind);
+                write_options (event_obj, event);
                 events.add_object_element (event_obj);
             }
             obj.set_array_member ("events", events);
@@ -2684,6 +2974,7 @@ public class Mail.CalendarView : Adw.Bin {
                         kind = json_string (o, "kind"),
                         read_only = o.has_member ("read_only") && o.get_boolean_member ("read_only"),
                     };
+                    read_options (o, item);
                     if (read_when (o, item))
                         this.remote_events.add (item);
                 }
@@ -2721,6 +3012,7 @@ public class Mail.CalendarView : Adw.Bin {
             o.set_string_member ("notes", event.notes);
             if (event.kind.length > 0)
                 o.set_string_member ("kind", event.kind);
+            write_options (o, event);
             o.set_boolean_member ("read_only", event.read_only);
             events.add_object_element (o);
         }

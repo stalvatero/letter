@@ -90,6 +90,8 @@ public class Mail.ContactsView : Adw.Bin {
         public string tag = "";
         public bool local;
         public bool gal;
+        /* A server read is under way. */
+        public bool refreshing;
         public string local_id = "";
         public string color = "";
         public GenericArray<LetterGraph.BookContact>? people;
@@ -193,6 +195,12 @@ public class Mail.ContactsView : Adw.Bin {
     private bool rebuilding;
     private bool opened;
     private bool alive = true;
+    /* Contact changes waiting for Microsoft (see PimJournal). */
+    private PimJournal? pending;
+    private Json.Object? people_cache;
+    private bool told_no_gal;
+    private uint flush_timer;
+    private bool flushing;
     private uint books_generation;
     private uint people_generation;
     private Cancellable? people_cancellable;
@@ -1066,19 +1074,41 @@ public class Mail.ContactsView : Adw.Bin {
         present_people ();
     }
 
+    /* Cache first: a book read before shows at once from disk (offline
+     * too) and is refreshed from Microsoft behind it. */
     private async bool fetch_people (BookRef book) {
         if (book.people != null)
             return true;
         if (book.local || book.account == null)
             return false;
+        var cached = cached_people (book);
+        if (cached != null) {
+            book.people = cached;
+            settle_people (book, book.people);
+            refresh_category_rows ();
+            refresh_book.begin (book);
+            return true;
+        }
+        var parsed = yield read_book (book);
+        if (!this.alive || parsed == null)
+            return false;
+        book.people = parsed;
+        settle_people (book, book.people);
+        save_people_cache ();
+        refresh_category_rows ();
+        return true;
+    }
+
+    /* One read of a book from Microsoft; null when it failed. */
+    private async GenericArray<LetterGraph.BookContact>? read_book (BookRef book) {
         var ident = identity_for (book.account);
         if (ident == null)
-            return false;
+            return null;
         var folder_id = book.folder_id;
         var gal = book.gal;
         GenericArray<LetterGraph.BookContact>? parsed = null;
         Error? err = null;
-        SourceFunc resume = fetch_people.callback;
+        SourceFunc resume = read_book.callback;
         new Thread<void*> ("letter-contacts", () => {
             try {
                 var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
@@ -1098,23 +1128,149 @@ public class Mail.ContactsView : Adw.Bin {
         });
         yield;
         if (!this.alive)
-            return false;
+            return null;
         if (err != null) {
             warning ("Contacts “%s”: %s", book.name, err.message);
             if (gal && err.message.contains ("403")) {
-                book.people = new GenericArray<LetterGraph.BookContact> ();
-                toast (_("This account has no organization directory."));
-                return true;
+                if (!this.told_no_gal) {
+                    this.told_no_gal = true;
+                    toast (_("This account has no organization directory."));
+                }
+                return new GenericArray<LetterGraph.BookContact> ();
             }
-            return false;
+            return null;
         }
-        book.people = parsed ?? new GenericArray<LetterGraph.BookContact> ();
+        return parsed ?? new GenericArray<LetterGraph.BookContact> ();
+    }
+
+    /* Waiting changes on top, then what only Letter keeps (photos, extra
+     * fields). */
+    private void settle_people (BookRef book, GenericArray<LetterGraph.BookContact> people) {
+        overlay_pending (book, people);
+        for (uint i = 0; i < people.length; i++) {
+            apply_known_photo (people[i]);
+            apply_known_fields (people[i]);
+        }
+    }
+
+    /* Read a loaded book again; apply what changed on the server. */
+    private async void refresh_book (BookRef book) {
+        if (book.local || book.account == null || book.refreshing)
+            return;
+        book.refreshing = true;
+        var fresh = yield read_book (book);
+        book.refreshing = false;
+        if (!this.alive || fresh == null || book.people == null)
+            return;
+        settle_people (book, fresh);
+        if (people_signature (fresh) == people_signature (book.people))
+            return;
+        var account_id = book.account.source_uid ?? book.account.uid;
+        /* Favorites keep their own copy: follow the server, and let go of
+         * contacts deleted there. */
+        var known = new HashTable<string, LetterGraph.BookContact> (str_hash, str_equal);
+        for (uint i = 0; i < fresh.length; i++)
+            known.set (fresh[i].id, fresh[i]);
         for (uint i = 0; i < book.people.length; i++) {
-            apply_known_photo (book.people[i]);
-            apply_known_fields (book.people[i]);
+            var old = book.people[i];
+            var fav = find_fav (account_id, old.id);
+            if (fav == null)
+                continue;
+            var now = known.get (old.id);
+            if (now != null)
+                copy_into (fav.person, now);
+            else if (!book.gal)
+                drop_favorite (account_id, old.id);
         }
+        book.people = fresh;
+        save_favorites ();
+        save_people_cache ();
+        refresh_favorites_row ();
         refresh_category_rows ();
-        return true;
+        if (this.active_book == book || this.showing_favorites
+            || (this.active_book != null && this.active_book.category))
+            present_people ();
+    }
+
+    private static string people_signature (GenericArray<LetterGraph.BookContact> people) {
+        var all = new Json.Array ();
+        for (uint i = 0; i < people.length; i++)
+            all.add_object_element (contact_to_json (people[i]));
+        var node = new Json.Node (Json.NodeType.ARRAY);
+        node.set_array (all);
+        var generator = new Json.Generator ();
+        generator.set_root (node);
+        return Checksum.compute_for_string (ChecksumType.SHA1, generator.to_data (null));
+    }
+
+    /* ---------- people cache ---------- */
+
+    private static string cache_key (BookRef book) {
+        if (book.local || book.account == null || book.favorites || book.category)
+            return "";
+        var account_id = book.account.source_uid ?? book.account.uid;
+        return book.gal ? "gal:" + account_id : "graph:" + account_id + ":" + book.folder_id;
+    }
+
+    private static string people_cache_path () {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", "contacts-cache.json");
+    }
+
+    private GenericArray<LetterGraph.BookContact>? cached_people (BookRef book) {
+        if (this.people_cache == null) {
+            this.people_cache = new Json.Object ();
+            try {
+                var parser = new Json.Parser ();
+                parser.load_from_file (people_cache_path ());
+                var root = parser.get_root ();
+                if (root != null && root.get_node_type () == Json.NodeType.OBJECT)
+                    this.people_cache = root.get_object ();
+            } catch (Error e) {
+                /* No cache yet. */
+            }
+        }
+        var key = cache_key (book);
+        if (key.length == 0 || !this.people_cache.has_member (key))
+            return null;
+        var node = this.people_cache.get_member (key);
+        if (node.get_node_type () != Json.NodeType.ARRAY)
+            return null;
+        var people = new GenericArray<LetterGraph.BookContact> ();
+        foreach (var item in node.get_array ().get_elements ()) {
+            if (item.get_node_type () == Json.NodeType.OBJECT)
+                people.add (contact_from_json (item.get_object ()));
+        }
+        return people;
+    }
+
+    /* Every Microsoft book read this session, as Letter shows it now
+     * (photos live in their own file). */
+    private void save_people_cache () {
+        if (this.people_cache == null)
+            this.people_cache = new Json.Object ();
+        var still = new HashTable<string, bool> (str_hash, str_equal);
+        for (uint i = 0; i < this.accounts.length; i++)
+            still.set (this.accounts[i].source_uid ?? this.accounts[i].uid, true);
+        for (uint i = 0; i < this.books.length; i++) {
+            var book = this.books[i];
+            var key = cache_key (book);
+            if (key.length == 0 || book.people == null)
+                continue;
+            var list = new Json.Array ();
+            for (uint p = 0; p < book.people.length; p++) {
+                var o = contact_to_json (book.people[p]);
+                o.remove_member ("photo");
+                list.add_object_element (o);
+            }
+            this.people_cache.set_array_member (key, list);
+        }
+        /* Accounts removed from Letter take their contacts with them. */
+        foreach (var key in this.people_cache.get_members ()) {
+            var parts = key.split (":");
+            if (parts.length < 2 || !still.contains (parts[1]))
+                this.people_cache.remove_member (key);
+        }
+        write_json (people_cache_path (), this.people_cache);
     }
 
     private void present_people () {
@@ -1418,6 +1574,10 @@ public class Mail.ContactsView : Adw.Bin {
                 compose_to (line.person.name, line.person.email);
         });
         paint_actions (line, false);
+        if (seed.account != null && is_unsynced (seed.account, person)) {
+            name_box.add_css_class ("calendar-unsynced");
+            name_box.tooltip_text = _("Not sent to Microsoft yet");
+        }
         return line;
     }
 
@@ -1646,6 +1806,8 @@ public class Mail.ContactsView : Adw.Bin {
             present_people ();
     }
 
+    /* Saving never waits for the network: the contact changes in Letter
+     * now and reaches Microsoft from the journal. */
     private async void save_contact (
         Account account,
         string folder_id,
@@ -1655,47 +1817,13 @@ public class Mail.ContactsView : Adw.Bin {
         BookRef? drop_book = null,
         string drop_id = ""
     ) {
-        var ident = identity_for (account);
-        if (ident == null) {
-            card.set_busy (false);
-            toast (_("Could not save the contact"));
-            return;
-        }
-        LetterGraph.BookContact? saved = null;
-        Error? err = null;
-        SourceFunc resume = save_contact.callback;
-        new Thread<void*> ("letter-contact-save", () => {
-            try {
-                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
-                var client = new LetterGraph.Client (token);
-                saved = client.save_book_contact_sync (folder_id, draft, null);
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                resume ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        if (!this.alive)
-            return;
-        card.set_busy (false);
-        if (err != null || saved == null) {
-            warning ("Save contact: %s", err != null ? err.message : "empty");
-            var denied = err != null && (err.message.contains ("403") || err.message.contains ("ErrorAccessDenied"));
-            toast (denied
-                ? _("Microsoft still shares this address book for reading.")
-                : _("Could not save the contact"));
-            return;
-        }
-        saved.photo = draft.photo;
-        saved.given_name = draft.given_name;
-        saved.surname = draft.surname;
-        saved.details = draft.details;
-        if (saved.categories.length == 0)
-            copy_categories (draft, saved);
+        var account_id = account.source_uid ?? account.uid;
+        var saved = copy_contact (draft);
+        if (original != null && original.id.length > 0)
+            saved.id = original.id;
+        else
+            saved.id = PimJournal.new_pending_id ();
+        queue_contact_upsert (account_id, folder_id, saved);
         apply_saved (account, folder_id, saved, original);
         remember_photo (saved);
         remember_custom_fields (saved);
@@ -1706,8 +1834,233 @@ public class Mail.ContactsView : Adw.Bin {
             if (this.active_book == drop_book)
                 present_people ();
         }
+        save_people_cache ();
+        card.set_busy (false);
         card.close ();
         present_people ();
+        schedule_flush ();
+    }
+
+    private void queue_contact_upsert (string account_id, string folder_id, LetterGraph.BookContact person) {
+        var body = contact_to_json (person);
+        /* Photos stay in Letter; the journal only carries what Graph gets. */
+        body.remove_member ("photo");
+        var fields = new Json.Object ();
+        fields.set_object_member ("contact", body);
+        journal ().enqueue_upsert ("contact", account_id, folder_id, person.id, fields);
+    }
+
+    /* ---------- pending changes ---------- */
+
+    private PimJournal journal () {
+        if (this.pending == null) {
+            this.pending = new PimJournal (
+                Path.build_filename (Environment.get_user_data_dir (), "letter", "contacts-pending.json"));
+            this.pending.load ();
+        }
+        return this.pending;
+    }
+
+    /* Timer, F5, startup: send what waits, then read back every book
+     * already shown this session, so server-side edits arrive. */
+    public void flush_pending_changes () {
+        sync_now.begin ();
+    }
+
+    private async void sync_now () {
+        journal ().wake ();
+        yield flush_pending ();
+        for (uint i = 0; i < this.books.length && this.alive; i++) {
+            var book = this.books[i];
+            if (book.people != null && !book.local && !book.favorites && !book.category && !book.gal)
+                yield refresh_book (book);
+        }
+    }
+
+    private void schedule_flush () {
+        if (this.flush_timer != 0)
+            Source.remove (this.flush_timer);
+        this.flush_timer = Timeout.add_seconds (3, () => {
+            this.flush_timer = 0;
+            flush_pending.begin ();
+            return Source.REMOVE;
+        });
+    }
+
+    private async void flush_pending () {
+        if (this.flushing)
+            return;
+        this.flushing = true;
+        var pending = journal ();
+        var refused = 0;
+        var changed = false;
+        while (this.alive) {
+            var op = pending.next_due (get_monotonic_time ());
+            if (op == null)
+                break;
+            var account = account_by_id (op.account_id);
+            var ident = account != null ? identity_for (account) : null;
+            if (ident == null) {
+                pending.defer (op, "no account", get_monotonic_time ());
+                continue;
+            }
+            pending.begin (op);
+            LetterGraph.BookContact? created = null;
+            Error? err = null;
+            SourceFunc resume = flush_pending.callback;
+            new Thread<void*> ("letter-contact-push", () => {
+                try {
+                    var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
+                    var client = new LetterGraph.Client (token);
+                    if (op.action == "delete") {
+                        client.delete_book_contact_sync (op.item_id, null);
+                    } else {
+                        var person = contact_from_json (op.fields.get_object_member ("contact"));
+                        person.id = op.is_create ? "" : op.item_id;
+                        created = client.save_book_contact_sync (op.container_id, person, null);
+                    }
+                } catch (Error e) {
+                    err = e;
+                }
+                Idle.add (() => {
+                    resume ();
+                    return Source.REMOVE;
+                });
+                return null;
+            });
+            yield;
+            if (err == null) {
+                if (op.is_create && created != null && created.id.length > 0) {
+                    var old_id = op.item_id;
+                    pending.rekey ("contact", op.account_id, old_id, created.id);
+                    rekey_person (op.account_id, old_id, created.id);
+                    changed = true;
+                }
+                pending.done (op);
+                continue;
+            }
+            var status = http_status (err.message);
+            if (op.action == "delete" && status == 404) {
+                pending.done (op);
+                continue;
+            }
+            if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
+                warning ("Contact change refused (%u): %s", status, err.message);
+                refused++;
+                if (op.is_create)
+                    drop_person_everywhere (op.account_id, op.item_id);
+                pending.done (op);
+                changed = true;
+                continue;
+            }
+            debug ("Contact change waits: %s", err.message);
+            pending.defer (op, err.message, get_monotonic_time ());
+        }
+        this.flushing = false;
+        if (!this.alive)
+            return;
+        if (refused > 0)
+            toast (_("Microsoft refused some contact changes; reopen the address book to see its copy."));
+        if (changed) {
+            save_people_cache ();
+            present_people ();
+        }
+    }
+
+    private static uint http_status (string message) {
+        var at = message.index_of (" HTTP ");
+        if (at < 0)
+            return 0;
+        uint64 code = 0;
+        if (!uint64.try_parse (message.substring (at + 6, 3), out code, null, 10))
+            return 0;
+        return (uint) code;
+    }
+
+    private bool book_of_account (BookRef book, string account_id) {
+        return !book.local && !book.favorites && !book.category && book.account != null
+            && (book.account.source_uid ?? book.account.uid) == account_id;
+    }
+
+    /* The server gave a contact made in Letter its real id. */
+    private void rekey_person (string account_id, string old_id, string new_id) {
+        for (uint i = 0; i < this.books.length; i++) {
+            var book = this.books[i];
+            if (!book_of_account (book, account_id) || book.people == null)
+                continue;
+            for (uint p = 0; p < book.people.length; p++) {
+                var person = book.people[p];
+                if (person.id != old_id)
+                    continue;
+                person.id = new_id;
+                remember_photo (person);
+                remember_custom_fields (person);
+                this.photos.remove (old_id);
+                if (this.selected_contact_id == old_id)
+                    this.selected_contact_id = new_id;
+            }
+        }
+        var fav = find_fav (account_id, old_id);
+        if (fav != null) {
+            fav.person.id = new_id;
+            save_favorites ();
+        }
+        save_photos ();
+    }
+
+    private void drop_person_everywhere (string account_id, string id) {
+        for (uint i = 0; i < this.books.length; i++) {
+            if (book_of_account (this.books[i], account_id))
+                drop_person_from_memory (this.books[i], id);
+        }
+        drop_favorite (account_id, id);
+        save_favorites ();
+    }
+
+    /* Contacts just read from Microsoft: lay the changes still waiting on
+     * top, so a reload never undoes (or resurrects) what the user did. */
+    private void overlay_pending (BookRef book, GenericArray<LetterGraph.BookContact> people) {
+        if (book.account == null || book.gal)
+            return;
+        var account_id = book.account.source_uid ?? book.account.uid;
+        var pending = journal ();
+        for (uint i = 0; i < pending.length; i++) {
+            var op = pending.get_op (i);
+            if (op.domain != "contact" || op.account_id != account_id)
+                continue;
+            int at = -1;
+            for (uint p = 0; p < people.length; p++) {
+                if (people[p].id == op.item_id) {
+                    at = (int) p;
+                    break;
+                }
+            }
+            if (op.action == "delete") {
+                if (at >= 0)
+                    people.remove_index (at);
+                continue;
+            }
+            if (op.container_id != book.folder_id) {
+                if (at >= 0)
+                    people.remove_index (at);
+                continue;
+            }
+            var person = contact_from_json (op.fields.get_object_member ("contact"));
+            person.id = op.item_id;
+            if (at >= 0)
+                people[at] = person;
+            else
+                people.add (person);
+        }
+        people.sort_with_data ((a, b) => a.name.collate (b.name));
+    }
+
+    internal bool is_unsynced (Account? account, LetterGraph.BookContact person) {
+        if (PimJournal.is_pending_id (person.id))
+            return true;
+        if (account == null)
+            return false;
+        return journal ().has_item ("contact", account.source_uid ?? account.uid, person.id);
     }
 
     private void apply_saved (
@@ -2433,6 +2786,7 @@ public class Mail.ContactsView : Adw.Bin {
         if (locals)
             save_local_books ();
         save_favorites ();
+        save_people_cache ();
         refresh_category_rows ();
         present_people ();
         if (denied)
@@ -2474,34 +2828,29 @@ public class Mail.ContactsView : Adw.Bin {
         return null;
     }
 
+    /* A category change on a Microsoft contact: queued like any edit. The
+     * folder is not needed for an update. */
     private async bool save_graph_person (Account account, LetterGraph.BookContact person) {
-        var ident = identity_for (account);
-        if (ident == null)
+        if (person.id.length == 0)
             return false;
-        Error? err = null;
-        SourceFunc resume = save_graph_person.callback;
-        new Thread<void*> ("letter-contact-tag", () => {
-            try {
-                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
-                var client = new LetterGraph.Client (token);
-                client.save_book_contact_sync ("", person, null);
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                resume ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        if (!this.alive)
-            return false;
-        if (err != null) {
-            warning ("Save contact category: %s", err.message);
-            return false;
-        }
+        queue_contact_upsert (account.source_uid ?? account.uid, folder_of (account, person.id), person);
+        save_people_cache ();
+        schedule_flush ();
         return true;
+    }
+
+    private string folder_of (Account account, string id) {
+        var account_id = account.source_uid ?? account.uid;
+        for (uint i = 0; i < this.books.length; i++) {
+            var book = this.books[i];
+            if (!book_of_account (book, account_id) || book.gal || book.people == null)
+                continue;
+            for (uint p = 0; p < book.people.length; p++) {
+                if (book.people[p].id == id)
+                    return book.folder_id;
+            }
+        }
+        return "";
     }
 
     private async void delete_people (GenericArray<ContactLine> lines) {
@@ -2552,6 +2901,7 @@ public class Mail.ContactsView : Adw.Bin {
         if (locals)
             save_local_books ();
         save_favorites ();
+        save_people_cache ();
         refresh_favorites_row ();
         refresh_category_rows ();
         present_people ();
@@ -2562,32 +2912,8 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     private async bool delete_graph_person (Account account, string id) {
-        var ident = identity_for (account);
-        if (ident == null)
-            return false;
-        Error? err = null;
-        SourceFunc resume = delete_graph_person.callback;
-        new Thread<void*> ("letter-contact-delete", () => {
-            try {
-                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
-                var client = new LetterGraph.Client (token);
-                client.delete_book_contact_sync (id, null);
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                resume ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        if (!this.alive)
-            return false;
-        if (err != null) {
-            warning ("Delete contact: %s", err.message);
-            return false;
-        }
+        journal ().enqueue_delete ("contact", account.source_uid ?? account.uid, "", id);
+        schedule_flush ();
         return true;
     }
 

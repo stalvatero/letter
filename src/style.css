@@ -1505,3 +1505,19 @@ menubutton.has-update-badge > button:checked {
 .calendar-unsynced {
   opacity: 0.6;
 }
+
+/* "Show as" on calendar blocks. */
+.calendar-block.calendar-free,
+.calendar-pill.calendar-free {
+  background-image: linear-gradient(alpha(@window_bg_color, 0.45), alpha(@window_bg_color, 0.45));
+}
+
+.calendar-block.calendar-tentative,
+.calendar-pill.calendar-tentative {
+  background-image: repeating-linear-gradient(135deg, alpha(@window_bg_color, 0.5) 0 4px, transparent 4px 8px);
+}
+
+.event-options {
+  padding-top: 10px;
+  border-top: 1px solid alpha(currentColor, 0.1);
+}

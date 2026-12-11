@@ -958,6 +958,7 @@ public partial class Mail.Window {
 
     private async void startup_refresh (Cancellable cancellable) {
         this.calendar_view?.sync_with_mail ();
+        this.contacts_view?.flush_pending_changes ();
         var account = this.selected_account;
         if (this.mail_session == null || account == null || account.kind == AccountKind.LOCAL || !account.has_mail)
             return;

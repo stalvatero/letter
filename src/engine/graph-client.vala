@@ -177,6 +177,10 @@ public class LetterGraph.GraphEvent : Object {
     public string notes = "";
     /* Letter event kind (EventKind id), "" when none. */
     public string kind = "";
+    /* Minutes before the start; -1 when the reminder is off. */
+    public int reminder = -1;
+    /* Graph showAs: free, tentative, busy, oof, workingElsewhere. */
+    public string show_as = "busy";
 }
 
 public class LetterGraph.Client : Object {
@@ -619,7 +623,7 @@ public class LetterGraph.Client : Object {
         GenericArray<GraphEvent> into,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled&$expand=%s".printf (
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs&$expand=%s".printf (
             Uri.escape_string (calendar_id, null, false),
             Uri.escape_string (start_iso, null, false),
             Uri.escape_string (end_iso, null, false),
@@ -659,9 +663,11 @@ public class LetterGraph.Client : Object {
         string location,
         string? notes,
         string? kind,
+        int? reminder,
+        string? show_as,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        var body = calendar_event_json (title, start, end, all_day, location, notes, kind);
+        var body = calendar_event_json (title, start, end, all_day, location, notes, kind, reminder, show_as);
         if (same_calendar && event_id != null && event_id.length > 0) {
             var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
                 Uri.escape_string (event_id, null, false)
@@ -745,6 +751,10 @@ public class LetterGraph.Client : Object {
             location = place,
             notes = (string_member_or_null (o, "bodyPreview") ?? "").strip (),
             kind = extended_value (o, KIND_PROPERTY),
+            reminder = bool_member (o, "isReminderOn", false) && o.has_member ("reminderMinutesBeforeStart")
+                && o.get_member ("reminderMinutesBeforeStart").get_value_type () == typeof (int64)
+                ? (int) o.get_int_member ("reminderMinutesBeforeStart").clamp (0, 60 * 24 * 60) : -1,
+            show_as = string_member_or_null (o, "showAs") ?? "busy",
         };
     }
 
@@ -772,7 +782,9 @@ public class LetterGraph.Client : Object {
         bool all_day,
         string location,
         string? notes,
-        string? kind = null
+        string? kind = null,
+        int? reminder = null,
+        string? show_as = null
     ) {
         var start_o = new Json.Object ();
         var end_o = new Json.Object ();
@@ -809,6 +821,14 @@ public class LetterGraph.Client : Object {
             body.set_string_member ("content", notes);
             root.set_object_member ("body", body);
         }
+        /* null: leave alone. -1 turns the reminder off. */
+        if (reminder != null) {
+            root.set_boolean_member ("isReminderOn", reminder >= 0);
+            if (reminder >= 0)
+                root.set_int_member ("reminderMinutesBeforeStart", reminder);
+        }
+        if (show_as != null && show_as.length > 0)
+            root.set_string_member ("showAs", show_as);
         /* null kind: leave it alone; "" clears it. */
         if (kind != null) {
             var prop = new Json.Object ();

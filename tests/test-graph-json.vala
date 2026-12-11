@@ -192,6 +192,34 @@ void test_event_kind_roundtrip () {
     assert (plain != null && plain.kind == "");
 }
 
+void test_event_reminder_show_as () {
+    var start = new DateTime.local (2026, 12, 10, 9, 30, 0);
+    var o = parse (Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", null, null, 15, "tentative"));
+    assert (o.get_boolean_member ("isReminderOn"));
+    assert (o.get_int_member ("reminderMinutesBeforeStart") == 15);
+    assert (o.get_string_member ("showAs") == "tentative");
+    var off = parse (Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", null, null, -1, null));
+    assert (!off.get_boolean_member ("isReminderOn"));
+    assert (!off.has_member ("showAs"));
+    var untouched = parse (Client.calendar_event_json ("Call", start, start.add_minutes (30), false, "", null));
+    assert (!untouched.has_member ("isReminderOn"));
+
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "r1", "subject": "Sync",
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"},
+        "isReminderOn": true, "reminderMinutesBeforeStart": 30, "showAs": "oof"
+    }"""), "cal");
+    assert (e.reminder == 30 && e.show_as == "oof");
+    var silent = Client.graph_event_from_json (parse ("""{
+        "id": "r2", "subject": "Sync",
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"},
+        "isReminderOn": false, "reminderMinutesBeforeStart": 15
+    }"""), "cal");
+    assert (silent.reminder == -1 && silent.show_as == "busy");
+}
+
 int main (string[] args) {
     Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
@@ -201,6 +229,7 @@ int main (string[] args) {
     Test.add_func ("/graph-json/folder", test_folder);
     Test.add_func ("/graph-json/event-utc", test_event_utc);
     Test.add_func ("/graph-json/event-kind", test_event_kind_roundtrip);
+    Test.add_func ("/graph-json/event-reminder", test_event_reminder_show_as);
     Test.add_func ("/graph-json/event-named-zone", test_event_named_zone);
     Test.add_func ("/graph-json/event-all-day-shifted", test_event_all_day_shifted);
     Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);

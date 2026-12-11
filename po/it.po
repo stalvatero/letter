@@ -4877,3 +4877,96 @@ msgstr "Microsoft ha rifiutato la modifica a «%s»: viene mostrata di nuovo la 
 
 msgid "Microsoft refused some calendar changes; its copy is shown again."
 msgstr "Microsoft ha rifiutato alcune modifiche al calendario: viene mostrata di nuovo la sua versione."
+
+msgid "Microsoft refused some contact changes; reopen the address book to see its copy."
+msgstr "Microsoft ha rifiutato alcune modifiche ai contatti: riapri la rubrica per vedere la sua versione."
+
+msgid "Reminder"
+msgstr "Promemoria"
+
+msgid "Show as"
+msgstr "Mostra come"
+
+msgid "Options"
+msgstr "Opzioni"
+
+msgctxt "show as"
+msgid "Free"
+msgstr "Libero"
+
+msgctxt "show as"
+msgid "Tentative"
+msgstr "Provvisorio"
+
+msgctxt "show as"
+msgid "Busy"
+msgstr "Occupato"
+
+msgctxt "show as"
+msgid "Away"
+msgstr "Fuori sede"
+
+msgctxt "show as"
+msgid "Working elsewhere"
+msgstr "Lavoro altrove"
+
+msgctxt "reminder"
+msgid "None"
+msgstr "Nessuno"
+
+msgid "A week before at 9:00"
+msgstr "Una settimana prima alle 9:00"
+
+#, c-format
+msgid "%d day before at 9:00"
+msgid_plural "%d days before at 9:00"
+msgstr[0] "%d giorno prima alle 9:00"
+msgstr[1] "%d giorni prima alle 9:00"
+
+msgid "At the start"
+msgstr "All'inizio"
+
+#, c-format
+msgid "%s before"
+msgstr "%s prima"
+
+msgid "Today, all day"
+msgstr "Oggi, tutto il giorno"
+
+msgid "Tomorrow, all day"
+msgstr "Domani, tutto il giorno"
+
+#, c-format
+msgid "Tomorrow, %s"
+msgstr "Domani, %s"
+
+msgid "View"
+msgstr "Visualizza"
+
+msgid "Snooze"
+msgstr "Posponi"
+
+#, c-format
+msgid "Calendar event – %s"
+msgstr "Evento calendario – %s"
+
+msgid "Calendar event"
+msgstr "Evento calendario"
+
+msgid "This event is no longer in the calendar."
+msgstr "Questo evento non è più nel calendario."
+
+msgid "Remind me again"
+msgstr "Ricordamelo di nuovo"
+
+msgid "In 5 minutes"
+msgstr "Tra 5 minuti"
+
+msgid "In 10 minutes"
+msgstr "Tra 10 minuti"
+
+msgid "In 30 minutes"
+msgstr "Tra 30 minuti"
+
+msgid "In 1 hour"
+msgstr "Tra 1 ora"

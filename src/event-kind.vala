@@ -59,6 +59,26 @@ namespace Mail.EventKind {
         }
     }
 
+    /* Reminder a new event starts with, in minutes before the start (-1
+     * none). All-day events remind the day before at 9:00. */
+    public int default_reminder (string id, bool all_day) {
+        if (id == "holiday")
+            return -1;
+        return all_day ? ALL_DAY_DAY_BEFORE : 15;
+    }
+
+    /* How a new event shows to others (Graph showAs). */
+    public string default_show_as (string id, bool all_day) {
+        if (id == "travel" || id == "holiday")
+            return "oof";
+        if (id == "birthday" || all_day)
+            return "free";
+        return "busy";
+    }
+
+    /* Minutes from 9:00 the day before to midnight. */
+    public const int ALL_DAY_DAY_BEFORE = 15 * 60;
+
     public bool default_all_day (string id) {
         return id == "birthday" || id == "holiday" || id == "deadline";
     }

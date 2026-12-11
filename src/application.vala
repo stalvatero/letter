@@ -36,10 +36,13 @@ public class Mail.Application : Adw.Application {
         { "online-accounts", on_online_accounts },
         { "add-mail-account", on_add_mail_account },
         { "open-calendar", on_open_calendar },
+        { "show-calendar", on_show_calendar },
         { "open-contacts", on_open_contacts },
         { "notification-open", on_notification_open, "s" },
         { "notification-archive", on_notification_archive, "s" },
         { "notification-delete", on_notification_delete, "s" },
+        { "event-view", on_event_view, "s" },
+        { "event-snooze", on_event_snooze, "s" },
     };
 
     public Application () {
@@ -60,6 +63,8 @@ public class Mail.Application : Adw.Application {
             handle_notification (kind, new Variant.string (token));
         });
         this.notifier.fallback.connect (on_notification_fallback);
+        this.notifier.event_activated.connect ((kind, token) => handle_event_notification (kind, token));
+        this.notifier.event_fallback.connect (on_event_fallback);
 
         OptionEntry[] options = {
             { "new-message", '\0', OptionFlags.NONE, OptionArg.NONE, null, _("Compose a new message"), null },
@@ -957,6 +962,14 @@ public class Mail.Application : Adw.Application {
         Utils.launch_desktop ("org.gnome.Calendar.desktop");
     }
 
+    private void on_show_calendar () {
+        var window = main_window ();
+        if (window == null)
+            return;
+        window.present ();
+        window.show_calendar ();
+    }
+
     private void on_open_contacts () {
         Utils.launch_desktop ("org.gnome.Contacts.desktop");
     }
@@ -981,6 +994,61 @@ public class Mail.Application : Adw.Application {
         if (win == null)
             return;
         win.handle_notification (kind, token);
+    }
+
+    private void on_event_view (SimpleAction action, Variant? param) {
+        handle_event_notification ("view", this.notifier.resolve (param != null ? param.get_string () : ""));
+    }
+
+    private void on_event_snooze (SimpleAction action, Variant? param) {
+        handle_event_notification ("snooze", this.notifier.resolve (param != null ? param.get_string () : ""));
+    }
+
+    private void handle_event_notification (string kind, string token) {
+        activate ();
+        var win = main_window ();
+        if (win == null)
+            return;
+        this.notifier.withdraw (token);
+        var shown = this.event_notification_ids.get (token);
+        if (shown != null) {
+            withdraw_notification (shown);
+            this.event_notification_ids.remove (token);
+        }
+        win.handle_event_notification (kind, token);
+    }
+
+    /* A fresh id each time: the desktop may keep a dismissed id around and
+     * ignore a later notification that reuses it (a snoozed reminder). */
+    private string event_notification_id (string token) {
+        var id = "event-%s-%u".printf (Checksum.compute_for_string (ChecksumType.MD5, token), ++this.event_notification_serial);
+        this.event_notification_ids.set (token, id);
+        return id;
+    }
+
+    private HashTable<string, string> event_notification_ids = new HashTable<string, string> (str_hash, str_equal);
+    private uint event_notification_serial;
+
+    /* Portal path (Flatpak): the desktop names the source after the app, so
+     * the body says what it is; urgent asks the desktop to keep it up. */
+    private void on_event_fallback (string title, string body, string token) {
+        var key = this.notifier.remember (token);
+        var notification = new Notification (title);
+        notification.set_body ("%s\n%s".printf (_("Calendar event"), body));
+        notification.set_icon (new ThemedIcon ("x-office-calendar"));
+        notification.set_priority (NotificationPriority.URGENT);
+        notification.set_default_action_and_target_value ("app.event-view", new Variant.string (key));
+        notification.add_button_with_target_value (_("View"), "app.event-view", new Variant.string (key));
+        notification.add_button_with_target_value (_("Snooze"), "app.event-snooze", new Variant.string (key));
+        send_notification (event_notification_id (token), notification);
+        var sound = this.settings.get_string ("notification-sound");
+        if (sound != "none")
+            Utils.play_notification_sound (sound);
+    }
+
+    /* The calendar asks for a reminder. */
+    public void show_calendar_reminder (string title, string body, string token) {
+        this.notifier.show_event (title, body, token);
     }
 
     private void on_notification_fallback (string title, string body, string token, bool actions, bool sound) {

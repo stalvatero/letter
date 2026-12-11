@@ -16,6 +16,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     public string kind = "";
     public string original_kind = "";
     public string original_notes = "";
+    /* Minutes before the start, -1 none; Graph showAs value. */
+    public int reminder = -1;
+    public int original_reminder = -1;
+    public string show_as = "busy";
+    public string original_show_as = "busy";
 
     private unowned CalendarView owner;
     private bool read_only;
@@ -38,6 +43,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     private bool length_touched;
     private bool applying_kind;
     private bool all_day_from_kind;
+    private bool reminder_touched;
+    private bool show_as_touched;
+    private Gtk.DropDown reminder_drop;
+    private Gtk.DropDown show_as_drop;
+    private int[] reminder_values = {};
     private Gtk.MenuButton calendar_button;
     private Gtk.DrawingArea calendar_dot;
     private Gtk.Label calendar_name;
@@ -74,6 +84,10 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.kind = EventKind.is_known (event.kind) ? event.kind : "";
             this.original_kind = this.kind;
             this.kind_chosen = this.kind.length > 0;
+            this.reminder = event.reminder;
+            this.original_reminder = event.reminder;
+            this.show_as = event.show_as;
+            this.original_show_as = event.show_as;
             this.calendar_key = event.calendar_key;
             this.original_key = event.calendar_key;
             this.all_day = event.all_day;
@@ -83,6 +97,8 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.is_new = true;
             this.start = slot ?? suggested_start ();
             this.end = this.start.add_hours (1);
+            this.reminder = EventKind.default_reminder ("", false);
+            this.show_as = EventKind.default_show_as ("", false);
         }
         var preferred = owner.preferred_calendar ();
         if (this.calendar_key.length == 0 && preferred != null)
@@ -375,8 +391,28 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private void apply_kind_defaults () {
-        if (!this.is_new || this.length_touched || this.read_only)
+        if (!this.is_new || this.read_only)
             return;
+        if (!this.length_touched)
+            apply_kind_length ();
+        apply_option_defaults ();
+    }
+
+    /* New events: reminder and "show as" follow kind and all day until the
+     * user picks them. */
+    private void apply_option_defaults () {
+        if (!this.is_new || this.read_only || this.reminder_drop == null)
+            return;
+        if (!this.reminder_touched)
+            this.reminder = EventKind.default_reminder (this.kind, this.all_day);
+        if (!this.show_as_touched)
+            this.show_as = EventKind.default_show_as (this.kind, this.all_day);
+        this.syncing = true;
+        sync_options ();
+        this.syncing = false;
+    }
+
+    private void apply_kind_length () {
         this.applying_kind = true;
         if (EventKind.default_all_day (this.kind)) {
             if (!this.all_day) {
@@ -512,8 +548,104 @@ internal class Mail.EventEditor : Adw.Dialog {
         });
         this.conflict_box.append (this.conflict_label);
         card.append (this.conflict_box);
+        card.append (build_options ());
 
         return titled (_("When"), card);
+    }
+
+    /* Reminder and how the time shows to others: one row at the foot of
+     * the When card, so the dialog stays short. */
+    private Gtk.Widget build_options () {
+        this.reminder_drop = new Gtk.DropDown (null, null) {
+            hexpand = true,
+            halign = Gtk.Align.START,
+        };
+        this.reminder_drop.notify["selected"].connect (() => {
+            if (this.syncing)
+                return;
+            var index = (int) this.reminder_drop.selected;
+            if (index >= 0 && index < this.reminder_values.length) {
+                this.reminder = this.reminder_values[index];
+                this.reminder_touched = true;
+            }
+        });
+        string[] shows = {
+            C_("show as", "Free"), C_("show as", "Tentative"), C_("show as", "Busy"),
+            C_("show as", "Away"), C_("show as", "Working elsewhere"),
+        };
+        this.show_as_drop = new Gtk.DropDown.from_strings (shows) {
+            hexpand = true,
+            halign = Gtk.Align.START,
+        };
+        this.show_as_drop.notify["selected"].connect (() => {
+            if (this.syncing)
+                return;
+            this.show_as = SHOW_AS[(int) this.show_as_drop.selected.clamp (0, SHOW_AS.length - 1)];
+            this.show_as_touched = true;
+        });
+        this.reminder_drop.hexpand = false;
+        this.show_as_drop.hexpand = false;
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        row.add_css_class ("event-options");
+        var bell = new Gtk.Image.from_icon_name ("letter-event-reminder-symbolic") {
+            tooltip_text = _("Reminder"),
+        };
+        bell.add_css_class ("dim-label");
+        this.reminder_drop.tooltip_text = _("Reminder");
+        this.show_as_drop.tooltip_text = _("Show as");
+        var spacer = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { hexpand = true };
+        row.append (bell);
+        row.append (this.reminder_drop);
+        row.append (spacer);
+        row.append (field_caption (_("Show as")));
+        row.append (this.show_as_drop);
+        return row;
+    }
+
+    private const string[] SHOW_AS = { "free", "tentative", "busy", "oof", "workingElsewhere" };
+
+    /* Choices depend on all day; an unusual stored value gets its own row. */
+    private void sync_options () {
+        int[] values;
+        string[] labels = {};
+        if (this.all_day)
+            values = { -1, EventKind.ALL_DAY_DAY_BEFORE, EventKind.ALL_DAY_DAY_BEFORE + 1440, EventKind.ALL_DAY_DAY_BEFORE + 6 * 1440 };
+        else
+            values = { -1, 0, 5, 15, 30, 60, 120, 1440 };
+        var found = false;
+        foreach (var v in values)
+            found = found || v == this.reminder;
+        if (!found)
+            values += this.reminder;
+        uint selected = 0;
+        for (int i = 0; i < values.length; i++) {
+            labels += reminder_label (values[i], this.all_day);
+            if (values[i] == this.reminder)
+                selected = i;
+        }
+        this.reminder_values = values;
+        this.reminder_drop.model = new Gtk.StringList (labels);
+        this.reminder_drop.selected = selected;
+        uint shown = 2;
+        for (int i = 0; i < SHOW_AS.length; i++) {
+            if (SHOW_AS[i] == this.show_as)
+                shown = i;
+        }
+        this.show_as_drop.selected = shown;
+    }
+
+    private static string reminder_label (int minutes, bool all_day) {
+        if (minutes < 0)
+            return C_("reminder", "None");
+        if (all_day && minutes >= EventKind.ALL_DAY_DAY_BEFORE && (minutes - EventKind.ALL_DAY_DAY_BEFORE) % 1440 == 0) {
+            var days = 1 + (minutes - EventKind.ALL_DAY_DAY_BEFORE) / 1440;
+            if (days == 7)
+                return _("A week before at 9:00");
+            return ngettext ("%d day before at 9:00", "%d days before at 9:00", days).printf (days);
+        }
+        if (minutes == 0)
+            return _("At the start");
+        return _("%s before").printf (CalendarTime.format_duration (minutes));
     }
 
     private Gtk.Widget build_where () {
@@ -539,7 +671,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.notes_view.add_css_class ("event-notes");
         var frame = new Gtk.ScrolledWindow () {
             child = this.notes_view,
-            min_content_height = 90,
+            min_content_height = 70,
             max_content_height = 260,
             propagate_natural_height = true,
             hscrollbar_policy = Gtk.PolicyType.NEVER,
@@ -615,6 +747,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.all_day_from_kind = false;
         }
         this.all_day = on;
+        apply_option_defaults ();
         if (on) {
             var first = day_of (this.start);
             var last = day_of (this.end.add_seconds (-1));
@@ -650,6 +783,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.duration_label.label = CalendarTime.format_duration (minutes);
         this.strip.visible = !this.all_day && same_day (this.start, this.end.add_seconds (-1));
         this.strip.queue_draw ();
+        if (this.reminder_drop != null)
+            sync_options ();
         this.syncing = false;
         sync_calendar ();
         sync_conflicts ();
@@ -716,6 +851,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.title_entry.editable = false;
         this.calendar_button.sensitive = false;
         this.kind_button.sensitive = false;
+        this.reminder_drop.sensitive = false;
+        this.show_as_drop.sensitive = false;
         this.start_date_button.sensitive = false;
         this.end_date_button.sensitive = false;
         this.start_field.sensitive = false;

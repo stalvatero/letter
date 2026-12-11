@@ -1,6 +1,9 @@
 public class Mail.Notifier : Object {
     public signal void activated (string kind, string token);
     public signal void fallback (string title, string body, string token, bool actions, bool sound);
+    /* Calendar reminders: kind is "view" or "snooze". */
+    public signal void event_activated (string kind, string token);
+    public signal void event_fallback (string title, string body, string token);
 
     private DBusConnection? bus;
     /* Host org.freedesktop.Notifications (GNOME Shell, Plasma, Cinnamon).
@@ -100,6 +103,64 @@ public class Mail.Notifier : Object {
             null,
             null
         );
+    }
+
+    /* A calendar reminder, apart from mail: its own source name (so Plasma
+     * groups it on its own), no timeout (the desktop decides whether that
+     * means "stays until dismissed"), View and Snooze. */
+    public void show_event (string title, string body, string token) {
+        if (this.bus == null || !this.fdo_ready) {
+            event_fallback (title, body, token);
+            return;
+        }
+        var hints = new VariantBuilder (new VariantType ("a{sv}"));
+        hints.add ("{sv}", "urgency", new Variant.byte (1));
+        hints.add ("{sv}", "category", new Variant.string ("x-letter.calendar.reminder"));
+        hints.add ("{sv}", "image-path", new Variant.string ("x-office-calendar"));
+        add_sound_hint (hints, true);
+        string[] action_list = {
+            "default", _("View"),
+            "view", _("View"),
+            "snooze", _("Snooze"),
+        };
+        var replaces = this.nid_by_token.get (token);
+        var parameters = new Variant.tuple (new Variant[] {
+            new Variant.string (_("Calendar event – %s").printf (Utils.app_display_name ())),
+            new Variant.uint32 (replaces),
+            new Variant.string ("x-office-calendar"),
+            new Variant.string (title),
+            new Variant.string (body),
+            new Variant.strv (action_list),
+            hints.end (),
+            new Variant.int32 (0)
+        });
+        this.bus.call.begin (
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            parameters,
+            new VariantType ("(u)"),
+            DBusCallFlags.NONE,
+            5000,
+            null,
+            (obj, res) => {
+                try {
+                    var reply = this.bus.call.end (res);
+                    uint32 id = 0;
+                    reply.get ("(u)", out id);
+                    this.token_by_id.set (id.to_string (), token);
+                    this.nid_by_token.set (token, id);
+                } catch (Error e) {
+                    warning ("Could not send reminder: %s", e.message);
+                    event_fallback (title, body, token);
+                }
+            }
+        );
+    }
+
+    public static bool is_event_token (string token) {
+        return token.has_prefix ("event\x1f");
     }
 
     private void send (string title, string body, string token, bool actions, bool sound) {
@@ -249,6 +310,11 @@ public class Mail.Notifier : Object {
         var token = this.token_by_id.get (id.to_string ());
         if (token == null)
             return;
+
+        if (is_event_token (token)) {
+            event_activated (action == "snooze" ? "snooze" : "view", token);
+            return;
+        }
 
         string kind = "open";
         if (action == "archive")

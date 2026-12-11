@@ -41,6 +41,13 @@ void test_defaults () {
     assert (!Mail.EventKind.is_known (""));
     assert (Mail.EventKind.icon ("travel") == "letter-event-travel-symbolic");
     assert (Mail.EventKind.icon ("") == "letter-event-none-symbolic");
+    assert (Mail.EventKind.default_reminder ("meeting", false) == 15);
+    assert (Mail.EventKind.default_reminder ("deadline", true) == 900);
+    assert (Mail.EventKind.default_reminder ("holiday", true) == -1);
+    assert (Mail.EventKind.default_show_as ("travel", false) == "oof");
+    assert (Mail.EventKind.default_show_as ("birthday", true) == "free");
+    assert (Mail.EventKind.default_show_as ("", true) == "free");
+    assert (Mail.EventKind.default_show_as ("call", false) == "busy");
 }
 
 int main (string[] args) {

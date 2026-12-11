@@ -3361,10 +3361,40 @@ public class Mail.ComposeHtmlView : Gtk.Box {
         yield;
     }
 
+    /* The editor is ready once its markup is parsed. Load FINISHED also
+     * waits for every remote image of the quote, and a host that never
+     * answers held the window blank until WebKit gave up (a minute). User
+     * scripts are not injected into about:blank and the page has no message
+     * bridge yet, so ask the parser state until it is past "loading". */
     private void on_load_changed (WebKit.LoadEvent load_event) {
-        if (load_event != WebKit.LoadEvent.FINISHED)
+        if (load_event == WebKit.LoadEvent.COMMITTED) {
+            watch_parsed.begin ();
             return;
+        }
+        if (load_event == WebKit.LoadEvent.FINISHED)
+            mark_loaded ();
+    }
 
+    private async void watch_parsed () {
+        while (!this.loaded) {
+            try {
+                var state = yield this.webview.evaluate_javascript ("document.readyState", -1, null, null, null);
+                if (state.is_string () && state.to_string () != "loading") {
+                    mark_loaded ();
+                    return;
+                }
+            } catch (Error e) {
+                return;
+            }
+            Timeout.add (50, watch_parsed.callback);
+            yield;
+        }
+    }
+
+    /* Whichever comes first: the parsed document or the finished load. */
+    private void mark_loaded () {
+        if (this.loaded)
+            return;
         this.loaded = true;
         this.stack.visible_child_name = "body";
         place_caret.begin ();
