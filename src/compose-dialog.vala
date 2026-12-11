@@ -2060,9 +2060,10 @@ public class Mail.ComposeHtmlView : Gtk.Box {
         );
         var manager = this.webview.get_user_content_manager ();
         manager.script_message_received.connect (on_script_message);
-        /* Empty world name = default world. NULL can fail registration on some
-         * WebKitGTK builds, which silently breaks the compose message bridge. */
-        if (!manager.register_script_message_handler ("compose", ""))
+        /* NULL is the page's own world, where the editor helpers run. An
+         * empty name is a separate, isolated world: the page never saw
+         * window.webkit, so selection, image and format updates were lost. */
+        if (!manager.register_script_message_handler ("compose", null))
             warning ("Could not register compose script message handler");
         this.webview.add_css_class ("compose-body");
         this.webview.decide_policy.connect (on_decide_policy);
