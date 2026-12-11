@@ -35,13 +35,28 @@ public partial class Mail.Window {
         row.ref ();
         var message = row.message;
         var conversation = row.context_conversation;
+        /* Selecting can rebuild the list (a sync landing, a thread folding)
+         * and drop this row from it. Remember where the click was in list
+         * coordinates so the menu can still open there. */
+        Graphene.Point at;
+        var in_list = row.compute_point (this.thread_list, Graphene.Point () { x = (float) x, y = (float) y }, out at);
         if (!row.is_selected ())
             this.thread_list.select_row (row);
         on_thread_row_selected (row);
+        Gtk.Widget anchor = row;
+        if (row.get_root () == null) {
+            if (!in_list || this.thread_list.get_root () == null) {
+                row.unref ();
+                return;
+            }
+            anchor = this.thread_list;
+            x = at.x;
+            y = at.y;
+        }
         if (is_thread_bulk ())
-            popup_bulk_message_menu (row, x, y);
+            popup_bulk_message_menu (anchor, x, y);
         else
-            popup_message_menu (row, x, y, conversation, message);
+            popup_message_menu (anchor, x, y, conversation, message);
         row.unref ();
     }
 
@@ -526,6 +541,10 @@ public partial class Mail.Window {
         double y
     ) {
         dismiss_context_menu ();
+        /* A popover realizes against its parent's surface: on a widget that
+         * has left the window (list rebuilt under the click) GTK crashes. */
+        if (widget.get_native () == null || !widget.get_realized ())
+            return;
         this.context_actions = group;
         this.context_host = widget;
         widget.insert_action_group ("ctx", group);
