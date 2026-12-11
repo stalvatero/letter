@@ -1886,20 +1886,22 @@ public class Mail.CalendarView : Adw.Bin {
 
     /* Snoozes that came due; an event that ended or vanished just goes. */
     private void check_snoozed (int64 now) {
-        var keys = this.snoozed_reminders.get_keys ();
-        var changed = false;
-        foreach (var key in keys) {
-            var at = this.snoozed_reminders.get (key);
-            if (at == null || now < at)
-                continue;
+        /* Own copies: removing an entry frees the table's key string, and
+         * the event lookup after it compared freed memory (snoozes vanished). */
+        string[] came_due = {};
+        this.snoozed_reminders.foreach ((key, at) => {
+            if (at != null && now >= at)
+                came_due += key;
+        });
+        if (came_due.length == 0)
+            return;
+        foreach (var key in came_due) {
             this.snoozed_reminders.remove (key);
-            changed = true;
             var event = event_by_key (key);
             if (event != null && event.end.to_unix () > now)
                 notify_reminder (event);
         }
-        if (changed)
-            save_fired_reminders ();
+        save_fired_reminders ();
     }
 
     /* From the notification: View opens the event, Snooze asks when. */
