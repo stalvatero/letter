@@ -572,7 +572,35 @@ public partial class Mail.Window {
             });
         });
         this.context_menu = popover;
-        popover.popup ();
+
+        /* A right-click usually changes the selection first, which reflows
+         * the list and the reader in the next frame. Popping up now places
+         * and sizes the menu against the old layout; when the anchor then
+         * moves, the compositor squeezes the popup and it opens with a
+         * scrollbar. Wait for that frame to be laid out, then pop up, and
+         * present once more after the first paint so the size is final. */
+        var clock = widget.get_frame_clock ();
+        if (clock == null) {
+            popover.popup ();
+            return;
+        }
+        ulong painted = 0;
+        int stage = 0;
+        painted = clock.after_paint.connect (() => {
+            if (this.context_menu != popover || popover.parent == null || widget.get_native () == null) {
+                clock.disconnect (painted);
+                return;
+            }
+            if (stage++ == 0) {
+                popover.popup ();
+                clock.request_phase (Gdk.FrameClockPhase.LAYOUT);
+                return;
+            }
+            clock.disconnect (painted);
+            if (popover.visible)
+                popover.present ();
+        });
+        clock.request_phase (Gdk.FrameClockPhase.LAYOUT);
     }
 
     private void dismiss_context_menu () {
