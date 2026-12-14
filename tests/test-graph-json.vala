@@ -220,6 +220,45 @@ void test_event_reminder_show_as () {
     assert (silent.reminder == -1 && silent.show_as == "busy");
 }
 
+void test_event_attendees () {
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "m1", "subject": "Review",
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"},
+        "isOrganizer": false,
+        "responseStatus": {"response": "tentativelyAccepted"},
+        "organizer": {"emailAddress": {"name": "Ada", "address": "ada@example.com"}},
+        "attendees": [
+            {"type": "required", "status": {"response": "accepted"}, "emailAddress": {"name": "Bob", "address": "bob@example.com"}},
+            {"type": "optional", "status": {"response": "none"}, "emailAddress": {"name": "", "address": "eve@example.com"}}
+        ]
+    }"""), "cal");
+    assert (e != null);
+    assert (!e.is_organizer);
+    assert (e.my_response == "tentativelyAccepted");
+    assert (e.organizer == "Ada <ada@example.com>");
+    var list = new Json.Parser ();
+    try {
+        list.load_from_data (e.attendees);
+    } catch (Error err) {
+        error ("%s", err.message);
+    }
+    var people = list.get_root ().get_array ();
+    assert (people.get_length () == 2);
+    assert (people.get_object_element (0).get_string_member ("response") == "accepted");
+    assert (people.get_object_element (1).get_string_member ("type") == "optional");
+
+    var start = new DateTime.local (2026, 12, 10, 9, 30, 0);
+    var o = parse (Client.calendar_event_json ("Review", start, start.add_minutes (30), false, "", null,
+        null, null, null, null, false, e.attendees));
+    var sent = o.get_array_member ("attendees");
+    assert (sent.get_length () == 2);
+    assert (sent.get_object_element (1).get_object_member ("emailAddress").get_string_member ("address") == "eve@example.com");
+    assert (sent.get_object_element (1).get_string_member ("type") == "optional");
+    var none = parse (Client.calendar_event_json ("Review", start, start.add_minutes (30), false, "", null));
+    assert (!none.has_member ("attendees"));
+}
+
 int main (string[] args) {
     Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
@@ -233,6 +272,7 @@ int main (string[] args) {
     Test.add_func ("/graph-json/event-named-zone", test_event_named_zone);
     Test.add_func ("/graph-json/event-all-day-shifted", test_event_all_day_shifted);
     Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);
+    Test.add_func ("/graph-json/event-attendees", test_event_attendees);
     Test.add_func ("/graph-json/event-write-timed-utc", test_event_write_timed_utc);
     Test.add_func ("/graph-json/event-write-all-day", test_event_write_all_day);
     return Test.run ();

@@ -183,6 +183,12 @@ public class LetterGraph.GraphEvent : Object {
     public string show_as = "busy";
     /* The series this occurrence belongs to, "" for a single event. */
     public string series_id = "";
+    /* Meeting: who is invited (JSON array as Graph sends it, "" none),
+     * who organises it and the mailbox owner's own answer. */
+    public string attendees = "";
+    public string organizer = "";
+    public bool is_organizer = true;
+    public string my_response = "";
 }
 
 /* A recurring series as Outlook stores it: the rule and the first event. */
@@ -635,7 +641,7 @@ public class LetterGraph.Client : Object {
         GenericArray<GraphEvent> into,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs,type,seriesMasterId&$expand=%s".printf (
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs,type,seriesMasterId,attendees,organizer,isOrganizer,responseStatus&$expand=%s".printf (
             Uri.escape_string (calendar_id, null, false),
             Uri.escape_string (start_iso, null, false),
             Uri.escape_string (end_iso, null, false),
@@ -759,9 +765,10 @@ public class LetterGraph.Client : Object {
         string? show_as,
         string? recurrence = null,
         bool wall_clock = false,
+        string? attendees = null,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        var body = calendar_event_json (title, start, end, all_day, location, notes, kind, reminder, show_as, recurrence, wall_clock);
+        var body = calendar_event_json (title, start, end, all_day, location, notes, kind, reminder, show_as, recurrence, wall_clock, attendees);
         if (same_calendar && event_id != null && event_id.length > 0) {
             var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (
                 Uri.escape_string (event_id, null, false)
@@ -850,7 +857,85 @@ public class LetterGraph.Client : Object {
                 ? (int) o.get_int_member ("reminderMinutesBeforeStart").clamp (0, 60 * 24 * 60) : -1,
             show_as = string_member_or_null (o, "showAs") ?? "busy",
             series_id = string_member_or_null (o, "seriesMasterId") ?? "",
+            attendees = attendees_text (o),
+            organizer = organizer_text (o),
+            is_organizer = bool_member (o, "isOrganizer", true),
+            my_response = response_text (o),
         };
+    }
+
+    /* attendees as a compact list: [{"name","email","type","response"}]. */
+    private static string attendees_text (Json.Object o) {
+        if (!o.has_member ("attendees") || o.get_member ("attendees").get_node_type () != Json.NodeType.ARRAY)
+            return "";
+        var list = new Json.Array ();
+        foreach (var node in o.get_array_member ("attendees").get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var a = node.get_object ();
+            var mail = a.has_member ("emailAddress") && a.get_member ("emailAddress").get_node_type () == Json.NodeType.OBJECT
+                ? a.get_object_member ("emailAddress") : null;
+            var address = mail != null ? (string_member_or_null (mail, "address") ?? "") : "";
+            if (address.length == 0)
+                continue;
+            var entry = new Json.Object ();
+            entry.set_string_member ("name", mail != null ? (string_member_or_null (mail, "name") ?? "") : "");
+            entry.set_string_member ("email", address);
+            entry.set_string_member ("type", string_member_or_null (a, "type") ?? "required");
+            entry.set_string_member ("response", response_text (a));
+            list.add_object_element (entry);
+        }
+        if (list.get_length () == 0)
+            return "";
+        var node = new Json.Node (Json.NodeType.ARRAY);
+        node.set_array (list);
+        return Json.to_string (node, false);
+    }
+
+    private static string response_text (Json.Object o) {
+        if (!o.has_member ("status") && !o.has_member ("responseStatus"))
+            return "";
+        var key = o.has_member ("responseStatus") ? "responseStatus" : "status";
+        var node = o.get_member (key);
+        if (node == null || node.get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        return string_member_or_null (node.get_object (), "response") ?? "";
+    }
+
+    private static string organizer_text (Json.Object o) {
+        if (!o.has_member ("organizer") || o.get_member ("organizer").get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        var org = o.get_object_member ("organizer");
+        if (!org.has_member ("emailAddress") || org.get_member ("emailAddress").get_node_type () != Json.NodeType.OBJECT)
+            return "";
+        var mail = org.get_object_member ("emailAddress");
+        var name = string_member_or_null (mail, "name") ?? "";
+        var address = string_member_or_null (mail, "address") ?? "";
+        if (name.length > 0 && address.length > 0 && name.down () != address.down ())
+            return "%s <%s>".printf (name, address);
+        return address.length > 0 ? address : name;
+    }
+
+    /* The mailbox owner answers an invitation; Outlook tells the organiser. */
+    public void respond_event_sync (string event_id, string response, Cancellable? cancellable = null) throws GLib.Error {
+        string action;
+        switch (response) {
+        case "accepted":
+            action = "accept";
+            break;
+        case "tentativelyAccepted":
+            action = "tentativelyAccept";
+            break;
+        case "declined":
+            action = "decline";
+            break;
+        default:
+            return;
+        }
+        var url = "https://graph.microsoft.com/v1.0/me/events/%s/%s".printf (
+            Uri.escape_string (event_id, null, false), action
+        );
+        request_json_sync ("POST", url, "{\"sendResponse\":true}", cancellable);
     }
 
     private static string extended_value (Json.Object o, string property) {
@@ -885,9 +970,14 @@ public class LetterGraph.Client : Object {
         int? reminder = null,
         string? show_as = null,
         string? recurrence = null,
-        bool wall_clock = false
+        bool wall_clock = false,
+        string? attendees = null
     ) {
         var root = new Json.Object ();
+        /* null: leave the invitees alone; else Letter's compact list. Outlook
+         * sends the invitations (and updates) itself. */
+        if (attendees != null)
+            root.set_array_member ("attendees", graph_attendees (attendees));
         if (start != null && end != null)
             write_times (root, start, end, all_day, wall_clock);
         var place = new Json.Object ();
@@ -911,6 +1001,29 @@ public class LetterGraph.Client : Object {
                 root.set_null_member ("recurrence");
         }
         return finish_event_json (root, notes, kind, reminder, show_as);
+    }
+
+    private static Json.Array graph_attendees (string text) {
+        var list = new Json.Array ();
+        if (text.length == 0)
+            return list;
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_data (text);
+            foreach (var node in parser.get_root ().get_array ().get_elements ()) {
+                var a = node.get_object ();
+                var mail = new Json.Object ();
+                mail.set_string_member ("address", string_member_or_null (a, "email") ?? "");
+                mail.set_string_member ("name", string_member_or_null (a, "name") ?? "");
+                var entry = new Json.Object ();
+                entry.set_object_member ("emailAddress", mail);
+                entry.set_string_member ("type", string_member_or_null (a, "type") ?? "required");
+                list.add_object_element (entry);
+            }
+        } catch (Error e) {
+            warning ("Attendees: %s", e.message);
+        }
+        return list;
     }
 
     /* The zone Outlook should use for a series: its own name when known. */

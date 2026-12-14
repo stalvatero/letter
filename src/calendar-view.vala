@@ -92,6 +92,12 @@ public class Mail.CalendarView : Adw.Bin {
         public int64 series_end;
         /* Local occurrence: the event that repeats. */
         public EventItem? master;
+        /* Meeting (Microsoft): invitees as a compact JSON list, organiser,
+         * whether the mailbox owner organises it, and their own answer. */
+        public string attendees = "";
+        public string organizer = "";
+        public bool is_organizer = true;
+        public string my_response = "";
 
         public bool in_series { get { return this.series_id.length > 0; } }
 
@@ -1847,6 +1853,8 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_int_member ("reminder", editor.reminder);
         if (!same || editor.show_as != editor.original_show_as)
             fields.set_string_member ("show_as", editor.show_as);
+        if (editor.attendees != editor.original_attendees)
+            fields.set_string_member ("attendees", editor.attendees);
         /* A single event that starts (or stops) repeating. An occurrence on
          * its own never carries the rule. */
         if (editor.series_id.length == 0
@@ -1911,6 +1919,32 @@ public class Mail.CalendarView : Adw.Bin {
         remove_local_event (editor.original_key, editor.event_id);
         save_local ();
         rebuild_timeline ();
+    }
+
+    /* Answers to invitations travel apart from edits, so they never fold
+     * into an event update. */
+    private const string RESPOND_DOMAIN = "calendar-respond";
+
+    /* The mailbox owner answers an invitation: Letter shows it now, the
+     * journal tells Outlook (which tells the organiser). A series is
+     * answered as a whole. */
+    internal void respond_editor (EventEditor editor, string response) {
+        string account_id, calendar_id;
+        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+            return;
+        var target = editor.series_id.length > 0 ? editor.series_id : editor.event_id;
+        var fields = new Json.Object ();
+        fields.set_string_member ("response", response);
+        journal ().enqueue_upsert (RESPOND_DOMAIN, account_id, calendar_id, target, fields);
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            var event = this.remote_events[i];
+            if (event.calendar_key == editor.original_key
+                && (event.id == target || event.series_id == target))
+                event.my_response = response;
+        }
+        save_remote_cache ();
+        rebuild_timeline ();
+        schedule_flush ();
     }
 
     /* "rule": the Graph pattern (JSON) or "" to stop repeating; timed
@@ -2037,6 +2071,8 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_string_member ("kind", editor.kind);
         fields.set_int_member ("reminder", editor.reminder);
         fields.set_string_member ("show_as", editor.show_as);
+        if (editor.attendees.length > 0)
+            fields.set_string_member ("attendees", editor.attendees);
         if (editor.recurrence != null)
             put_rule (fields, editor.recurrence, editor.starts, editor.all_day);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
@@ -2053,6 +2089,7 @@ public class Mail.CalendarView : Adw.Bin {
             reminder = editor.reminder,
             show_as = editor.show_as,
             recurrence = editor.recurrence,
+            attendees = editor.attendees,
         };
         this.remote_events.add (event);
         save_remote_cache ();
@@ -2131,6 +2168,8 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_int_member ("reminder", editor.reminder);
         if (editor.show_as != editor.original_show_as)
             fields.set_string_member ("show_as", editor.show_as);
+        if (editor.attendees != editor.original_attendees)
+            fields.set_string_member ("attendees", editor.attendees);
         var first = editor.series_start > 0 ? new DateTime.from_unix_local (editor.series_start).add (moved) : editor.starts;
         var day_moved = editor.series_start > 0 && !same_day (first, new DateTime.from_unix_local (editor.series_start));
         if (editor.series_start > 0 && (times_changed || rule_changed)) {
@@ -2155,6 +2194,7 @@ public class Mail.CalendarView : Adw.Bin {
             event.kind = editor.kind;
             event.reminder = editor.reminder;
             event.show_as = editor.show_as;
+            event.attendees = editor.attendees;
             event.all_day = editor.all_day;
             if (times_changed) {
                 event.start = event.start.add (moved);
@@ -2542,6 +2582,10 @@ public class Mail.CalendarView : Adw.Bin {
     private static string? push_op (IdentityAccount ident, PimOp op) throws Error {
         var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
         var client = new LetterGraph.Client (token);
+        if (op.domain == RESPOND_DOMAIN) {
+            client.respond_event_sync (op.item_id, op.fields.get_string_member ("response"), null);
+            return null;
+        }
         if (op.action == "delete") {
             client.delete_calendar_event_sync (op.item_id, null);
             return null;
@@ -2567,6 +2611,7 @@ public class Mail.CalendarView : Adw.Bin {
             f.has_member ("show_as") ? f.get_string_member ("show_as") : null,
             f.has_member ("recurrence") ? f.get_string_member ("recurrence") : null,
             f.has_member ("wall_clock") && f.get_boolean_member ("wall_clock"),
+            f.has_member ("attendees") ? f.get_string_member ("attendees") : null,
             null
         );
     }
@@ -2618,9 +2663,17 @@ public class Mail.CalendarView : Adw.Bin {
         var pending = journal ();
         for (uint i = 0; i < pending.length; i++) {
             var op = pending.get_op (i);
+            var prefix = "graph|%s|".printf (op.account_id);
+            if (op.domain == RESPOND_DOMAIN) {
+                for (uint e = 0; e < events.length; e++) {
+                    if ((events[e].id == op.item_id || events[e].series_id == op.item_id)
+                        && events[e].calendar_key.has_prefix (prefix))
+                        events[e].my_response = op.fields.get_string_member ("response");
+                }
+                continue;
+            }
             if (op.domain != "calendar")
                 continue;
-            var prefix = "graph|%s|".printf (op.account_id);
             EventItem? found = null;
             uint at = 0;
             for (uint e = 0; e < events.length; e++) {
@@ -2673,6 +2726,8 @@ public class Mail.CalendarView : Adw.Bin {
                 found.reminder = (int) f.get_int_member ("reminder");
             if (f.has_member ("show_as"))
                 found.show_as = f.get_string_member ("show_as");
+            if (f.has_member ("attendees"))
+                found.attendees = f.get_string_member ("attendees");
         }
         /* Placeholders from an earlier session whose change is gone. */
         for (int e = (int) events.length - 1; e >= 0; e--) {
@@ -2694,6 +2749,8 @@ public class Mail.CalendarView : Adw.Bin {
             event.reminder = (int) f.get_int_member ("reminder");
         if (f.has_member ("show_as"))
             event.show_as = f.get_string_member ("show_as");
+        if (f.has_member ("attendees"))
+            event.attendees = f.get_string_member ("attendees");
     }
 
     internal void report_remote_error (Error e, bool saving) {
@@ -2989,6 +3046,7 @@ public class Mail.CalendarView : Adw.Bin {
         event.kind = editor.kind;
         event.reminder = editor.reminder;
         event.show_as = editor.show_as;
+        event.attendees = editor.attendees;
         event.read_only = false;
         if (editor.series_id.length == 0)
             event.recurrence = editor.recurrence;
@@ -3170,6 +3228,10 @@ public class Mail.CalendarView : Adw.Bin {
                 show_as = hit.show_as,
                 read_only = !calendar.can_edit,
                 series_id = hit.series_id,
+                attendees = hit.attendees,
+                organizer = hit.organizer,
+                is_organizer = hit.is_organizer,
+                my_response = hit.my_response,
             });
             var series = hit.series_id.length > 0 ? series_by_id.get (hit.series_id) : null;
             if (series != null) {
@@ -3243,6 +3305,10 @@ public class Mail.CalendarView : Adw.Bin {
             item.series_start = o.get_int_member ("series_start");
         if (o.has_member ("series_end"))
             item.series_end = o.get_int_member ("series_end");
+        item.attendees = json_string (o, "attendees");
+        item.organizer = json_string (o, "organizer");
+        item.is_organizer = !o.has_member ("is_organizer") || o.get_boolean_member ("is_organizer");
+        item.my_response = json_string (o, "my_response");
     }
 
     private static void write_options (Json.Object o, EventItem event) {
@@ -3255,6 +3321,14 @@ public class Mail.CalendarView : Adw.Bin {
             o.set_int_member ("series_start", event.series_start);
             o.set_int_member ("series_end", event.series_end);
         }
+        if (event.attendees.length > 0)
+            o.set_string_member ("attendees", event.attendees);
+        if (event.organizer.length > 0)
+            o.set_string_member ("organizer", event.organizer);
+        if (!event.is_organizer)
+            o.set_boolean_member ("is_organizer", false);
+        if (event.my_response.length > 0)
+            o.set_string_member ("my_response", event.my_response);
     }
 
     private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {
@@ -3269,7 +3343,7 @@ public class Mail.CalendarView : Adw.Bin {
             sig.append_printf ("E|%s|%s|%s|%s|%s|%d|%s|%s|%d|%s\n", e.calendar_key, e.id, e.title,
                 e.start.to_unix ().to_string (), e.end.to_unix ().to_string (), (int) e.all_day,
                 e.location, e.notes, (int) e.read_only, "%s|%d|%s|%s|%s|%s".printf (e.kind, e.reminder, e.show_as,
-                e.series_id, e.series_start.to_string (), e.recurrence != null ? Json.to_string (wrap_json (e.recurrence.to_json ()), false) : ""));
+                e.series_id + e.attendees + e.organizer + e.my_response + (e.is_organizer ? "o" : "a"), e.series_start.to_string (), e.recurrence != null ? Json.to_string (wrap_json (e.recurrence.to_json ()), false) : ""));
         }
         return Checksum.compute_for_string (ChecksumType.SHA1, sig.str);
     }

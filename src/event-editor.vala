@@ -32,6 +32,12 @@ internal class Mail.EventEditor : Adw.Dialog {
     public int64 series_end;
     /* For an occurrence: "single" (this event) or "series" (all). */
     public string scope = "";
+    /* Meeting (Microsoft calendars): compact JSON list of invitees. */
+    public string attendees = "";
+    public string original_attendees = "";
+    private string organizer = "";
+    private bool is_organizer = true;
+    private string my_response = "";
 
     private unowned CalendarView owner;
     private bool read_only;
@@ -64,6 +70,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.MenuButton until_button;
     private Gtk.Calendar until_calendar;
     private Gtk.Box until_box;
+    private Gtk.Widget people_section;
+    private RecipientEditor? invite_row;
+    private Gtk.Label people_summary;
+    private Gtk.Box answer_box;
+    private Gtk.ToggleButton[] answer_buttons = {};
     private Gtk.MenuButton calendar_button;
     private Gtk.DrawingArea calendar_dot;
     private Gtk.Label calendar_name;
@@ -111,6 +122,11 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.occurrence_end = event.end;
             this.series_start = event.series_start;
             this.series_end = event.series_end;
+            this.attendees = event.attendees;
+            this.original_attendees = event.attendees;
+            this.organizer = event.organizer;
+            this.is_organizer = event.is_organizer;
+            this.my_response = event.my_response;
             this.calendar_key = event.calendar_key;
             this.original_key = event.calendar_key;
             this.all_day = event.all_day;
@@ -140,6 +156,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         body.append (build_what ());
         body.append (build_when ());
         body.append (build_where ());
+        this.people_section = build_people ();
+        body.append (this.people_section);
         body.append (build_notes ());
 
         if (this.read_only) {
@@ -974,6 +992,208 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.calendar_section.label = section;
         this.calendar_section.visible = section.length > 0;
         this.calendar_dot.queue_draw ();
+        /* Invitations go through Outlook: Microsoft calendars only. */
+        if (this.people_section != null)
+            this.people_section.visible = this.calendar_key.has_prefix ("graph|")
+                && (this.is_organizer || this.attendees.length > 0);
+        sync_save_label ();
+    }
+
+    /* ---------- invitees ---------- */
+
+    private const string[] ANSWERS = { "accepted", "tentativelyAccepted", "declined" };
+
+    private Gtk.Widget build_people () {
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
+        this.people_summary = new Gtk.Label ("") {
+            xalign = 0,
+            wrap = true,
+        };
+        this.people_summary.add_css_class ("dim-label");
+        this.people_summary.add_css_class ("caption");
+        if (this.is_organizer) {
+            this.invite_row = new RecipientEditor (_("Invite"), null);
+            var app = GLib.Application.get_default () as Application;
+            if (app != null)
+                this.invite_row.bind_contacts (app.contacts);
+            this.invite_row.set_recipients (recipients_of (this.attendees));
+            this.invite_row.recipients_changed.connect (sync_save_label);
+            var list = new Gtk.ListBox () {
+                selection_mode = Gtk.SelectionMode.NONE,
+            };
+            list.add_css_class ("boxed-list");
+            list.append (this.invite_row);
+            box.append (list);
+        } else {
+            var organizer = new Gtk.Label (_("Organized by %s").printf (this.organizer)) {
+                xalign = 0,
+                wrap = true,
+                selectable = true,
+            };
+            box.append (organizer);
+            this.answer_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0);
+            this.answer_box.add_css_class ("linked");
+            string[] labels = { _("Accept"), _("Maybe"), _("Decline") };
+            for (int i = 0; i < ANSWERS.length; i++) {
+                var answer = ANSWERS[i];
+                var button = new Gtk.ToggleButton.with_label (labels[i]) {
+                    active = this.my_response == answer,
+                };
+                button.clicked.connect (() => answer_invitation (answer));
+                this.answer_buttons += button;
+                this.answer_box.append (button);
+            }
+            box.append (this.answer_box);
+        }
+        box.append (this.people_summary);
+        sync_people_summary ();
+        return titled (_("Participants"), box);
+    }
+
+    private void answer_invitation (string answer) {
+        if (this.syncing)
+            return;
+        this.syncing = true;
+        for (int i = 0; i < ANSWERS.length; i++)
+            this.answer_buttons[i].active = ANSWERS[i] == answer;
+        this.syncing = false;
+        if (answer == this.my_response)
+            return;
+        this.my_response = answer;
+        this.owner.respond_editor (this, answer);
+    }
+
+    /* "2 accepted · 1 declined · 1 no reply", from Outlook's last word. */
+    private void sync_people_summary () {
+        int yes = 0, maybe = 0, no = 0, waiting = 0;
+        var people = parse_attendees (this.original_attendees);
+        string[] names = {};
+        for (uint p = 0; p < people.length; p++) {
+            var a = people[p];
+            names += a.name.length > 0 ? a.name : a.email;
+            switch (a.response) {
+            case "accepted":
+            case "organizer":
+                yes++;
+                break;
+            case "tentativelyAccepted":
+                maybe++;
+                break;
+            case "declined":
+                no++;
+                break;
+            default:
+                waiting++;
+                break;
+            }
+        }
+        if (people.length == 0) {
+            this.people_summary.label = this.is_organizer
+                ? _("Outlook emails the invitation to everyone you add here.")
+                : "";
+            this.people_summary.visible = this.people_summary.label.length > 0;
+            return;
+        }
+        string[] parts = {};
+        if (yes > 0)
+            parts += ngettext ("%d accepted", "%d accepted", yes).printf (yes);
+        if (maybe > 0)
+            parts += ngettext ("%d maybe", "%d maybe", maybe).printf (maybe);
+        if (no > 0)
+            parts += ngettext ("%d declined", "%d declined", no).printf (no);
+        if (waiting > 0)
+            parts += ngettext ("%d no reply", "%d no reply", waiting).printf (waiting);
+        var text = string.joinv (" · ", parts);
+        if (!this.is_organizer)
+            text = string.joinv (", ", names) + "\n" + text;
+        this.people_summary.label = text;
+        this.people_summary.visible = true;
+    }
+
+    private class Attendee : Object {
+        public string name = "";
+        public string email = "";
+        public string kind = "required";
+        public string response = "";
+    }
+
+    /* Plain copies: json-glib nodes do not outlive their parser. */
+    private static GenericArray<Attendee> parse_attendees (string text) {
+        var list = new GenericArray<Attendee> ();
+        if (text.length == 0)
+            return list;
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_data (text);
+            var root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.ARRAY)
+                return list;
+            foreach (var node in root.get_array ().get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var o = node.get_object ();
+                list.add (new Attendee () {
+                    name = o.has_member ("name") ? o.get_string_member ("name") : "",
+                    email = o.has_member ("email") ? o.get_string_member ("email") : "",
+                    kind = o.has_member ("type") ? o.get_string_member ("type") : "required",
+                    response = o.has_member ("response") ? o.get_string_member ("response") : "",
+                });
+            }
+        } catch (Error e) {
+        }
+        return list;
+    }
+
+    private static GenericArray<Recipient> recipients_of (string text) {
+        var list = new GenericArray<Recipient> ();
+        var people = parse_attendees (text);
+        for (uint i = 0; i < people.length; i++)
+            list.add (new Recipient () { name = people[i].name, email = people[i].email });
+        return list;
+    }
+
+    /* The invitees as typed, keeping each one's type and last answer; the
+     * stored text stays untouched when nobody was added or removed. */
+    private string collect_attendees () {
+        if (this.invite_row == null)
+            return this.attendees;
+        this.invite_row.commit_pending ();
+        var before = parse_attendees (this.original_attendees);
+        var known = new HashTable<string, Attendee> (str_hash, str_equal);
+        for (uint i = 0; i < before.length; i++)
+            known.set (before[i].email.down (), before[i]);
+        var chosen = this.invite_row.recipients ();
+        var same = chosen.length == before.length;
+        var list = new Json.Array ();
+        for (uint i = 0; i < chosen.length; i++) {
+            var email = chosen[i].email.strip ();
+            if (email.length == 0)
+                continue;
+            var prior = known.get (email.down ());
+            same = same && prior != null;
+            var entry = new Json.Object ();
+            entry.set_string_member ("name", chosen[i].name);
+            entry.set_string_member ("email", email);
+            entry.set_string_member ("type", prior != null ? prior.kind : "required");
+            entry.set_string_member ("response", prior != null ? prior.response : "none");
+            list.add_object_element (entry);
+        }
+        if (same)
+            return this.original_attendees;
+        if (list.get_length () == 0)
+            return "";
+        var node = new Json.Node (Json.NodeType.ARRAY);
+        node.set_array (list);
+        return Json.to_string (node, false);
+    }
+
+    /* A meeting goes out to people: the button says so. */
+    private void sync_save_label () {
+        if (this.save_button == null)
+            return;
+        var inviting = this.invite_row != null && this.calendar_key.has_prefix ("graph|")
+            && this.invite_row.recipients ().length > 0;
+        this.save_button.label = inviting ? _("Send") : _("Save");
     }
 
     private void sync_conflicts () {
@@ -1028,6 +1248,10 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.show_as_drop.sensitive = false;
         this.repeat_drop.sensitive = false;
         this.until_button.sensitive = false;
+        if (this.invite_row != null)
+            this.invite_row.sensitive = false;
+        if (this.answer_box != null)
+            this.answer_box.sensitive = false;
         this.start_date_button.sensitive = false;
         this.end_date_button.sensitive = false;
         this.start_field.sensitive = false;
@@ -1043,6 +1267,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         if (text.length == 0 || this.end.compare (this.start) <= 0)
             return;
         this.event_title = text;
+        this.attendees = this.calendar_key.has_prefix ("graph|") ? collect_attendees () : "";
         this.place = this.place_entry.text.strip ();
         this.notes_text = this.notes_view.buffer.text.strip ();
         if (this.all_day) {

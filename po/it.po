@@ -5073,3 +5073,43 @@ msgstr "Elimina tutti gli eventi futuri"
 
 msgid "All future events"
 msgstr "Tutti gli eventi futuri"
+
+msgid "Invite"
+msgstr "Invita"
+
+#, c-format
+msgid "Organized by %s"
+msgstr "Organizzato da %s"
+
+msgid "Maybe"
+msgstr "Forse"
+
+msgid "Participants"
+msgstr "Partecipanti"
+
+msgid "Outlook emails the invitation to everyone you add here."
+msgstr "Outlook invia l'invito per email a chi aggiungi qui."
+
+#, c-format
+msgid "%d accepted"
+msgid_plural "%d accepted"
+msgstr[0] "%d ha accettato"
+msgstr[1] "%d hanno accettato"
+
+#, c-format
+msgid "%d maybe"
+msgid_plural "%d maybe"
+msgstr[0] "%d forse"
+msgstr[1] "%d forse"
+
+#, c-format
+msgid "%d declined"
+msgid_plural "%d declined"
+msgstr[0] "%d ha rifiutato"
+msgstr[1] "%d hanno rifiutato"
+
+#, c-format
+msgid "%d no reply"
+msgid_plural "%d no reply"
+msgstr[0] "%d senza risposta"
+msgstr[1] "%d senza risposta"
