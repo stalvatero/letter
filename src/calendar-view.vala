@@ -100,6 +100,10 @@ public class Mail.CalendarView : Adw.Bin {
         public string my_response = "";
         /* iCalendar UID (the series' for an occurrence): links mailed invitations. */
         public string ical_uid = "";
+        /* Local events: rich notes (data: pictures) and files on disk.
+         * Microsoft events load theirs when the editor opens. */
+        public string notes_html = "";
+        public GenericArray<EventFileItem> files = new GenericArray<EventFileItem> ();
 
         public bool in_series { get { return this.series_id.length > 0; } }
 
@@ -115,6 +119,8 @@ public class Mail.CalendarView : Adw.Bin {
                 all_day = this.all_day,
                 location = this.location,
                 notes = this.notes,
+                notes_html = this.notes_html,
+                files = this.files,
                 read_only = this.read_only,
                 kind = this.kind,
                 reminder = this.reminder,
@@ -1855,10 +1861,16 @@ public class Mail.CalendarView : Adw.Bin {
         fields.set_int_member ("end", editor.ends.to_unix ());
         fields.set_boolean_member ("all_day", editor.all_day);
         fields.set_string_member ("location", editor.place);
-        /* An update sends only what changed among the fields Letter reads in
-         * part: the body is a plain preview, and Outlook keeps the original. */
-        if (!same || editor.notes_text != editor.original_notes)
-            fields.set_string_member ("notes", editor.notes_text);
+        /* Notes go only when edited (or for a new event). An event moving
+         * between Microsoft calendars takes its full body and files along. */
+        var moving_remote = previous.has_prefix ("graph|") && previous != key && editor.event_id.length > 0;
+        if (editor.notes_changed || (!same && !moving_remote))
+            put_notes (fields, editor);
+        if (moving_remote) {
+            fields.set_string_member ("copy_from", editor.event_id);
+            if (editor.removed_file_ids.length > 0)
+                fields.set_string_member ("skip_files", string.joinv (",", editor.removed_file_ids));
+        }
         if ((!same && editor.kind.length > 0) || (same && editor.kind != editor.original_kind))
             fields.set_string_member ("kind", editor.kind);
         if (!same || editor.reminder != editor.original_reminder)
@@ -1872,6 +1884,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (editor.series_id.length == 0
             && ((!same && editor.recurrence != null) || (same && !Recurrence.equal (editor.recurrence, editor.original_recurrence))))
             put_rule (fields, editor.recurrence, editor.starts, editor.all_day);
+        put_files (fields, editor, previous.has_prefix ("local:"), same);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         if (previous.has_prefix ("local:"))
             remove_local_event (previous, editor.event_id);
@@ -2126,7 +2139,7 @@ public class Mail.CalendarView : Adw.Bin {
         var local = find_local (editor.original_key.substring (6));
         if (local == null)
             return;
-        local.events.add (new EventItem () {
+        var next = new EventItem () {
             id = Uuid.string_random (),
             calendar_key = editor.original_key,
             title = editor.event_title,
@@ -2135,11 +2148,14 @@ public class Mail.CalendarView : Adw.Bin {
             all_day = editor.all_day,
             location = editor.place,
             notes = editor.notes_text,
+            notes_html = editor.notes_html,
             kind = editor.kind,
             reminder = editor.reminder,
             show_as = editor.show_as,
             recurrence = next_rule,
-        });
+        };
+        store_local_files (next, editor);
+        local.events.add (next);
         save_local ();
         rebuild_timeline ();
     }
@@ -2159,7 +2175,13 @@ public class Mail.CalendarView : Adw.Bin {
         fields.set_int_member ("end", editor.ends.to_unix ());
         fields.set_boolean_member ("all_day", editor.all_day);
         fields.set_string_member ("location", editor.place);
-        fields.set_string_member ("notes", editor.notes_text);
+        /* The new series keeps the old one's body and files unless edited. */
+        if (editor.notes_changed)
+            put_notes (fields, editor);
+        else
+            fields.set_string_member ("copy_from", editor.series_id);
+        if (editor.removed_file_ids.length > 0)
+            fields.set_string_member ("skip_files", string.joinv (",", editor.removed_file_ids));
         if (editor.kind.length > 0)
             fields.set_string_member ("kind", editor.kind);
         fields.set_int_member ("reminder", editor.reminder);
@@ -2168,6 +2190,7 @@ public class Mail.CalendarView : Adw.Bin {
             fields.set_string_member ("attendees", editor.attendees);
         if (editor.recurrence != null)
             put_rule (fields, editor.recurrence, editor.starts, editor.all_day);
+        put_files (fields, editor, false, false);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         var event = new EventItem () {
             id = id,
@@ -2239,6 +2262,8 @@ public class Mail.CalendarView : Adw.Bin {
             master.all_day = editor.all_day;
             master.location = editor.place;
             master.notes = editor.notes_text;
+            master.notes_html = editor.notes_html;
+            store_local_files (master, editor);
             master.kind = editor.kind;
             master.reminder = editor.reminder;
             master.show_as = editor.show_as;
@@ -2253,8 +2278,8 @@ public class Mail.CalendarView : Adw.Bin {
         fields.set_boolean_member ("series", true);
         fields.set_string_member ("title", editor.event_title);
         fields.set_string_member ("location", editor.place);
-        if (editor.notes_text != editor.original_notes)
-            fields.set_string_member ("notes", editor.notes_text);
+        if (editor.notes_changed)
+            put_notes (fields, editor);
         if (editor.kind != editor.original_kind)
             fields.set_string_member ("kind", editor.kind);
         if (editor.reminder != editor.original_reminder)
@@ -2275,6 +2300,7 @@ public class Mail.CalendarView : Adw.Bin {
          * gets its rule again. */
         if (rule_changed || (day_moved && editor.recurrence != null && editor.recurrence.editable))
             put_rule (fields, editor.recurrence, first, editor.all_day);
+        put_files (fields, editor, false, true);
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, editor.series_id, fields);
         /* Letter's copy now; a new rule shows its days after the sync. */
         for (uint i = 0; i < this.remote_events.length; i++) {
@@ -2612,13 +2638,17 @@ public class Mail.CalendarView : Adw.Bin {
                 pending.defer (op, "no account", get_monotonic_time ());
                 continue;
             }
+            if (copy_waits_for (op)) {
+                pending.defer (op, "waits for the copy", get_monotonic_time ());
+                continue;
+            }
             pending.begin (op);
-            string? created = null;
             Error? err = null;
+            var progress = new PushProgress ();
             SourceFunc resume = flush_pending.callback;
             new Thread<void*> ("letter-calendar-push", () => {
                 try {
-                    created = push_op (ident, op);
+                    push_op (ident, op, progress);
                 } catch (Error e) {
                     err = e;
                 }
@@ -2629,13 +2659,24 @@ public class Mail.CalendarView : Adw.Bin {
                 return null;
             });
             yield;
+            /* What reached Microsoft stays done even if a later step
+             * failed: a created event is updated next time, not created
+             * again, and sent files are not sent twice. */
+            if (progress.created.length > 0 && op.is_create) {
+                var old_id = op.item_id;
+                pending.rekey ("calendar", op.account_id, old_id, progress.created);
+                rekey_remote_event (op.account_id, old_id, progress.created);
+            }
+            foreach (var member in progress.sent)
+                op.fields.remove_member (member);
+            if (progress.copied.length > 0) {
+                var skip = op.fields.has_member ("skip_files") ? op.fields.get_string_member ("skip_files") : "";
+                foreach (var copied in progress.copied)
+                    skip += (skip.length > 0 ? "," : "") + copied;
+                op.fields.set_string_member ("skip_files", skip);
+            }
             if (err == null) {
                 reshaped = reshaped || op.action == "delete" || op.fields.has_member ("recurrence") || op.fields.has_member ("series");
-                if (created != null && created.length > 0 && op.is_create) {
-                    var old_id = op.item_id;
-                    pending.rekey ("calendar", op.account_id, old_id, created);
-                    rekey_remote_event (op.account_id, old_id, created);
-                }
                 pending.done (op);
                 continue;
             }
@@ -2677,8 +2718,15 @@ public class Mail.CalendarView : Adw.Bin {
             refresh_system.begin ();
     }
 
+    /* What one push got done (filled on the worker thread). */
+    private class PushProgress {
+        public string created = "";
+        public string[] sent = {};
+        public string[] copied = {};
+    }
+
     /* Runs on a worker thread. */
-    private static string? push_op (IdentityAccount ident, PimOp op) throws Error {
+    private static void push_op (IdentityAccount ident, PimOp op, PushProgress progress) throws Error {
         var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
         var client = new LetterGraph.Client (token);
         if (op.domain == RESPOND_DOMAIN) {
@@ -2690,19 +2738,38 @@ public class Mail.CalendarView : Adw.Bin {
                     throw new IOError.NOT_FOUND ("Invitation not in the calendar: HTTP 404 ");
             }
             client.respond_event_sync (target, op.fields.get_string_member ("response"), null);
-            return null;
+            return;
         }
         if (op.action == "delete") {
             client.delete_calendar_event_sync (op.item_id, null);
-            return null;
+            return;
         }
         var f = op.fields;
+        /* Moving between calendars (or splitting a series): the new event
+         * takes the old one's full body and files. */
+        string? notes = f.has_member ("notes") ? f.get_string_member ("notes") : null;
+        LetterGraph.EventBody? source = null;
+        if (f.has_member ("copy_from")) {
+            source = client.fetch_event_body_sync (f.get_string_member ("copy_from"), null);
+            if (notes == null && op.is_create)
+                notes = source.is_html ? LetterGraph.Client.HTML_NOTES + source.content : source.content;
+        }
+        string? attendees = f.has_member ("attendees") ? f.get_string_member ("attendees") : null;
+        var has_files = source != null && source.files.length > 0;
+        foreach (var member in f.get_members ())
+            has_files = has_files || member.has_prefix (FILE_MEMBER) || member.has_prefix (DROP_MEMBER);
+        /* Outlook mails invitations and updates as soon as the event
+         * changes: files go first, so the mail carries them. A new meeting
+         * is created without its guests, who are added at the end. */
+        var invite_later = op.is_create && has_files && attendees != null && attendees.length > 0;
+        if (!op.is_create)
+            send_files (client, op.item_id, f, source, progress);
         var all_day = f.has_member ("all_day") && f.get_boolean_member ("all_day");
         int? reminder = null;
         if (f.has_member ("reminder"))
             reminder = (int) f.get_int_member ("reminder");
         var timed = f.has_member ("start") && f.has_member ("end");
-        return client.save_calendar_event_sync (
+        var saved = client.save_calendar_event_sync (
             op.container_id,
             op.is_create ? null : op.item_id,
             !op.is_create,
@@ -2711,15 +2778,85 @@ public class Mail.CalendarView : Adw.Bin {
             timed ? new DateTime.from_unix_local (f.get_int_member ("end")) : null,
             all_day,
             f.has_member ("location") ? f.get_string_member ("location") : "",
-            f.has_member ("notes") ? f.get_string_member ("notes") : null,
+            notes,
             f.has_member ("kind") ? f.get_string_member ("kind") : null,
             reminder,
             f.has_member ("show_as") ? f.get_string_member ("show_as") : null,
             f.has_member ("recurrence") ? f.get_string_member ("recurrence") : null,
             f.has_member ("wall_clock") && f.get_boolean_member ("wall_clock"),
-            f.has_member ("attendees") ? f.get_string_member ("attendees") : null,
+            invite_later ? null : attendees,
             null
         );
+        if (!op.is_create)
+            return;
+        progress.created = saved;
+        if (saved.length == 0)
+            return;
+        send_files (client, saved, f, source, progress);
+        if (invite_later)
+            client.set_event_attendees_sync (saved, attendees, null);
+    }
+
+    /* Op members for an event's files: "file:<key>" to add, "drop:<id>" to remove. */
+    private const string FILE_MEMBER = "file:";
+    private const string DROP_MEMBER = "drop:";
+
+    /* Runs on a worker thread: copied files, removals, then new files. */
+    private static void send_files (LetterGraph.Client client, string event_id, Json.Object f,
+                                    LetterGraph.EventBody? source, PushProgress progress) throws Error {
+        if (source != null) {
+            var skip = f.has_member ("skip_files") ? f.get_string_member ("skip_files").split (",") : new string[0];
+            foreach (var file in source.files) {
+                if (file.data == null || file.id in skip)
+                    continue;
+                client.add_event_attachment_sync (event_id, file.name, file.mime, file.data,
+                    file.is_inline, file.content_id.length > 0 ? file.content_id : null, null);
+                progress.copied += file.id;
+            }
+        }
+        foreach (var member in f.get_members ()) {
+            if (member.has_prefix (DROP_MEMBER)) {
+                try {
+                    client.delete_event_attachment_sync (event_id, member.substring (DROP_MEMBER.length), null);
+                } catch (Error e) {
+                    if (http_status (e.message) != 404)
+                        throw e;
+                }
+                progress.sent += member;
+                continue;
+            }
+            if (!member.has_prefix (FILE_MEMBER))
+                continue;
+            var file = f.get_object_member (member);
+            var path = file.has_member ("path") ? file.get_string_member ("path") : "";
+            if (FileUtils.test (path, FileTest.EXISTS)) {
+                uint8[] raw;
+                FileUtils.get_data (path, out raw);
+                client.add_event_attachment_sync (event_id,
+                    file.has_member ("name") ? file.get_string_member ("name") : "file",
+                    file.has_member ("mime") ? file.get_string_member ("mime") : "application/octet-stream",
+                    new Bytes.take ((owned) raw),
+                    file.has_member ("inline") && file.get_boolean_member ("inline"),
+                    file.has_member ("content_id") ? file.get_string_member ("content_id") : null,
+                    null);
+                FileUtils.unlink (path);
+            }
+            progress.sent += member;
+        }
+    }
+
+    /* A delete must wait while a copy still needs the event's body. */
+    private bool copy_waits_for (PimOp op) {
+        if (op.domain != "calendar" || op.action != "delete")
+            return false;
+        var pending = journal ();
+        for (uint i = 0; i < pending.length; i++) {
+            var other = pending.get_op (i);
+            if (other != op && other.account_id == op.account_id && other.fields.has_member ("copy_from")
+                && other.fields.get_string_member ("copy_from") == op.item_id)
+                return true;
+        }
+        return false;
     }
 
     private static uint http_status (string message) {
@@ -2825,7 +2962,7 @@ public class Mail.CalendarView : Adw.Bin {
             if (f.has_member ("location"))
                 found.location = f.get_string_member ("location");
             if (f.has_member ("notes"))
-                found.notes = f.get_string_member ("notes");
+                found.notes = f.has_member ("notes_plain") ? f.get_string_member ("notes_plain") : f.get_string_member ("notes");
             if (f.has_member ("kind"))
                 found.kind = f.get_string_member ("kind");
             if (f.has_member ("reminder"))
@@ -2848,7 +2985,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (f.has_member ("location"))
             event.location = f.get_string_member ("location");
         if (f.has_member ("notes"))
-            event.notes = f.get_string_member ("notes");
+            event.notes = f.has_member ("notes_plain") ? f.get_string_member ("notes_plain") : f.get_string_member ("notes");
         if (f.has_member ("kind"))
             event.kind = f.get_string_member ("kind");
         if (f.has_member ("reminder"))
@@ -3104,11 +3241,151 @@ public class Mail.CalendarView : Adw.Bin {
         event.all_day = editor.all_day;
         event.location = editor.place;
         event.notes = editor.notes_text;
+        event.notes_html = editor.notes_html;
+        store_local_files (event, editor);
         event.kind = editor.kind;
         event.reminder = editor.reminder;
         event.show_as = editor.show_as;
         event.recurrence = editor.recurrence;
         event.calendar_key = key;
+    }
+
+    /* A local event's files live in their own folder; the editor's list
+     * is the truth (new ones written, removed ones deleted). */
+    private static void store_local_files (EventItem event, EventEditor editor) {
+        var dir = Path.build_filename (Environment.get_user_data_dir (), "letter", "event-files", event.id);
+        var kept = new GenericArray<EventFileItem> ();
+        foreach (var f in editor.files) {
+            if (f.path.has_prefix (dir + "/")) {
+                kept.add (f);
+                continue;
+            }
+            var bytes = f.bytes ();
+            if (bytes == null)
+                continue;
+            try {
+                DirUtils.create_with_parents (dir, 0700);
+                var name = Path.get_basename (f.name.length > 0 ? f.name : "file");
+                var target = Path.build_filename (dir, name);
+                for (var n = 2; FileUtils.test (target, FileTest.EXISTS); n++)
+                    target = Path.build_filename (dir, "%d-%s".printf (n, name));
+                FileUtils.set_data (target, bytes.get_data ());
+                kept.add (new EventFileItem () { name = f.name, mime = f.mime, path = target });
+            } catch (Error e) {
+                warning ("Event file “%s”: %s", f.name, e.message);
+            }
+        }
+        foreach (var old in event.files) {
+            var still = false;
+            foreach (var k in kept)
+                still = still || k.path == old.path;
+            if (!still && old.path.has_prefix (dir + "/"))
+                FileUtils.unlink (old.path);
+        }
+        event.files = kept;
+    }
+
+    private static void drop_local_files (string event_id) {
+        if (event_id.length == 0)
+            return;
+        var dir = Path.build_filename (Environment.get_user_data_dir (), "letter", "event-files", event_id);
+        try {
+            var folder = Dir.open (dir);
+            string? name;
+            while ((name = folder.read_name ()) != null)
+                FileUtils.unlink (Path.build_filename (dir, name));
+            DirUtils.remove (dir);
+        } catch (FileError e) {
+        }
+    }
+
+    /* Event file changes travel inside the event's own change, so Outlook
+     * gets them before it mails anyone: new files wait on disk until sent,
+     * removals go by Outlook's id. */
+    private static void put_files (Json.Object fields, EventEditor editor, bool upload_local, bool same) {
+        var changed = false;
+        foreach (var f in editor.files) {
+            if (f.is_new || (upload_local && f.path.length > 0))
+                changed = put_file (fields, f) || changed;
+        }
+        foreach (var f in editor.inline_files) {
+            if (f.is_new)
+                changed = put_file (fields, f) || changed;
+        }
+        if (same) {
+            foreach (var id in editor.removed_file_ids) {
+                fields.set_boolean_member (DROP_MEMBER + id, true);
+                changed = true;
+            }
+        }
+        /* A meeting's guests hear about new files with the next update:
+         * sending the notes again makes sure there is one. */
+        if (changed && same && editor.attendees.length > 0 && editor.body_loaded && !fields.has_member ("notes"))
+            put_notes (fields, editor);
+    }
+
+    private static bool put_file (Json.Object fields, EventFileItem f) {
+        var bytes = f.bytes ();
+        if (bytes == null)
+            return false;
+        var key = Uuid.string_random ();
+        var dir = Path.build_filename (Environment.get_user_data_dir (), "letter", "calendar-files-pending");
+        var path = Path.build_filename (dir, key);
+        try {
+            DirUtils.create_with_parents (dir, 0700);
+            FileUtils.set_data (path, bytes.get_data ());
+        } catch (Error e) {
+            warning ("Event file “%s” not queued: %s", f.name, e.message);
+            return false;
+        }
+        var file = new Json.Object ();
+        file.set_string_member ("path", path);
+        file.set_string_member ("name", f.name);
+        file.set_string_member ("mime", f.mime);
+        if (f.inline_part) {
+            file.set_boolean_member ("inline", true);
+            file.set_string_member ("content_id", f.content_id);
+        }
+        fields.set_object_member (FILE_MEMBER + key, file);
+        return true;
+    }
+
+    /* Notes as they travel: rich text as HTML, plus a plain copy for
+     * Letter's own preview until the next refresh. */
+    private static void put_notes (Json.Object fields, EventEditor editor) {
+        var wire = editor.notes_html.length > 0 ? LetterGraph.Client.HTML_NOTES + editor.notes_html : editor.notes_text;
+        fields.set_string_member ("notes", wire);
+        fields.set_string_member ("notes_plain", editor.notes_text);
+    }
+
+    /* The editor asks for an event's full notes and files. */
+    internal async void load_event_body (EventEditor editor) {
+        string account_id, calendar_id;
+        IdentityAccount? ident = null;
+        if (split_graph_key (editor.original_key, out account_id, out calendar_id))
+            ident = identity_by_id (account_id);
+        if (ident == null) {
+            editor.body_arrived (null);
+            return;
+        }
+        var id = editor.event_id;
+        LetterGraph.EventBody? body = null;
+        SourceFunc resume = load_event_body.callback;
+        new Thread<void*> ("letter-event-body", () => {
+            try {
+                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
+                body = new LetterGraph.Client (token).fetch_event_body_sync (id, null);
+            } catch (Error e) {
+                debug ("Event body: %s", e.message);
+            }
+            Idle.add (() => {
+                resume ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        editor.body_arrived (body);
     }
 
     private void remove_local_event (string key, string id) {
@@ -3121,6 +3398,7 @@ public class Mail.CalendarView : Adw.Bin {
             if (local.events[i].id != id)
                 continue;
             local.events.remove_index (i);
+            drop_local_files (id);
             return;
         }
     }
@@ -3421,6 +3699,19 @@ public class Mail.CalendarView : Adw.Bin {
         item.is_organizer = !o.has_member ("is_organizer") || o.get_boolean_member ("is_organizer");
         item.my_response = json_string (o, "my_response");
         item.ical_uid = json_string (o, "ical_uid");
+        item.notes_html = json_string (o, "notes_html");
+        if (o.has_member ("files") && o.get_member ("files").get_node_type () == Json.NodeType.ARRAY) {
+            foreach (var node in o.get_array_member ("files").get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var f = node.get_object ();
+                item.files.add (new EventFileItem () {
+                    name = json_string (f, "name"),
+                    mime = json_string (f, "mime"),
+                    path = json_string (f, "path"),
+                });
+            }
+        }
     }
 
     private static void write_options (Json.Object o, EventItem event) {
@@ -3443,6 +3734,21 @@ public class Mail.CalendarView : Adw.Bin {
             o.set_string_member ("my_response", event.my_response);
         if (event.ical_uid.length > 0)
             o.set_string_member ("ical_uid", event.ical_uid);
+        if (event.notes_html.length > 0)
+            o.set_string_member ("notes_html", event.notes_html);
+        if (event.files.length > 0) {
+            var list = new Json.Array ();
+            foreach (var f in event.files) {
+                if (f.path.length == 0)
+                    continue;
+                var entry = new Json.Object ();
+                entry.set_string_member ("name", f.name);
+                entry.set_string_member ("mime", f.mime);
+                entry.set_string_member ("path", f.path);
+                list.add_object_element (entry);
+            }
+            o.set_array_member ("files", list);
+        }
     }
 
     private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {

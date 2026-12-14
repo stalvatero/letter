@@ -201,6 +201,24 @@ public class LetterGraph.GraphEvent : Object {
     public int64 proposed_end;
 }
 
+/* A file attached to an event. data is null for Outlook items and links. */
+public class LetterGraph.EventFile : Object {
+    public string id = "";
+    public string name = "";
+    public string mime = "application/octet-stream";
+    public int64 size;
+    public bool is_inline;
+    public string content_id = "";
+    public Bytes? data;
+}
+
+/* An event's full notes and its files. */
+public class LetterGraph.EventBody : Object {
+    public string content = "";
+    public bool is_html;
+    public GenericArray<EventFile> files = new GenericArray<EventFile> ();
+}
+
 /* A recurring series as Outlook stores it: the rule and the first event. */
 public class LetterGraph.GraphSeries : Object {
     public string id = "";
@@ -834,6 +852,108 @@ public class LetterGraph.Client : Object {
         request_json_sync ("DELETE", url, null, cancellable);
     }
 
+    /* Full notes and files of an event (the calendar view only has a
+     * plain preview). Files come with their bytes. */
+    public EventBody fetch_event_body_sync (string event_id, Cancellable? cancellable = null) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/events/%s?$select=body,hasAttachments&$expand=attachments".printf (
+            Uri.escape_string (event_id, null, false));
+        var o = get_json_sync (url, cancellable);
+        return event_body_from_json (o);
+    }
+
+    internal static EventBody event_body_from_json (Json.Object o) {
+        var result = new EventBody ();
+        if (o.has_member ("body") && o.get_member ("body").get_node_type () == Json.NodeType.OBJECT) {
+            var body = o.get_object_member ("body");
+            result.is_html = (string_member_or_null (body, "contentType") ?? "").down () == "html";
+            result.content = string_member_or_null (body, "content") ?? "";
+        }
+        if (o.has_member ("attachments") && o.get_member ("attachments").get_node_type () == Json.NodeType.ARRAY) {
+            foreach (var node in o.get_array_member ("attachments").get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var a = node.get_object ();
+                var file = new EventFile () {
+                    id = string_member_or_null (a, "id") ?? "",
+                    name = string_member_or_null (a, "name") ?? _("Attachment"),
+                    mime = string_member_or_null (a, "contentType") ?? "application/octet-stream",
+                    size = a.has_member ("size") && a.get_member ("size").get_value_type () == typeof (int64) ? a.get_int_member ("size") : 0,
+                    is_inline = bool_member (a, "isInline", false),
+                    content_id = string_member_or_null (a, "contentId") ?? "",
+                };
+                var bytes = string_member_or_null (a, "contentBytes");
+                if (bytes != null && bytes.length > 0)
+                    file.data = new Bytes.take (Base64.decode (bytes));
+                if (file.id.length > 0)
+                    result.files.add (file);
+            }
+        }
+        return result;
+    }
+
+    /* Attach a file to an event; big ones go through an upload session.
+     * Returns the new attachment id when Graph says it. */
+    public string add_event_attachment_sync (
+        string event_id,
+        string filename,
+        string mime_type,
+        Bytes data,
+        bool is_inline = false,
+        string? content_id = null,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var base_url = "https://graph.microsoft.com/v1.0/me/events/%s/attachments".printf (
+            Uri.escape_string (event_id, null, false));
+        unowned uint8[] raw = data.get_data ();
+        if (raw.length <= INLINE_ATTACHMENT_MAX) {
+            var body = ("{\"@odata.type\":\"#microsoft.graph.fileAttachment\","
+                + "\"name\":\"%s\",\"contentType\":\"%s\",\"contentBytes\":\"%s\"%s}").printf (
+                escape_json_string (filename),
+                escape_json_string (mime_type),
+                Base64.encode (raw),
+                inline_attachment_json (is_inline, content_id)
+            );
+            var created = post_json_object_sync (base_url, body, cancellable);
+            return string_member_or_null (created, "id") ?? "";
+        }
+        var meta = ("{\"AttachmentItem\":{\"attachmentType\":\"file\",\"name\":\"%s\",\"size\":%d,\"contentType\":\"%s\"%s}}").printf (
+            escape_json_string (filename),
+            raw.length,
+            escape_json_string (mime_type),
+            inline_attachment_json (is_inline, content_id)
+        );
+        var session = post_json_object_sync (base_url + "/createUploadSession", meta, cancellable);
+        var upload_url = string_member_or_null (session, "uploadUrl");
+        if (upload_url == null || upload_url.length == 0)
+            throw new ApiError.JSON ("Graph createUploadSession missing uploadUrl");
+        size_t offset = 0;
+        while (offset < (size_t) raw.length) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("Cancelled");
+            var end = size_t.min (offset + UPLOAD_CHUNK_SIZE, (size_t) raw.length);
+            put_upload_chunk_sync (upload_url, data.slice ((int) offset, (int) end), offset, end - 1, (size_t) raw.length, cancellable);
+            offset = end;
+        }
+        return "";
+    }
+
+    /** Sets a meeting's invitees: Outlook mails the invitations now. */
+    public void set_event_attendees_sync (string event_id, string attendees, Cancellable? cancellable = null) throws GLib.Error {
+        var root = new Json.Object ();
+        root.set_array_member ("attendees", graph_attendees (attendees));
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (root);
+        var url = "https://graph.microsoft.com/v1.0/me/events/%s".printf (Uri.escape_string (event_id, null, false));
+        patch_json_sync (url, Json.to_string (node, false), cancellable);
+    }
+
+    public void delete_event_attachment_sync (string event_id, string attachment_id, Cancellable? cancellable = null) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/events/%s/attachments/%s".printf (
+            Uri.escape_string (event_id, null, false),
+            Uri.escape_string (attachment_id, null, false));
+        request_json_sync ("DELETE", url, null, cancellable);
+    }
+
     internal static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id, bool keep_cancelled = false) {
         if (!keep_cancelled && bool_member (o, "isCancelled", false))
             return null;
@@ -1119,13 +1239,20 @@ public class LetterGraph.Client : Object {
         root.set_object_member ("end", end_o);
     }
 
+    /* Notes starting with this travel as HTML (the rich notes editor). */
+    public const string HTML_NOTES = "\x1ehtml:";
+
     private static string finish_event_json (Json.Object root, string? notes, string? kind, int? reminder, string? show_as) {
-        /* null notes: leave the body alone. Letter only reads a plain
-         * preview, so writing it back would flatten Outlook's rich text. */
+        /* null notes: leave the body alone. */
         if (notes != null) {
             var body = new Json.Object ();
-            body.set_string_member ("contentType", "text");
-            body.set_string_member ("content", notes);
+            if (notes.has_prefix (HTML_NOTES)) {
+                body.set_string_member ("contentType", "html");
+                body.set_string_member ("content", notes.substring (HTML_NOTES.length));
+            } else {
+                body.set_string_member ("contentType", "text");
+                body.set_string_member ("content", notes);
+            }
             root.set_object_member ("body", body);
         }
         /* null: leave alone. -1 turns the reminder off. */

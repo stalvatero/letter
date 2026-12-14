@@ -1,3 +1,43 @@
+/* A file on an event: on Microsoft (id, bytes once loaded) or in a local
+ * calendar (path). New ones wait for the save. */
+public class Mail.EventFileItem : Object {
+    public string id = "";
+    public string name = "";
+    public string mime = "application/octet-stream";
+    public Bytes? data;
+    public string path = "";
+    public bool inline_part;
+    public string content_id = "";
+    public bool is_new;
+
+    public Bytes? bytes () {
+        if (this.data != null)
+            return this.data;
+        if (this.path.length == 0)
+            return null;
+        try {
+            uint8[] raw;
+            FileUtils.get_data (this.path, out raw);
+            return new Bytes.take ((owned) raw);
+        } catch (Error e) {
+            return null;
+        }
+    }
+
+    public Attachment to_attachment () {
+        var a = new Attachment () {
+            filename = this.name,
+            mime_type = this.mime,
+            data = this.data,
+        };
+        if (this.path.length > 0)
+            a.file = File.new_for_path (this.path);
+        if (this.data != null)
+            a.size_bytes = (int64) this.data.get_size ();
+        return a;
+    }
+}
+
 /* Event editor: one card per concern (what, when, where, notes). Times
  * accept free typing or a 15-minute list, the end follows the start, and a
  * strip of the day shows what else is booked and lets the block be dragged. */
@@ -12,6 +52,15 @@ internal class Mail.EventEditor : Adw.Dialog {
     public bool all_day;
     public string place = "";
     public string notes_text = "";
+    /* Rich notes: HTML as stored (Microsoft: cid: images; local: data:). */
+    public string notes_html = "";
+    public bool notes_changed;
+    /* The full Microsoft body arrived (else only the preview is known). */
+    public bool body_loaded;
+    /* Files shown on the event, inline images apart, and removed ones. */
+    public GenericArray<EventFileItem> files = new GenericArray<EventFileItem> ();
+    public GenericArray<EventFileItem> inline_files = new GenericArray<EventFileItem> ();
+    public string[] removed_file_ids = {};
     /* EventKind id ("" none) and what the event had when opened. */
     public string kind = "";
     public string original_kind = "";
@@ -104,7 +153,13 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.Box conflict_box;
     private Gtk.Label conflict_label;
     private Gtk.Entry place_entry;
-    private Gtk.TextView notes_view;
+    private ComposeHtmlView notes_editor;
+    private FormatToolbar notes_toolbar;
+    private Adw.WrapBox files_box;
+    private Gtk.Button attach_button;
+    /* Typing counts as a change only once the text in the editor is final. */
+    private bool notes_settled;
+    private string initial_notes_html = "";
     private Gtk.Button save_button;
 
     public EventEditor (CalendarView.EventItem? event, CalendarView owner, DateTime? slot = null) {
@@ -118,6 +173,14 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.event_title = event.title;
             this.place = event.location;
             this.notes_text = event.notes;
+            this.notes_html = event.notes_html;
+            this.initial_notes_html = event.notes_html.length > 0 ? event.notes_html
+                : (event.notes.length > 0 ? plain_to_html (event.notes) : "");
+            foreach (var f in event.files) {
+                this.files.add (new EventFileItem () {
+                    id = f.id, name = f.name, mime = f.mime, data = f.data, path = f.path,
+                });
+            }
             this.original_notes = event.notes;
             this.kind = EventKind.is_known (event.kind) ? event.kind : "";
             this.original_kind = this.kind;
@@ -164,12 +227,14 @@ internal class Mail.EventEditor : Adw.Dialog {
             : (this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event")));
         content_width = 680;
         content_height = 780;
+        follow_window_height ();
 
         var body = new Gtk.Box (Gtk.Orientation.VERTICAL, 18) {
             margin_top = 12,
             margin_bottom = 24,
             margin_start = 18,
             margin_end = 18,
+            vexpand = true,
         };
         body.append (build_what ());
         body.append (build_when ());
@@ -190,6 +255,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         var clamp = new Adw.Clamp () {
             maximum_size = 600,
             child = body,
+            vexpand = true,
         };
         var scroller = new Gtk.ScrolledWindow () {
             hscrollbar_policy = Gtk.PolicyType.NEVER,
@@ -240,6 +306,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         sync_all ();
         this.clean_state = state_signature ();
         sync_save_label ();
+        if (waits_for_body ())
+            owner.load_event_body.begin (this);
         focus_widget = this.invited ? (Gtk.Widget) this.save_button
             : (this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry);
     }
@@ -893,26 +961,252 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     private Gtk.Widget build_notes () {
-        this.notes_view = new Gtk.TextView () {
-            wrap_mode = Gtk.WrapMode.WORD_CHAR,
-            top_margin = 8,
-            bottom_margin = 8,
-            left_margin = 10,
-            right_margin = 10,
-            accepts_tab = false,
+        /* The notes take whatever height the window leaves. */
+        this.notes_editor = new ComposeHtmlView (null, false, false, false, "",
+            this.initial_notes_html.length > 0 ? this.initial_notes_html : "<p><br></p>") {
+            height_request = 120,
+            vexpand = true,
         };
-        this.notes_view.buffer.text = this.notes_text;
-        this.notes_view.buffer.changed.connect (sync_save_label);
-        this.notes_view.add_css_class ("event-notes");
-        var frame = new Gtk.ScrolledWindow () {
-            child = this.notes_view,
-            min_content_height = 70,
-            max_content_height = 260,
-            propagate_natural_height = true,
-            hscrollbar_policy = Gtk.PolicyType.NEVER,
+        this.notes_editor.add_css_class ("event-notes-editor");
+        this.notes_editor.content_changed.connect (() => {
+            if (!this.notes_settled || this.read_only)
+                return;
+            this.notes_changed = true;
+            sync_save_label ();
+        });
+        this.notes_editor.ready.connect (() => {
+            this.notes_editor.add_style.begin ("#editor { min-height: calc(100vh - 32px); }");
+            /* Microsoft events wait for their full notes. */
+            if (!waits_for_body ())
+                this.notes_settled = true;
+            if (this.read_only || waits_for_body ())
+                this.notes_editor.set_editable.begin (false);
+        });
+        this.notes_toolbar = new FormatToolbar (this.notes_editor);
+        this.notes_toolbar.insert_image.connect (() => ComposeExtras.prompt_insert_image.begin (this, this.notes_editor));
+        /* Files are added from the toolbar, as in a mail. */
+        this.attach_button = new Gtk.Button.from_icon_name (Utils.icon ("mail-attachment-symbolic")) {
+            valign = Gtk.Align.CENTER,
+            tooltip_text = _("Attach file"),
         };
-        frame.add_css_class ("card");
-        return titled (_("Notes"), frame);
+        this.attach_button.add_css_class ("flat");
+        this.attach_button.clicked.connect (() => pick_files.begin ());
+        this.notes_toolbar.append (this.attach_button);
+        var card = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            vexpand = true,
+            overflow = Gtk.Overflow.HIDDEN,
+        };
+        card.add_css_class ("card");
+        card.add_css_class ("event-notes-card");
+        card.append (this.notes_toolbar);
+        card.append (new Gtk.Separator (Gtk.Orientation.HORIZONTAL));
+        card.append (this.notes_editor);
+
+        this.files_box = new Adw.WrapBox () {
+            child_spacing = 6,
+            line_spacing = 6,
+        };
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 8) { vexpand = true };
+        box.append (card);
+        box.append (this.files_box);
+        sync_files ();
+        var section = titled (_("Notes"), box);
+        section.vexpand = true;
+        return section;
+    }
+
+    /* As tall as the Letter window allows: Adwaita trims the sheet to its
+     * own margin, which shrinks with the window, so it always fits. */
+    private void follow_window_height () {
+        var window = this.owner.get_root () as Gtk.Window;
+        if (window == null)
+            return;
+        fit_window (window);
+        var resized = window.notify["default-height"].connect (() => fit_window (window));
+        var maximized = window.notify["maximized"].connect (() => Idle.add (() => {
+            fit_window (window);
+            return Source.REMOVE;
+        }));
+        this.closed.connect (() => {
+            window.disconnect (resized);
+            window.disconnect (maximized);
+        });
+    }
+
+    private void fit_window (Gtk.Window window) {
+        var h = window.get_height ();
+        if (h > 0)
+            this.content_height = int.max (360, h);
+    }
+
+    /* An event already on Microsoft: its notes and files come from Outlook. */
+    private bool waits_for_body () {
+        return !this.body_loaded && this.original_key.has_prefix ("graph|")
+            && this.event_id.length > 0 && !PimJournal.is_pending_id (this.event_id)
+            && !this.body_failed;
+    }
+
+    private bool body_failed;
+
+    /* Called by the calendar with Outlook's full body (null: offline). */
+    internal void body_arrived (LetterGraph.EventBody? body) {
+        if (body == null) {
+            this.body_failed = true;
+            this.notes_settled = true;
+            if (!this.read_only)
+                this.notes_editor.set_editable.begin (true);
+            return;
+        }
+        this.body_loaded = true;
+        this.files = new GenericArray<EventFileItem> ();
+        this.inline_files = new GenericArray<EventFileItem> ();
+        foreach (var f in body.files) {
+            var item = new EventFileItem () {
+                id = f.id,
+                name = f.name,
+                mime = f.mime,
+                data = f.data,
+                inline_part = f.is_inline && f.content_id.length > 0,
+                content_id = f.content_id,
+            };
+            if (item.inline_part)
+                this.inline_files.add (item);
+            else
+                this.files.add (item);
+        }
+        var html = body.is_html ? body_inner (body.content) : plain_to_html (body.content);
+        /* cid: images show as data: inside the editor. */
+        foreach (var item in this.inline_files) {
+            if (item.data == null)
+                continue;
+            html = html.replace ("cid:" + item.content_id, data_uri (item));
+        }
+        this.notes_html = html;
+        sync_files ();
+        this.notes_editor.set_editor_html.begin (html, () => {
+            this.notes_settled = true;
+            if (!this.read_only)
+                this.notes_editor.set_editable.begin (true);
+        });
+    }
+
+    private static string data_uri (EventFileItem item) {
+        return "data:%s;base64,%s".printf (item.mime, Base64.encode (item.data.get_data ()));
+    }
+
+    private static string plain_to_html (string text) {
+        return Markup.escape_text (text.strip ()).replace ("\n", "<br>");
+    }
+
+    /* Outlook sends a whole document: the editor wants what is in <body>. */
+    private static string body_inner (string html) {
+        try {
+            var re = new Regex ("<body[^>]*>(.*)</body>", RegexCompileFlags.DOTALL | RegexCompileFlags.CASELESS);
+            MatchInfo info;
+            if (re.match (html, 0, out info))
+                return info.fetch (1);
+        } catch (RegexError e) {
+        }
+        return html;
+    }
+
+    private void sync_files () {
+        if (this.files_box == null)
+            return;
+        Gtk.Widget? child;
+        while ((child = this.files_box.get_first_child ()) != null)
+            this.files_box.remove (child);
+        foreach (var item in this.files) {
+            var chip = new AttachmentChip (item.to_attachment (), !this.read_only);
+            var file = item;
+            chip.removed.connect (() => {
+                this.files.remove (file);
+                if (file.id.length > 0)
+                    this.removed_file_ids += file.id;
+                sync_files ();
+                sync_save_label ();
+            });
+            this.files_box.append (chip);
+        }
+        this.files_box.visible = this.files.length > 0;
+    }
+
+    private async void pick_files () {
+        var chooser = new Gtk.FileDialog () { title = _("Attach file") };
+        try {
+            var picked = yield chooser.open_multiple (get_root () as Gtk.Window, null);
+            for (uint i = 0; i < picked.get_n_items (); i++) {
+                var file = (File) picked.get_item (i);
+                uint8[] raw;
+                yield file.load_contents_async (null, out raw, null);
+                string mime = "application/octet-stream";
+                try {
+                    var info = yield file.query_info_async (FileAttribute.STANDARD_CONTENT_TYPE, FileQueryInfoFlags.NONE, Priority.DEFAULT, null);
+                    mime = ContentType.get_mime_type (info.get_content_type () ?? "") ?? mime;
+                } catch (Error e) {
+                }
+                this.files.add (new EventFileItem () {
+                    name = file.get_basename () ?? _("Attachment"),
+                    mime = mime,
+                    data = new Bytes.take ((owned) raw),
+                    is_new = true,
+                });
+            }
+            sync_files ();
+            sync_save_label ();
+        } catch (Error e) {
+            if (!(e is Gtk.DialogError.DISMISSED) && !(e is IOError.CANCELLED))
+                this.owner.report_remote_error (e, true);
+        }
+    }
+
+    /* The notes as they will be stored: on Microsoft, pictures travel as
+     * inline attachments (cid:), new ones included. */
+    private async void collect_notes () {
+        string plain = "";
+        string html = "";
+        try {
+            yield this.notes_editor.get_bodies (out plain, out html);
+        } catch (Error e) {
+            warning ("Event notes: %s", e.message);
+            return;
+        }
+        this.notes_text = plain.strip ();
+        if (this.calendar_key.has_prefix ("graph|"))
+            html = pictures_to_cid (html);
+        this.notes_html = is_blank_html (html) ? "" : html;
+    }
+
+    private string pictures_to_cid (string html) {
+        var result = html;
+        foreach (var item in this.inline_files) {
+            if (item.data != null)
+                result = result.replace (data_uri (item), "cid:" + item.content_id);
+        }
+        try {
+            var re = new Regex ("src=\"(data:([a-z]+/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+))\"", RegexCompileFlags.CASELESS);
+            MatchInfo info;
+            while (re.match (result, 0, out info)) {
+                var uri = info.fetch (1);
+                var item = new EventFileItem () {
+                    name = "image%u.%s".printf (this.inline_files.length + 1, info.fetch (2).has_suffix ("png") ? "png" : "jpg"),
+                    mime = info.fetch (2),
+                    data = new Bytes.take (Base64.decode (info.fetch (3))),
+                    inline_part = true,
+                    content_id = "%s@letter".printf (Uuid.string_random ()),
+                    is_new = true,
+                };
+                this.inline_files.add (item);
+                result = result.replace (uri, "cid:" + item.content_id);
+            }
+        } catch (RegexError e) {
+        }
+        return result;
+    }
+
+    private static bool is_blank_html (string html) {
+        var t = html.strip ().down ().replace (" ", "");
+        return t.length == 0 || t == "<br>" || t == "<p><br></p>" || t == "<p></p>" || t == "<div><br></div>";
     }
 
     /* ---------- small builders ---------- */
@@ -1404,7 +1698,8 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.end.to_unix ().to_string (),
             this.all_day ? "1" : "0",
             this.place_entry.text.strip (),
-            this.notes_view.buffer.text.strip (),
+            this.notes_changed ? "notes" : "",
+            "%u|%s".printf (this.files.length, string.joinv (",", this.removed_file_ids)),
             this.kind,
             this.reminder.to_string (),
             this.show_as,
@@ -1419,7 +1714,7 @@ internal class Mail.EventEditor : Adw.Dialog {
     /* A meeting goes out to people: the button says so. Nothing changed:
      * just OK. */
     private void sync_save_label () {
-        if (this.save_button == null || this.invited || this.notes_view == null || this.place_entry == null)
+        if (this.save_button == null || this.invited || this.notes_editor == null || this.place_entry == null)
             return;
         if (!is_dirty ()) {
             this.save_button.label = _("OK");
@@ -1474,6 +1769,11 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.calendar_button.sensitive = false;
             this.calendar_button.tooltip_text = _("A repeating event stays in its calendar");
         }
+        /* Moving a meeting would invite everyone again to a new event. */
+        if (!this.is_new && this.original_key.has_prefix ("graph|") && this.original_attendees.length > 0) {
+            this.calendar_button.sensitive = false;
+            this.calendar_button.tooltip_text = _("A meeting stays in its calendar");
+        }
         if (!this.read_only)
             return;
         this.title_entry.editable = false;
@@ -1494,7 +1794,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.all_day_switch.sensitive = false;
         this.strip.sensitive = false;
         this.place_entry.editable = false;
-        this.notes_view.editable = false;
+        this.notes_toolbar.visible = false;
+        this.notes_editor.height_request = 100;
         this.place_entry.placeholder_text = "";
     }
 
@@ -1502,10 +1803,17 @@ internal class Mail.EventEditor : Adw.Dialog {
         var text = this.title_entry.text.strip ();
         if (text.length == 0 || this.end.compare (this.start) <= 0)
             return;
+        this.save_button.sensitive = false;
+        finish_save.begin (text);
+    }
+
+    private async void finish_save (string text) {
+        if (this.notes_settled)
+            yield collect_notes ();
+        this.save_button.sensitive = true;
         this.event_title = text;
         this.attendees = this.calendar_key.has_prefix ("graph|") ? collect_attendees () : "";
         this.place = this.place_entry.text.strip ();
-        this.notes_text = this.notes_view.buffer.text.strip ();
         if (this.all_day) {
             /* Stored convention: first day 00:00 to last day 23:59. */
             this.starts = day_of (this.start);

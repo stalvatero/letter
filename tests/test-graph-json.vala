@@ -294,6 +294,29 @@ void test_meeting_invitation () {
     assert (!Client.is_meeting_message ("#microsoft.graph.message"));
 }
 
+void test_event_body_and_html_notes () {
+    var body = Client.event_body_from_json (parse ("""{
+        "body": {"contentType": "html", "content": "<html><body><p>Hi <img src='cid:pic1'></p></body></html>"},
+        "attachments": [
+            {"@odata.type": "#microsoft.graph.fileAttachment", "id": "a1", "name": "plan.pdf", "contentType": "application/pdf", "size": 3, "isInline": false, "contentBytes": "YWJj"},
+            {"@odata.type": "#microsoft.graph.fileAttachment", "id": "a2", "name": "pic.png", "contentType": "image/png", "size": 3, "isInline": true, "contentId": "pic1", "contentBytes": "YWJj"},
+            {"@odata.type": "#microsoft.graph.itemAttachment", "id": "a3", "name": "Mail", "contentType": "message/rfc822", "size": 10, "isInline": false}
+        ]
+    }"""));
+    assert (body.is_html);
+    assert (body.files.length == 3);
+    assert (body.files[0].data != null && body.files[0].data.get_size () == 3);
+    assert (body.files[1].is_inline && body.files[1].content_id == "pic1");
+    assert (body.files[2].data == null);
+    var start = new DateTime.local (2026, 12, 10, 9, 30, 0);
+    var o = parse (Client.calendar_event_json ("Notes", start, start.add_minutes (30), false, "",
+        Client.HTML_NOTES + "<p><b>Hi</b></p>", null));
+    assert (o.get_object_member ("body").get_string_member ("contentType") == "html");
+    assert (o.get_object_member ("body").get_string_member ("content") == "<p><b>Hi</b></p>");
+    var plain = parse (Client.calendar_event_json ("Notes", start, start.add_minutes (30), false, "", "Hi", null));
+    assert (plain.get_object_member ("body").get_string_member ("contentType") == "text");
+}
+
 int main (string[] args) {
     Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
@@ -309,6 +332,7 @@ int main (string[] args) {
     Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);
     Test.add_func ("/graph-json/event-attendees", test_event_attendees);
     Test.add_func ("/graph-json/meeting-invitation", test_meeting_invitation);
+    Test.add_func ("/graph-json/event-body", test_event_body_and_html_notes);
     Test.add_func ("/graph-json/event-write-timed-utc", test_event_write_timed_utc);
     Test.add_func ("/graph-json/event-write-all-day", test_event_write_all_day);
     return Test.run ();

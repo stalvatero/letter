@@ -3280,6 +3280,31 @@ public class Mail.ComposeHtmlView : Gtk.Box {
         return value.is_string () ? value.to_string () : "";
     }
 
+    /* Replace the whole text (event notes arriving after the editor). */
+    public async void set_editor_html (string html) throws Error {
+        yield wait_loaded ();
+        yield this.webview.evaluate_javascript (
+            "(function () { var e = document.getElementById('editor'); if (e) e.innerHTML = %s; })();".printf (js_string (html)),
+            -1, null, null, null);
+    }
+
+    /* Read-only text (someone else's meeting). */
+    /* Extra page style for an embedded editor (e.g. fill the view). */
+    public async void add_style (string css) throws Error {
+        yield wait_loaded ();
+        yield this.webview.evaluate_javascript (
+            "(function () { var s = document.createElement('style'); s.textContent = %s; document.head.appendChild(s); })();".printf (
+                Json.to_string (new Json.Node.alloc ().init_string (css), false)),
+            -1, null, null, null);
+    }
+
+    public async void set_editable (bool editable) throws Error {
+        yield wait_loaded ();
+        yield this.webview.evaluate_javascript (
+            "(function () { var e = document.getElementById('editor'); if (e) e.contentEditable = %s; })();".printf (editable ? "'true'" : "'false'"),
+            -1, null, null, null);
+    }
+
     public async void set_signature_html (string html) throws Error {
         yield wait_loaded ();
         yield this.webview.evaluate_javascript (

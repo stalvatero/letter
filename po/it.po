@@ -5170,3 +5170,6 @@ msgstr "Un invitato"
 
 msgid "This meeting is not in the calendar Letter has loaded."
 msgstr "Questa riunione non è nel calendario caricato da Letter."
+
+msgid "A meeting stays in its calendar"
+msgstr "Una riunione resta nel suo calendario"
