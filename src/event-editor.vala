@@ -65,8 +65,11 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.DropDown reminder_drop;
     private Gtk.DropDown show_as_drop;
     private int[] reminder_values = {};
-    private Gtk.DropDown repeat_drop;
+    private Gtk.MenuButton repeat_button;
+    private Gtk.Box repeat_list;
     private string[] repeat_ids = {};
+    private string[] repeat_labels = {};
+    private Gtk.Image[] repeat_checks = {};
     private Gtk.MenuButton until_button;
     private Gtk.Calendar until_calendar;
     private Gtk.Box until_box;
@@ -88,7 +91,6 @@ internal class Mail.EventEditor : Adw.Dialog {
     private EventTimeField end_field;
     private Gtk.Label duration_label;
     private Gtk.Box chips;
-    private Gtk.Label duration_caption;
     private Gtk.Switch all_day_switch;
     private EventDayStrip strip;
     private Gtk.Box conflict_box;
@@ -127,6 +129,12 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.organizer = event.organizer;
             this.is_organizer = event.is_organizer;
             this.my_response = event.my_response;
+            /* Invitees, or an invitation: a meeting unless told otherwise. */
+            if (this.kind.length == 0 && (this.attendees.length > 0 || !this.is_organizer)) {
+                this.kind = "meeting";
+                this.original_kind = this.kind;
+                this.kind_chosen = true;
+            }
             this.calendar_key = event.calendar_key;
             this.original_key = event.calendar_key;
             this.all_day = event.all_day;
@@ -144,7 +152,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.calendar_key = preferred.key;
 
         title = this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event"));
-        content_width = 580;
+        content_width = 680;
         content_height = 780;
 
         var body = new Gtk.Box (Gtk.Orientation.VERTICAL, 18) {
@@ -580,9 +588,8 @@ internal class Mail.EventEditor : Adw.Dialog {
             });
             this.chips.append (chip);
         }
-        this.duration_caption = field_caption (_("Duration"));
-        grid.attach (this.duration_caption, 0, 2);
-        grid.attach (this.chips, 1, 2, 3, 1);
+        this.chips.margin_start = 8;
+        grid.attach (this.chips, 3, 0);
 
         this.strip = new EventDayStrip (this);
         card.append (this.strip);
@@ -600,7 +607,6 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.conflict_box.append (this.conflict_label);
         card.append (this.conflict_box);
         card.append (build_options ());
-        card.append (build_repeat ());
 
         return titled (_("When"), card);
     }
@@ -651,37 +657,15 @@ internal class Mail.EventEditor : Adw.Dialog {
         row.append (spacer);
         row.append (field_caption (_("Show as")));
         row.append (this.show_as_drop);
+        row.append (build_repeat ());
         return row;
     }
 
     private const string[] SHOW_AS = { "free", "tentative", "busy", "oof", "workingElsewhere" };
 
-    /* Repeat rule and its last day. */
+    /* Repeat: an on/off icon; its popover lists the rules and, while the
+     * event repeats, the last day. */
     private Gtk.Widget build_repeat () {
-        this.repeat_drop = new Gtk.DropDown (null, null) {
-            tooltip_text = _("Repeat"),
-        };
-        this.repeat_drop.notify["selected"].connect (() => {
-            if (this.syncing)
-                return;
-            var index = (int) this.repeat_drop.selected;
-            if (index < 0 || index >= this.repeat_ids.length)
-                return;
-            var id = this.repeat_ids[index];
-            var current = this.recurrence != null ? this.recurrence.choice_id () : "";
-            if (id == current)
-                return;
-            if (id == "") {
-                this.recurrence = null;
-            } else if (id != "custom") {
-                var until = this.recurrence != null ? this.recurrence.until : "";
-                this.recurrence = new Recurrence.choice (id);
-                this.recurrence.until = until;
-            }
-            /* Never swap the list from inside its own selection: GTK
-             * re-selects and the two chased each other forever. */
-            sync_until ();
-        });
         this.until_calendar = new Gtk.Calendar ();
         this.until_calendar.day_selected.connect (() => {
             if (this.syncing || this.recurrence == null)
@@ -710,21 +694,47 @@ internal class Mail.EventEditor : Adw.Dialog {
             tooltip_text = _("Last day of the series"),
         };
         this.until_button.add_css_class ("event-date-button");
-        this.until_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        this.until_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8) {
+            margin_top = 6,
+            margin_start = 8,
+            margin_end = 8,
+        };
         this.until_box.append (field_caption (_("Until")));
         this.until_box.append (this.until_button);
 
-        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
-        row.add_css_class ("event-options");
-        var icon = new Gtk.Image.from_icon_name ("letter-event-repeat-symbolic") {
-            tooltip_text = _("Repeat"),
+        this.repeat_list = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+        var content = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            margin_top = 4,
+            margin_bottom = 4,
         };
-        icon.add_css_class ("dim-label");
-        row.append (icon);
-        row.append (this.repeat_drop);
-        row.append (new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { hexpand = true });
-        row.append (this.until_box);
-        return row;
+        content.append (this.repeat_list);
+        content.append (this.until_box);
+        this.repeat_button = new Gtk.MenuButton () {
+            icon_name = "letter-event-repeat-symbolic",
+            popover = new Gtk.Popover () { child = content },
+            valign = Gtk.Align.CENTER,
+            always_show_arrow = false,
+        };
+        this.repeat_button.add_css_class ("flat");
+        this.repeat_button.add_css_class ("event-repeat-button");
+        return this.repeat_button;
+    }
+
+    private void pick_repeat (string id) {
+        if (this.syncing)
+            return;
+        this.repeat_button.popover.popdown ();
+        var current = this.recurrence != null ? this.recurrence.choice_id () : "";
+        if (id == current)
+            return;
+        if (id == "") {
+            this.recurrence = null;
+        } else if (id != "custom") {
+            var until = this.recurrence != null ? this.recurrence.until : "";
+            this.recurrence = new Recurrence.choice (id);
+            this.recurrence.until = until;
+        }
+        sync_repeat ();
     }
 
     private string repeat_labels_for = "";
@@ -732,42 +742,56 @@ internal class Mail.EventEditor : Adw.Dialog {
     /* Labels follow the start day ("every week on Thursday"); the list is
      * rebuilt only when they change. */
     private void sync_repeat () {
-        if (this.repeat_drop == null)
+        if (this.repeat_button == null)
             return;
-        var was = this.syncing;
-        this.syncing = true;
         var current_id = this.recurrence != null ? this.recurrence.choice_id () : "";
         var labels_key = this.start.format ("%Y-%m-%d") + "|" + (current_id == "custom" ? this.recurrence.label (this.start) : "");
-        if (labels_key == this.repeat_labels_for) {
-            for (int i = 0; i < this.repeat_ids.length; i++) {
-                if (this.repeat_ids[i] == current_id && this.repeat_drop.selected != i)
-                    this.repeat_drop.selected = i;
+        if (labels_key != this.repeat_labels_for) {
+            this.repeat_labels_for = labels_key;
+            string[] ids = { "" };
+            string[] labels = { _("Does not repeat") };
+            foreach (var id in Recurrence.CHOICES) {
+                ids += id;
+                labels += Recurrence.label_for (id, this.start);
             }
-            this.syncing = was;
-            sync_until ();
-            return;
+            if (current_id == "custom") {
+                ids += "custom";
+                labels += this.recurrence.label (this.start);
+            }
+            Gtk.Widget? child;
+            while ((child = this.repeat_list.get_first_child ()) != null)
+                this.repeat_list.remove (child);
+            this.repeat_ids = ids;
+            this.repeat_labels = labels;
+            this.repeat_checks = {};
+            for (int i = 0; i < ids.length; i++) {
+                var id = ids[i];
+                var check = new Gtk.Image.from_icon_name ("letter-attendee-accepted-symbolic");
+                check.add_css_class ("event-repeat-check");
+                var line = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+                line.append (check);
+                line.append (new Gtk.Label (labels[i]) { xalign = 0, hexpand = true });
+                var pick = new Gtk.Button () { child = line };
+                pick.add_css_class ("flat");
+                pick.clicked.connect (() => pick_repeat (id));
+                this.repeat_checks += check;
+                this.repeat_list.append (pick);
+            }
         }
-        this.repeat_labels_for = labels_key;
-        string[] ids = { "" };
-        string[] labels = { _("Does not repeat") };
-        foreach (var id in Recurrence.CHOICES) {
-            ids += id;
-            labels += Recurrence.label_for (id, this.start);
+        string shown = _("Does not repeat");
+        for (int i = 0; i < this.repeat_ids.length; i++) {
+            var on = this.repeat_ids[i] == current_id;
+            this.repeat_checks[i].opacity = on ? 1 : 0;
+            if (on)
+                shown = this.repeat_labels[i];
         }
-        var current = this.recurrence != null ? this.recurrence.choice_id () : "";
-        if (current == "custom") {
-            ids += "custom";
-            labels += this.recurrence.label (this.start);
+        if (this.recurrence != null) {
+            this.repeat_button.add_css_class ("active");
+            this.repeat_button.tooltip_text = _("Repeats: %s").printf (shown);
+        } else {
+            this.repeat_button.remove_css_class ("active");
+            this.repeat_button.tooltip_text = _("Does not repeat");
         }
-        uint selected = 0;
-        for (int i = 0; i < ids.length; i++) {
-            if (ids[i] == current)
-                selected = i;
-        }
-        this.repeat_ids = ids;
-        this.repeat_drop.model = new Gtk.StringList (labels);
-        this.repeat_drop.selected = selected;
-        this.syncing = was;
         sync_until ();
     }
 
@@ -963,7 +987,6 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.start_field.visible = !this.all_day;
         this.end_field.visible = !this.all_day;
         this.chips.visible = !this.all_day && !this.read_only;
-        this.duration_caption.visible = this.chips.visible;
         var minutes = (this.end.to_unix () - this.start.to_unix ()) / 60;
         this.duration_label.label = CalendarTime.format_duration (minutes);
         this.strip.visible = !this.all_day && same_day (this.start, this.end.add_seconds (-1));
@@ -1016,8 +1039,17 @@ internal class Mail.EventEditor : Adw.Dialog {
             var app = GLib.Application.get_default () as Application;
             if (app != null)
                 this.invite_row.bind_contacts (app.contacts);
+            this.invite_row.chip_states = attendee_states (this.original_attendees);
+            this.invite_row.removable_chips = !this.read_only;
+            this.invite_row.confirm_removal = true;
             this.invite_row.set_recipients (recipients_of (this.attendees));
-            this.invite_row.recipients_changed.connect (sync_save_label);
+            this.invite_row.removal_requested.connect (confirm_uninvite);
+            this.invite_row.recipients_changed.connect (() => {
+                sync_save_label ();
+                /* Inviting someone makes it a meeting, unless a kind was picked. */
+                if (this.invite_row.recipients ().length > 0 && (this.kind.length == 0 || !this.kind_chosen))
+                    set_kind ("meeting", true);
+            });
             var list = new Gtk.ListBox () {
                 selection_mode = Gtk.SelectionMode.NONE,
             };
@@ -1044,6 +1076,16 @@ internal class Mail.EventEditor : Adw.Dialog {
                 this.answer_box.append (button);
             }
             box.append (this.answer_box);
+            var people = parse_attendees (this.original_attendees);
+            var states = attendee_states (this.original_attendees);
+            var pills = new Adw.WrapBox () {
+                child_spacing = 6,
+                line_spacing = 6,
+            };
+            for (uint i = 0; i < people.length; i++)
+                pills.append (attendee_pill (people[i], states.lookup (people[i].email.down ())));
+            pills.visible = people.length > 0;
+            box.append (pills);
         }
         box.append (this.people_summary);
         sync_people_summary ();
@@ -1067,10 +1109,8 @@ internal class Mail.EventEditor : Adw.Dialog {
     private void sync_people_summary () {
         int yes = 0, maybe = 0, no = 0, waiting = 0;
         var people = parse_attendees (this.original_attendees);
-        string[] names = {};
         for (uint p = 0; p < people.length; p++) {
             var a = people[p];
-            names += a.name.length > 0 ? a.name : a.email;
             switch (a.response) {
             case "accepted":
             case "organizer":
@@ -1103,11 +1143,78 @@ internal class Mail.EventEditor : Adw.Dialog {
             parts += ngettext ("%d declined", "%d declined", no).printf (no);
         if (waiting > 0)
             parts += ngettext ("%d no reply", "%d no reply", waiting).printf (waiting);
-        var text = string.joinv (" · ", parts);
-        if (!this.is_organizer)
-            text = string.joinv (", ", names) + "\n" + text;
-        this.people_summary.label = text;
+        this.people_summary.label = string.joinv (" · ", parts);
         this.people_summary.visible = true;
+    }
+
+    /* Outlook's answer per address, as chip states. */
+    private static HashTable<string, string> attendee_states (string text) {
+        var states = new HashTable<string, string> (str_hash, str_equal);
+        var people = parse_attendees (text);
+        for (uint i = 0; i < people.length; i++) {
+            string state;
+            switch (people[i].response) {
+            case "accepted":
+            case "organizer":
+                state = "accepted";
+                break;
+            case "declined":
+                state = "declined";
+                break;
+            case "tentativelyAccepted":
+                state = "tentative";
+                break;
+            default:
+                state = "pending";
+                break;
+            }
+            states.set (people[i].email.down (), state);
+        }
+        return states;
+    }
+
+    /* Read-only chip for an invitation's guest list. */
+    private static Gtk.Widget attendee_pill (Attendee person, string? state) {
+        var pill = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4) {
+            valign = Gtk.Align.CENTER,
+            tooltip_text = person.email,
+        };
+        pill.add_css_class ("recipient-chip");
+        if (state != null) {
+            pill.add_css_class ("state-" + state);
+            pill.append (new Gtk.Image.from_icon_name ("letter-attendee-%s-symbolic".printf (state)) { pixel_size = 12 });
+            pill.tooltip_text = "%s — %s".printf (person.email, RecipientEditor.chip_state_label (state));
+        }
+        pill.append (new Gtk.Label (person.name.length > 0 ? person.name : person.email) {
+            ellipsize = Pango.EllipsizeMode.END,
+            max_width_chars = 28,
+        });
+        return pill;
+    }
+
+    /* Someone already invited gets Outlook's cancellation: ask first.
+     * A chip added in this session just goes. */
+    private void confirm_uninvite (Recipient person) {
+        var invited = false;
+        var people = parse_attendees (this.original_attendees);
+        for (uint i = 0; i < people.length; i++)
+            invited = invited || people[i].email.down () == person.email.strip ().down ();
+        if (!invited || this.is_new) {
+            this.invite_row.remove_recipient (person);
+            return;
+        }
+        var dialog = new Adw.AlertDialog (_("Remove this person from the event?"),
+            _("If the event was already created, they will get a notice that it was cancelled."));
+        dialog.add_response ("cancel", _("Cancel"));
+        dialog.add_response ("remove", _("Remove"));
+        dialog.set_response_appearance ("remove", Adw.ResponseAppearance.DESTRUCTIVE);
+        dialog.default_response = "cancel";
+        dialog.close_response = "cancel";
+        dialog.response.connect ((id) => {
+            if (id == "remove")
+                this.invite_row.remove_recipient (person);
+        });
+        dialog.present (this);
     }
 
     private class Attendee : Object {
@@ -1246,7 +1353,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.kind_button.sensitive = false;
         this.reminder_drop.sensitive = false;
         this.show_as_drop.sensitive = false;
-        this.repeat_drop.sensitive = false;
+        this.repeat_button.sensitive = false;
         this.until_button.sensitive = false;
         if (this.invite_row != null)
             this.invite_row.sensitive = false;

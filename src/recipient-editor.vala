@@ -1,5 +1,14 @@
 public class Mail.RecipientEditor : Adw.PreferencesRow {
     public signal void recipients_changed ();
+    /* With confirm_removal set, the chip's × and Delete ask through this
+     * instead of removing; the owner calls remove_recipient to go ahead. */
+    public signal void removal_requested (Recipient recipient);
+
+    /* Optional state per address (lowercase email → accepted, declined,
+     * tentative or pending): tints the chip and adds a mark before it. */
+    public HashTable<string, string>? chip_states { get; set; }
+    public bool removable_chips { get; set; }
+    public bool confirm_removal { get; set; }
 
     private Adw.WrapBox flow;
     private Gtk.Text input;
@@ -292,6 +301,23 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         add_chip (normalized, true);
     }
 
+    public void remove_recipient (Recipient recipient) {
+        var email = Utils.sanitize_recipient_text (recipient.email).down ();
+        for (uint i = 0; i < this.chips.length; i++) {
+            if (Utils.sanitize_recipient_text (this.chips[i].recipient.email).down () == email) {
+                remove_chip (this.chips[i], true);
+                return;
+            }
+        }
+    }
+
+    private void ask_remove (Chip chip) {
+        if (this.confirm_removal)
+            removal_requested (chip.recipient);
+        else
+            remove_chip (chip, true);
+    }
+
     public void commit_pending () {
         commit_input ();
     }
@@ -302,7 +328,7 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
             return;
         var chip = new Chip ();
         chip.recipient = normalized;
-        chip.widget = make_chip_widget (recipient);
+        chip.widget = make_chip_widget (normalized);
         chip.holder = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
             hexpand = false,
             hexpand_set = true,
@@ -376,7 +402,7 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         var keys = new Gtk.EventControllerKey ();
         keys.key_pressed.connect ((keyval) => {
             if (keyval == Gdk.Key.Delete || keyval == Gdk.Key.KP_Delete || keyval == Gdk.Key.BackSpace) {
-                remove_chip (chip, true);
+                ask_remove (chip);
                 return true;
             }
             return false;
@@ -384,7 +410,9 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         chip.widget.add_controller (keys);
     }
 
-    private static Gtk.Widget make_chip_widget (Recipient recipient) {
+    private const string[] CHIP_STATES = { "accepted", "declined", "tentative", "pending" };
+
+    private Gtk.Widget make_chip_widget (Recipient recipient) {
         var label = new Gtk.Label (recipient.chip_label) {
             ellipsize = Pango.EllipsizeMode.END,
             wrap = false,
@@ -403,8 +431,52 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         };
         box.add_css_class ("recipient-chip");
         box.cursor = new Gdk.Cursor.from_name ("grab", null);
+        var state = this.chip_states != null
+            ? this.chip_states.lookup (Utils.sanitize_recipient_text (recipient.email).down ())
+            : null;
+        if (state != null && state in CHIP_STATES) {
+            box.add_css_class ("state-" + state);
+            box.append (new Gtk.Image.from_icon_name ("letter-attendee-%s-symbolic".printf (state)) {
+                pixel_size = 12,
+                margin_end = 4,
+            });
+            box.tooltip_text = "%s — %s".printf (recipient.tooltip, chip_state_label (state));
+        }
         box.append (label);
+        if (this.removable_chips) {
+            var close = new Gtk.Button.from_icon_name (Utils.icon ("window-close-symbolic")) {
+                valign = Gtk.Align.CENTER,
+                focusable = false,
+                has_frame = false,
+                margin_start = 4,
+                tooltip_text = _("Remove"),
+            };
+            close.add_css_class ("flat");
+            close.add_css_class ("recipient-chip-close");
+            close.clicked.connect (() => {
+                for (uint i = 0; i < this.chips.length; i++) {
+                    if (this.chips[i].widget == box) {
+                        ask_remove (this.chips[i]);
+                        break;
+                    }
+                }
+            });
+            box.append (close);
+        }
         return box;
+    }
+
+    public static string chip_state_label (string state) {
+        switch (state) {
+        case "accepted":
+            return _("Accepted");
+        case "declined":
+            return _("Declined");
+        case "tentative":
+            return _("Maybe");
+        default:
+            return _("No reply yet");
+        }
     }
 
     private void select_chip (Chip chip) {
@@ -822,7 +894,7 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
             if (pos > 0)
                 this.input.delete_text (pos - 1, pos);
             else if (this.chips.length > 0)
-                remove_chip (this.chips[this.chips.length - 1], true);
+                ask_remove (this.chips[this.chips.length - 1]);
             keep_entry_focus ();
             return true;
         }
@@ -944,7 +1016,7 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         }
         if ((keyval == Gdk.Key.BackSpace || keyval == Gdk.Key.Delete || keyval == Gdk.Key.KP_Delete)
             && this.input.text.length == 0 && this.chips.length > 0) {
-            remove_chip (this.chips[this.chips.length - 1], true);
+            ask_remove (this.chips[this.chips.length - 1]);
             return true;
         }
 
@@ -975,7 +1047,7 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         if (this.selected_chip == null)
             return false;
         if (keyval == Gdk.Key.Delete || keyval == Gdk.Key.KP_Delete || keyval == Gdk.Key.BackSpace) {
-            remove_chip (this.selected_chip, true);
+            ask_remove (this.selected_chip);
             return true;
         }
         return false;

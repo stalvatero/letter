@@ -3223,7 +3223,9 @@ public class Mail.CalendarView : Adw.Bin {
                 all_day = hit.all_day,
                 location = hit.location,
                 notes = hit.notes,
-                kind = EventKind.is_known (hit.kind) ? hit.kind : "",
+                /* Invitees or an invitation: shown as a meeting. */
+                kind = EventKind.is_known (hit.kind) ? hit.kind
+                    : (hit.attendees.length > 0 || !hit.is_organizer ? "meeting" : ""),
                 reminder = hit.reminder,
                 show_as = hit.show_as,
                 read_only = !calendar.can_edit,

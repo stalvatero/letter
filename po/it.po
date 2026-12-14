@@ -5113,3 +5113,22 @@ msgid "%d no reply"
 msgid_plural "%d no reply"
 msgstr[0] "%d senza risposta"
 msgstr[1] "%d senza risposta"
+
+msgid "Accepted"
+msgstr "Ha accettato"
+
+msgid "Declined"
+msgstr "Ha rifiutato"
+
+msgid "No reply yet"
+msgstr "Nessuna risposta"
+
+#, c-format
+msgid "Repeats: %s"
+msgstr "Si ripete: %s"
+
+msgid "Remove this person from the event?"
+msgstr "Vuoi rimuovere questa persona dall'evento?"
+
+msgid "If the event was already created, they will get a notice that it was cancelled."
+msgstr "Se l'evento è stato già creato, la persona riceverà una notifica di annullamento dell'evento."

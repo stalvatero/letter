@@ -1526,3 +1526,51 @@ menubutton.has-update-badge > button:checked {
 .calendar-repeat-icon {
   opacity: 0.7;
 }
+
+/* Invitee chips: reply state as tint and mark; × removes. */
+.recipient-chip.state-accepted {
+  background: color-mix(in srgb, var(--success-color) 20%, transparent);
+  color: color-mix(in srgb, var(--success-color) 70%, var(--view-fg-color));
+}
+
+.recipient-chip.state-declined {
+  background: color-mix(in srgb, var(--error-color) 18%, transparent);
+  color: color-mix(in srgb, var(--error-color) 70%, var(--view-fg-color));
+}
+
+.recipient-chip.state-pending {
+  background: color-mix(in srgb, var(--warning-color) 22%, transparent);
+  color: color-mix(in srgb, var(--warning-color) 60%, var(--view-fg-color));
+}
+
+.recipient-chip.state-tentative {
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  color: color-mix(in srgb, var(--accent-color) 70%, var(--view-fg-color));
+}
+
+.recipient-chip-close {
+  min-height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin-right: -4px;
+  opacity: 0.6;
+}
+
+.recipient-chip-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--error-color) 16%, transparent);
+}
+
+.recipient-chip-close image {
+  -gtk-icon-size: 8px;
+}
+
+/* Repeat on/off: lit while the event repeats. */
+.event-repeat-button.active > button {
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+}
+
+.event-repeat-check {
+  color: var(--accent-color);
+}
