@@ -5192,3 +5192,14 @@ msgid "%u more"
 msgid_plural "%u more"
 msgstr[0] "+%u altro"
 msgstr[1] "+%u altri"
+
+msgid "Nothing planned in the next weeks."
+msgstr "Niente in programma nelle prossime settimane."
+
+#, c-format
+msgid "From %s"
+msgstr "Dalle %s"
+
+#, c-format
+msgid "Until %s"
+msgstr "Fino alle %s"

@@ -179,9 +179,14 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.SearchEntry search;
     private Span span = Span.WEEK;
     internal DateTime shown_day;
-    DateTime? covered_day;
+    /* Microsoft months already read: "account|YYYY-MM" → when (unix).
+     * Letter keeps every month it has read; one shown again is drawn from
+     * memory at once and refreshed quietly when it is old. */
+    private HashTable<string, int64?> covered_months = new HashTable<string, int64?> (str_hash, str_equal);
+    /* The range still to read (the union of what was asked meanwhile). */
+    private DateTime? want_from;
+    private DateTime? want_to;
     private bool system_busy;
-    private bool system_again;
     private bool opened;
     private bool alive = true;
     private string preferred_key = "";
@@ -215,7 +220,6 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.Widget? now_line;
     private Gtk.Label? now_badge;
     private uint now_timer;
-    private uint system_generation;
 
     construct {
         hexpand = true;
@@ -572,24 +576,88 @@ public class Mail.CalendarView : Adw.Bin {
         return button;
     }
 
-    private void cover_shown_day () {
-        if (this.covered_day != null) {
-            var gap = (this.shown_day.difference (this.covered_day)).abs ();
-            if (gap < (int64) 20 * 24 * 60 * 60 * 1000000)
-                return;
+    /* Months read around the shown day: the one on screen and one on
+     * each side, so the next page is usually ready before it is asked. */
+    private const int STALE_SECONDS = 15 * 60;
+
+    private static DateTime month_start (DateTime day) {
+        return new DateTime.local (day.get_year (), day.get_month (), 1, 0, 0, 0);
+    }
+
+    private void visible_window (out DateTime from, out DateTime to) {
+        var month = month_start (this.shown_day);
+        from = month.add_months (-1);
+        to = month.add_months (2);
+        /* The agenda reaches as far as it has been scrolled. */
+        if (this.span == Span.AGENDA) {
+            var last = month_start (this.shown_day.add_days (this.agenda_days)).add_months (1);
+            if (last.compare (to) > 0)
+                to = last;
         }
-        refresh_system.begin ();
+    }
+
+    /* After moving: read only what is missing (and the shown month again
+     * when it is old). What is in memory stays on screen meanwhile. */
+    private void cover_shown_day () {
+        DateTime from, to;
+        visible_window (out from, out to);
+        var now = new DateTime.now_utc ().to_unix ();
+        DateTime? missing_from = null;
+        DateTime? missing_to = null;
+        var stale = false;
+        var shown = month_start (this.shown_day);
+        foreach (var account in this.accounts) {
+            var id = account.source_uid ?? account.uid;
+            for (var month = from; month.compare (to) < 0; month = month.add_months (1)) {
+                var at = this.covered_months.get (id + "|" + month.format ("%Y-%m"));
+                if (at == null) {
+                    if (missing_from == null)
+                        missing_from = month;
+                    missing_to = month.add_months (1);
+                } else if (month.compare (shown) == 0 && now - at > STALE_SECONDS) {
+                    stale = true;
+                }
+            }
+        }
+        if (missing_from != null)
+            request_range (missing_from, missing_to);
+        else if (stale)
+            request_range (from, to);
+    }
+
+    private void request_range (DateTime from, DateTime to) {
+        if (this.want_from == null || from.compare (this.want_from) < 0)
+            this.want_from = from;
+        if (this.want_to == null || to.compare (this.want_to) > 0)
+            this.want_to = to;
+        if (!this.system_busy)
+            read_ranges.begin ();
+    }
+
+    private async void read_ranges () {
+        this.system_busy = true;
+        while (this.alive && this.want_from != null) {
+            var from = this.want_from;
+            var to = this.want_to;
+            this.want_from = null;
+            this.want_to = null;
+            yield read_range (from, to);
+        }
+        this.system_busy = false;
     }
 
     private void shift (int direction) {
-        if (this.span == Span.MONTH)
+        /* The agenda pages by month, from its first day. */
+        if (this.span == Span.AGENDA)
+            this.shown_day = month_start (this.shown_day).add_months (direction);
+        else if (this.span == Span.MONTH)
             this.shown_day = this.shown_day.add_months (direction);
         else
             this.shown_day = this.shown_day.add_days (7 * direction);
         this.shown_day = start_of_day (this.shown_day);
         sync_mini ();
         rebuild_timeline ();
-        refresh_system.begin ();
+        cover_shown_day ();
     }
 
     private bool syncing_mini;
@@ -920,9 +988,9 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void sync_range_chrome () {
-        var agenda = this.span == Span.AGENDA || this.search.text.strip ().length > 0;
-        this.range_nav.visible = !agenda;
-        if (agenda)
+        var searching = this.search.text.strip ().length > 0;
+        this.range_nav.visible = !searching;
+        if (searching || this.span == Span.AGENDA)
             return;
         if (this.span == Span.MONTH)
             this.title_label.label = leading_cap (this.shown_day.format ("%B %Y"));
@@ -933,9 +1001,11 @@ public class Mail.CalendarView : Adw.Bin {
     /* Month view: one row per week, sized to the window. All-day events
      * run as one bar across the days they cover; timed ones fill the free
      * lanes of their day. What does not fit opens from "N more". */
+    /* First guesses; the real sizes are read once the month is laid out
+     * (fonts and scaling differ). */
     private const int MONTH_NUMBER_PX = 38;
     private const int MONTH_PILL_PX = 41;
-    private const int MONTH_MORE_PX = 26;
+    private const int MONTH_MORE_PX = 20;
 
     private class MonthDay {
         public DateTime day;
@@ -943,6 +1013,9 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private int month_slots = 2;
+    /* A laid-out card and day number of the current month, to measure. */
+    private Gtk.Widget? month_sample_pill;
+    private Gtk.Widget? month_sample_number;
     private GenericArray<MonthDay>? month_days;
     private int month_shown;
     private uint month_select_timer;
@@ -952,6 +1025,8 @@ public class Mail.CalendarView : Adw.Bin {
         var monday = week_start (first);
         this.month_shown = this.shown_day.get_month ();
         this.month_days = new GenericArray<MonthDay> ();
+        this.month_sample_pill = null;
+        this.month_sample_number = null;
         var page = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             hexpand = true,
             vexpand = true,
@@ -998,7 +1073,13 @@ public class Mail.CalendarView : Adw.Bin {
             var week_h = height / 6;
             if (week_h <= 0)
                 return;
-            var slots = (week_h - MONTH_NUMBER_PX - MONTH_MORE_PX) / MONTH_PILL_PX;
+            var number_px = MONTH_NUMBER_PX;
+            var pill_px = MONTH_PILL_PX;
+            if (this.month_sample_number != null && this.month_sample_number.get_height () > 0)
+                number_px = this.month_sample_number.get_height () + 10;
+            if (this.month_sample_pill != null && this.month_sample_pill.get_height () > 0)
+                pill_px = this.month_sample_pill.get_height () + 3;
+            var slots = (week_h - number_px - MONTH_MORE_PX) / pill_px;
             slots = int.min (int.max (slots, 1), 6);
             if (slots == this.month_slots)
                 return;
@@ -1046,6 +1127,8 @@ public class Mail.CalendarView : Adw.Bin {
                 can_target = false,
             };
             number.add_css_class ("calendar-month-num");
+            if (this.month_sample_number == null)
+                this.month_sample_number = number;
             if (day.get_month () != this.month_shown)
                 number.add_css_class ("calendar-month-num-out");
             if (today)
@@ -1117,7 +1200,9 @@ public class Mail.CalendarView : Adw.Bin {
                 taken[lane * 7 + c] = true;
             var before = start_of_day (event.start).compare (monday.add_days (from)) < 0;
             var after = start_of_day (event.end.add_seconds (-1)).compare (monday.add_days (to)) > 0;
-            grid.attach (month_pill (event, before, after), from, lane + 1, to - from + 1, 1);
+            var bar = month_pill (event, before, after);
+            this.month_sample_pill = this.month_sample_pill ?? bar;
+            grid.attach (bar, from, lane + 1, to - from + 1, 1);
         }
         /* Timed events take the free lanes of their day. */
         for (int col = 0; col < 7; col++) {
@@ -1134,7 +1219,9 @@ public class Mail.CalendarView : Adw.Bin {
                     continue;
                 }
                 taken[lane * 7 + col] = true;
-                grid.attach (month_pill (event, false, false), col, lane + 1, 1, 1);
+                var pill = month_pill (event, false, false);
+                this.month_sample_pill = this.month_sample_pill ?? pill;
+                grid.attach (pill, col, lane + 1, 1, 1);
             }
             if (hidden[col].length > 0)
                 grid.attach (month_more (hidden[col]), col, slots + 1, 1, 1);
@@ -1181,7 +1268,6 @@ public class Mail.CalendarView : Adw.Bin {
             child = row,
             hexpand = true,
             valign = Gtk.Align.START,
-            height_request = MONTH_PILL_PX - 4,
             margin_bottom = 3,
             margin_start = continues_before ? 0 : 4,
             margin_end = continues_after ? 0 : 4,
@@ -1214,15 +1300,16 @@ public class Mail.CalendarView : Adw.Bin {
             pill.clicked.connect (() => list.popdown ());
             box.append (pill);
         }
+        /* A link in the accent colour: little room, no arrow. */
         var more = new Gtk.MenuButton () {
-            label = ngettext ("%u more", "%u more", rest.length).printf (rest.length),
+            child = new Gtk.Label (ngettext ("%u more", "%u more", rest.length).printf (rest.length)),
             popover = list,
             halign = Gtk.Align.START,
             valign = Gtk.Align.START,
-            margin_start = 4,
+            margin_start = 6,
         };
-        more.add_css_class ("flat");
-        more.add_css_class ("calendar-allday-more");
+        more.add_css_class ("calendar-month-more");
+        more.cursor = new Gdk.Cursor.from_name ("pointer", null);
         return more;
     }
 
@@ -1378,6 +1465,15 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void tick_now_line () {
+        if (this.agenda_timed != null && this.agenda_scroll != null && this.agenda_scroll.get_root () != null) {
+            if (new DateTime.now_local ().get_hour () == 0 && new DateTime.now_local ().get_minute () == 0) {
+                rebuild_timeline ();
+                return;
+            }
+            var now_unix = new DateTime.now_local ().to_unix ();
+            foreach (var card in this.agenda_timed)
+                mark_agenda_past (card, now_unix);
+        }
         if (this.now_line == null || this.now_line.get_root () == null)
             return;
         var now = new DateTime.now_local ();
@@ -1484,12 +1580,13 @@ public class Mail.CalendarView : Adw.Bin {
                 for (var card = rest.get_first_child (); card != null; card = card.get_next_sibling ())
                     ((Gtk.Button) card).clicked.connect (() => list.popdown ());
                 var more = new Gtk.MenuButton () {
-                    label = ngettext ("%u more", "%u more", all_day.length - shown).printf (all_day.length - shown),
+                    child = new Gtk.Label (ngettext ("%u more", "%u more", all_day.length - shown).printf (all_day.length - shown)),
                     popover = list,
                     halign = Gtk.Align.START,
+                    margin_start = 2,
                 };
-                more.add_css_class ("flat");
-                more.add_css_class ("calendar-allday-more");
+                more.add_css_class ("calendar-month-more");
+                more.cursor = new Gdk.Cursor.from_name ("pointer", null);
                 cards.append (more);
             }
             cell.append (cards);
@@ -1505,11 +1602,8 @@ public class Mail.CalendarView : Adw.Bin {
         };
         bar.add_css_class ("calendar-allday-bar");
         paint_color (bar, color_for (event.calendar_key));
-        var first = start_of_day (event.start);
-        var last = start_of_day (event.end);
-        /* Whole days, rounded: a DST change makes one day 23 or 25 hours. */
-        var total = (int) ((last.difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
-        var index = (int) ((start_of_day (day).difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
+        int index, total;
+        span_days (event, day, out index, out total);
         /* Narrow columns: two short lines rather than a cut word. */
         var caption = new Gtk.Label (total > 1 ? _("Day %d of %d").printf (index, total) : _("All-day event")) {
             xalign = 0,
@@ -1799,65 +1893,60 @@ public class Mail.CalendarView : Adw.Bin {
             height = 22;
     }
 
+    /* Agenda: a date column (weekday over number, today in red) and the
+     * day's events as cards, months set apart by their name. It grows as
+     * it is scrolled, and keeps its place when Letter repaints it. */
+    private const int AGENDA_STEP_DAYS = 60;
+    private int agenda_days = AGENDA_STEP_DAYS;
+    private string agenda_anchor = "";
+    private double agenda_keep;
+    private int agenda_last_month;
+    /* Timed events of today with their end: faded once over. */
+    private GenericArray<Gtk.Widget>? agenda_timed;
+
     private void paint_agenda (string query) {
+        var anchor = this.shown_day.format ("%F") + "|" + query;
+        if (anchor != this.agenda_anchor) {
+            this.agenda_anchor = anchor;
+            this.agenda_keep = 0;
+            this.agenda_days = AGENDA_STEP_DAYS;
+        }
         var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             margin_top = 4,
-            margin_bottom = 16,
+            margin_bottom = 24,
             margin_start = 16,
             margin_end = 16,
         };
         var marks = new GenericArray<AgendaMark> ();
+        this.agenda_last_month = 0;
+        this.agenda_timed = new GenericArray<Gtk.Widget> ();
         var start = query.length > 0 ? this.shown_day.add_days (-30) : this.shown_day;
-        var days = query.length > 0 ? 400 : 90;
-        var any = false;
-        for (int i = 0; i < days; i++) {
-            var day = start.add_days (i);
-            var events = events_on (day);
-            if (query.length > 0) {
-                var matched = new GenericArray<EventItem> ();
-                for (uint e = 0; e < events.length; e++) {
-                    if (event_matches (events[e], query))
-                        matched.add (events[e]);
-                }
-                events = matched;
-            }
-            if (events.length == 0)
-                continue;
-            any = true;
-            var section = new Gtk.Box (Gtk.Orientation.VERTICAL, 2);
-            section.add_css_class ("calendar-agenda-day");
-            var heading = new Gtk.Label (day.format ("%A %e %B")) {
-                xalign = 0,
-                margin_top = 10,
-                margin_bottom = 4,
-            };
-            heading.add_css_class ("heading");
-            section.append (heading);
-            for (uint e = 0; e < events.length; e++) {
-                var row = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
-                row.add_css_class ("calendar-agenda-row");
-                row.append (event_row (events[e]));
-                section.append (row);
-            }
-            box.append (section);
-            marks.add (new AgendaMark () {
-                row = section,
-                day = day,
-            });
-        }
-        if (!any) {
-            this.title_label.label = agenda_heading (this.shown_day);
-            var empty = new Adw.StatusPage () {
-                title = query.length > 0 ? _("No matching events") : _("No events"),
+        var days = query.length > 0 ? 400 : this.agenda_days;
+        var any = append_agenda_days (box, marks, start, days, query);
+        if (!any && query.length > 0) {
+            this.title_label.label = leading_cap (this.shown_day.format ("%B %Y"));
+            this.timeline.append (new Adw.StatusPage () {
+                title = _("No matching events"),
                 icon_name = Utils.icon ("x-office-calendar-symbolic"),
                 vexpand = true,
-            };
-            this.timeline.append (empty);
+            });
             return;
         }
-        this.title_label.label = agenda_heading (marks[0].day);
-        var scroll = new Gtk.ScrolledWindow () {
+        if (!any) {
+            var empty = new Gtk.Label (_("Nothing planned in the next weeks.")) {
+                margin_top = 24,
+            };
+            empty.add_css_class ("dim-label");
+            box.append (empty);
+        }
+        this.title_label.label = leading_cap ((marks.length > 0 ? marks[0].day : this.shown_day).format ("%B %Y"));
+        var clamp = new Adw.Clamp () {
+            maximum_size = 900,
+            tightening_threshold = 700,
             child = box,
+        };
+        var scroll = new Gtk.ScrolledWindow () {
+            child = clamp,
             hexpand = true,
             vexpand = true,
             hscrollbar_policy = Gtk.PolicyType.NEVER,
@@ -1865,11 +1954,194 @@ public class Mail.CalendarView : Adw.Bin {
         this.agenda_scroll = scroll;
         this.agenda_content = box;
         this.agenda_marks = marks;
-        scroll.vadjustment.value_changed.connect (() => {
-            if (this.agenda_scroll == scroll)
-                sync_agenda_heading ();
+        var adj = scroll.vadjustment;
+        /* Back where it was before the repaint, once the rows are there. */
+        if (this.agenda_keep > 0) {
+            var keep = this.agenda_keep;
+            ulong restore = 0;
+            restore = adj.changed.connect (() => {
+                if (adj.upper - adj.page_size < keep)
+                    return;
+                adj.disconnect (restore);
+                adj.value = keep;
+            });
+        }
+        adj.value_changed.connect (() => {
+            if (this.agenda_scroll != scroll)
+                return;
+            this.agenda_keep = adj.value;
+            sync_agenda_heading ();
+            /* Near the end: the next weeks join the list. */
+            if (query.length == 0 && adj.upper > 0 && adj.value + adj.page_size > adj.upper - 600
+                && this.agenda_days < 730) {
+                var from = this.shown_day.add_days (this.agenda_days);
+                this.agenda_days += AGENDA_STEP_DAYS;
+                Idle.add (() => {
+                    if (this.agenda_scroll == scroll) {
+                        append_agenda_days (box, marks, from, AGENDA_STEP_DAYS, "");
+                        cover_shown_day ();
+                    }
+                    return Source.REMOVE;
+                });
+            }
         });
         this.timeline.append (scroll);
+        ensure_now_timer ();
+    }
+
+    private bool append_agenda_days (Gtk.Box box, GenericArray<AgendaMark> marks, DateTime start, int days, string query) {
+        var any = false;
+        var now = new DateTime.now_local ();
+        for (int i = 0; i < days; i++) {
+            var day = start.add_days (i);
+            var events = events_on (day);
+            if (query.length > 0) {
+                var matched = new GenericArray<EventItem> ();
+                foreach (var event in events) {
+                    if (event_matches (event, query))
+                        matched.add (event);
+                }
+                events = matched;
+            }
+            if (events.length == 0)
+                continue;
+            any = true;
+            var month = day.get_year () * 12 + day.get_month ();
+            /* The first month is already the page title. */
+            if (month != this.agenda_last_month && this.agenda_last_month != 0) {
+                this.agenda_last_month = month;
+                var heading = new Gtk.Label (leading_cap (day.format ("%B %Y"))) {
+                    xalign = 0,
+                    margin_top = 26,
+                    margin_bottom = 6,
+                };
+                heading.add_css_class ("calendar-agenda-month");
+                box.append (heading);
+            }
+            this.agenda_last_month = month;
+            var today = same_day (day, now);
+            var name = new Gtk.Label (day.format ("%a").up ().replace (".", ""));
+            name.add_css_class ("calendar-weekday");
+            if (day.get_day_of_week () >= 6)
+                name.add_css_class ("calendar-weekday-weekend");
+            var number = new Gtk.Label (day.get_day_of_month ().to_string ()) {
+                halign = Gtk.Align.CENTER,
+            };
+            number.add_css_class ("calendar-agenda-num");
+            if (today) {
+                name.add_css_class ("calendar-weekday-today");
+                number.add_css_class ("calendar-agenda-num-today");
+            }
+            var date = new Gtk.Box (Gtk.Orientation.VERTICAL, 2) {
+                width_request = 56,
+                valign = Gtk.Align.START,
+                margin_top = 8,
+            };
+            date.append (name);
+            date.append (number);
+            var list = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
+                hexpand = true,
+                margin_top = 8,
+                margin_bottom = 8,
+            };
+            foreach (var event in events)
+                list.append (agenda_card (event, day, now));
+            var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 14);
+            row.add_css_class ("calendar-agenda-day");
+            if (today)
+                row.add_css_class ("calendar-agenda-today");
+            row.append (date);
+            row.append (list);
+            box.append (row);
+            marks.add (new AgendaMark () { row = row, day = day });
+        }
+        return any;
+    }
+
+    /* Same card as the other views: colour, bar, time in bold. */
+    private Gtk.Widget agenda_card (EventItem event, DateTime day, DateTime now) {
+        var bar = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { width_request = 3 };
+        bar.add_css_class ("calendar-allday-bar");
+        paint_color (bar, color_for (event.calendar_key));
+        var when = new Gtk.Label (agenda_when (event, day)) {
+            xalign = 0,
+            yalign = 0,
+            width_chars = 15,
+            max_width_chars = 15,
+            ellipsize = Pango.EllipsizeMode.END,
+            valign = Gtk.Align.START,
+        };
+        when.add_css_class ("calendar-agenda-when");
+        var title = new Gtk.Label (event.title) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+            hexpand = true,
+        };
+        title.add_css_class ("calendar-agenda-title");
+        var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 1) { hexpand = true };
+        text.append (with_kind_icon (event, title, 14));
+        if (event.location.length > 0) {
+            var place = new Gtk.Label (event.location) {
+                xalign = 0,
+                ellipsize = Pango.EllipsizeMode.END,
+            };
+            place.add_css_class ("caption");
+            place.add_css_class ("dim-label");
+            text.append (place);
+        }
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 10);
+        row.append (bar);
+        row.append (when);
+        row.append (text);
+        var button = new Gtk.Button () {
+            child = row,
+            hexpand = true,
+        };
+        button.add_css_class ("flat");
+        button.add_css_class ("calendar-agenda-card");
+        paint_color (button, color_for (event.calendar_key), true);
+        mark_unsynced (button, event);
+        mark_show_as (button, event);
+        if (!event.all_day && same_day (day, now)) {
+            button.set_data<int64?> ("ends", event.end.to_unix ());
+            this.agenda_timed.add (button);
+            mark_agenda_past (button, now.to_unix ());
+        }
+        button.clicked.connect (() => open_editor (event));
+        return button;
+    }
+
+    /* Over today: the card fades, as a day goes by. */
+    private static void mark_agenda_past (Gtk.Widget card, int64 now) {
+        var ends = card.get_data<int64?> ("ends");
+        if (ends != null && ends <= now)
+            card.add_css_class ("calendar-past");
+    }
+
+    private static string agenda_when (EventItem event, DateTime day) {
+        if (event.all_day) {
+            int index, total;
+            span_days (event, day, out index, out total);
+            return total > 1 ? _("Day %d of %d").printf (index, total) : _("All day");
+        }
+        var starts_here = same_day (event.start, day);
+        var ends_here = same_day (event.end.add_seconds (-1), day);
+        if (starts_here && ends_here)
+            return "%s – %s".printf (event.start.format ("%H:%M"), event.end.format ("%H:%M"));
+        if (starts_here)
+            return _("From %s").printf (event.start.format ("%H:%M"));
+        if (ends_here)
+            return _("Until %s").printf (event.end.format ("%H:%M"));
+        return _("All day");
+    }
+
+    /* Which day of an all-day event this is, and how many it has. Whole
+     * days, rounded: a DST change makes one day 23 or 25 hours. */
+    private static void span_days (EventItem event, DateTime day, out int index, out int total) {
+        var first = start_of_day (event.start);
+        var last = start_of_day (event.end);
+        total = (int) ((last.difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
+        index = (int) ((start_of_day (day).difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
     }
 
     private void sync_agenda_heading () {
@@ -1890,7 +2162,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (current == null && this.agenda_marks.length > 0)
             current = this.agenda_marks[0].day;
         if (current != null)
-            this.title_label.label = agenda_heading (current);
+            this.title_label.label = leading_cap (current.format ("%B %Y"));
     }
 
     /* Free time reads lighter; tentative is striped. */
@@ -1951,53 +2223,6 @@ public class Mail.CalendarView : Adw.Bin {
             line.append (mark);
         }
         return line;
-    }
-
-    private Gtk.Widget event_row (EventItem event) {
-        var when = new Gtk.Label (event.all_day ? _("All day") : "%s – %s".printf (
-            event.start.format ("%H:%M"),
-            event.end.format ("%H:%M")
-        )) {
-            xalign = 0,
-            width_chars = 14,
-        };
-        when.add_css_class ("caption");
-        when.add_css_class ("dim-label");
-        var title = new Gtk.Label (event.title) {
-            xalign = 0,
-            ellipsize = Pango.EllipsizeMode.END,
-            hexpand = true,
-        };
-        var place = new Gtk.Label (event.location) {
-            xalign = 0,
-            ellipsize = Pango.EllipsizeMode.END,
-        };
-        place.add_css_class ("dim-label");
-        place.add_css_class ("caption");
-        var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
-        text.append (with_kind_icon (event, title, 16));
-        if (event.location.length > 0)
-            text.append (place);
-        var swatch = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-            width_request = 4,
-            hexpand = false,
-            vexpand = true,
-        };
-        swatch.add_css_class ("calendar-bar");
-        paint_color (swatch, color_for (event.calendar_key));
-        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 10);
-        row.append (swatch);
-        row.append (when);
-        row.append (text);
-        var button = new Gtk.Button () {
-            child = row,
-            hexpand = true,
-        };
-        button.add_css_class ("flat");
-        button.add_css_class ("calendar-event");
-        mark_unsynced (button, event);
-        button.clicked.connect (() => open_editor (event));
-        return button;
     }
 
     internal GenericArray<EventItem> events_on (DateTime day) {
@@ -3808,14 +4033,17 @@ public class Mail.CalendarView : Adw.Bin {
         return calendar_id.length > 0;
     }
 
+    /* Sync, F5, a new account or calendar: read the months around the
+     * shown day again. */
     private async void refresh_system () {
-        if (this.system_busy) {
-            this.system_again = true;
-            return;
-        }
-        this.system_busy = true;
-        var generation = ++this.system_generation;
-        var cover = this.shown_day;
+        DateTime from, to;
+        visible_window (out from, out to);
+        request_range (from, to);
+    }
+
+    /* Reads [from, to) from every Microsoft account. Events outside it stay
+     * as they were; inside it Microsoft's answer replaces Letter's copy. */
+    private async void read_range (DateTime from, DateTime to) {
         var mailboxes = new GenericArray<RemoteMailbox> ();
         for (uint i = 0; i < this.accounts.length; i++) {
             var account = this.accounts[i];
@@ -3828,8 +4056,8 @@ public class Mail.CalendarView : Adw.Bin {
                 identity = ident,
             });
         }
-        var start_iso = this.shown_day.add_days (-40).to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
-        var end_iso = this.shown_day.add_days (80).to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
+        var start_iso = from.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
+        var end_iso = to.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
         var remote_cals = new GenericArray<RemoteCalendar> ();
         var remote_hits = new GenericArray<LetterGraph.GraphEvent> ();
         var series_hits = new GenericArray<LetterGraph.GraphSeries> ();
@@ -3838,7 +4066,7 @@ public class Mail.CalendarView : Adw.Bin {
         var hit_accounts = new GenericArray<string> ();
         var fetched_ids = new GenericArray<string> ();
         var denied = false;
-        SourceFunc resume = refresh_system.callback;
+        SourceFunc resume = read_range.callback;
         new Thread<void*> ("letter-calendar", () => {
             for (uint i = 0; i < mailboxes.length; i++) {
                 var box = mailboxes[i];
@@ -3896,14 +4124,8 @@ public class Mail.CalendarView : Adw.Bin {
             return null;
         });
         yield;
-        if (!this.alive || generation != this.system_generation) {
-            this.system_busy = false;
-            if (this.alive && this.system_again) {
-                this.system_again = false;
-                refresh_system.begin ();
-            }
+        if (!this.alive)
             return;
-        }
         var fetched = new HashTable<string, uint8> (str_hash, str_equal);
         for (uint i = 0; i < fetched_ids.length; i++)
             fetched.set (fetched_ids[i], 1);
@@ -3968,13 +4190,23 @@ public class Mail.CalendarView : Adw.Bin {
                 continue;
             merged_cals.add (prior);
         }
+        var from_unix = from.to_unix ();
+        var to_unix = to.to_unix ();
         for (uint i = 0; i < this.remote_events.length; i++) {
             var prior = this.remote_events[i];
             string account_id, calendar_id;
             if (!split_graph_key (prior.calendar_key, out account_id, out calendar_id))
                 continue;
-            if (!still.contains (account_id) || fetched.contains (account_id))
+            if (!still.contains (account_id))
                 continue;
+            if (fetched.contains (account_id)) {
+                /* Read again: what touches the range comes from the answer;
+                 * a calendar that is gone takes its events along. */
+                if (prior.end.to_unix () > from_unix && prior.start.to_unix () < to_unix)
+                    continue;
+                if (!keys.contains (prior.calendar_key))
+                    continue;
+            }
             merged_events.add (prior);
         }
         for (uint i = 0; i < remote_cals.length; i++)
@@ -3982,26 +4214,25 @@ public class Mail.CalendarView : Adw.Bin {
         for (uint i = 0; i < remote.length; i++)
             merged_events.add (remote[i]);
         overlay_pending (merged_events, merged_cals);
-        if (fetched_ids.length > 0)
-            this.covered_day = cover;
+        var read_at = new DateTime.now_utc ().to_unix ();
+        foreach (var account_id in fetched_ids) {
+            for (var month = month_start (from); month.compare (to) < 0; month = month.add_months (1))
+                this.covered_months.set (account_id + "|" + month.format ("%Y-%m"), read_at);
+        }
         this.system_events = new GenericArray<EventItem> ();
         this.remote_calendars = merged_cals;
         this.remote_events = merged_events;
-        this.system_busy = false;
         /* Cached view already on screen and nothing changed: leave it. */
         if (remote_signature (merged_cals, merged_events) != before) {
-            save_remote_cache ();
             rebuild_sidebar ();
             rebuild_timeline ();
         }
+        if (fetched_ids.length > 0)
+            save_remote_cache ();
         if (denied && !this.told_graph_denied) {
             this.told_graph_denied = true;
             var window = get_root () as Window;
             window?.show_toast (_("Microsoft has not granted calendar access yet. Sign in again after the permission is added in Azure."));
-        }
-        if (this.system_again) {
-            this.system_again = false;
-            refresh_system.begin ();
         }
     }
 
@@ -4232,6 +4463,7 @@ public class Mail.CalendarView : Adw.Bin {
     private void load_remote_cache () {
         this.remote_calendars = new GenericArray<RemoteCalendar> ();
         this.remote_events = new GenericArray<EventItem> ();
+        this.covered_months = new HashTable<string, int64?> (str_hash, str_equal);
         var file = File.new_for_path (remote_store_path ());
         if (!file.query_exists ())
             return;
@@ -4259,6 +4491,11 @@ public class Mail.CalendarView : Adw.Bin {
                         own = !o.has_member ("own") || o.get_boolean_member ("own"),
                     });
                 }
+            }
+            if (root.has_member ("covered")) {
+                var covered = root.get_object_member ("covered");
+                foreach (var key in covered.get_members ())
+                    this.covered_months.set (key, covered.get_int_member (key));
             }
             if (root.has_member ("events")) {
                 foreach (var node in root.get_array_member ("events").get_elements ()) {
@@ -4321,6 +4558,9 @@ public class Mail.CalendarView : Adw.Bin {
         var root = new Json.Object ();
         root.set_array_member ("calendars", calendars);
         root.set_array_member ("events", events);
+        var covered = new Json.Object ();
+        this.covered_months.foreach ((key, at) => covered.set_int_member (key, at));
+        root.set_object_member ("covered", covered);
         var node = new Json.Node (Json.NodeType.OBJECT);
         node.set_object (root);
         var generator = new Json.Generator ();
@@ -4496,14 +4736,6 @@ public class Mail.CalendarView : Adw.Bin {
         return leading_cap (best.format ("%B %Y"));
     }
 
-    private static string agenda_heading (DateTime day) {
-        return "%s %d %s %d".printf (
-            day.format ("%A"),
-            day.get_day_of_month (),
-            day.format ("%B"),
-            day.get_year ()
-        );
-    }
 
     private static bool same_day (DateTime a, DateTime b) {
         return a.get_year () == b.get_year () && a.get_day_of_year () == b.get_day_of_year ();

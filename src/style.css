@@ -1407,6 +1407,24 @@ label.calendar-pill-title {
   font-size: 0.85rem;
 }
 
+menubutton.calendar-month-more > button {
+  min-height: 0;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: none;
+  box-shadow: none;
+  color: var(--accent-color);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: background 120ms ease-out;
+}
+
+menubutton.calendar-month-more > button:hover,
+menubutton.calendar-month-more > button:checked {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+}
+
 /* All-day events under their day. */
 button.calendar-allday-card {
   padding: 4px 8px 4px 4px;
@@ -1430,13 +1448,6 @@ label.calendar-allday-title {
   font-weight: 600;
 }
 
-button.calendar-allday-more {
-  min-height: 0;
-  padding: 1px 8px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  border-radius: 99px;
-}
 
 .calendar-vline {
   background: color-mix(in srgb, var(--window-fg-color) 28%, transparent);
@@ -1490,29 +1501,62 @@ button.calendar-block {
   min-height: 0;
 }
 
-.calendar-agenda-day {
-  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
-}
-
-.calendar-agenda-row {
-  border-top: 1px solid color-mix(in srgb, var(--window-fg-color) 8%, transparent);
-  padding: 2px 0;
-}
-
 .calendar-swatch {
   border-radius: 99px;
   min-width: 12px;
   min-height: 12px;
 }
 
-.calendar-bar {
-  border-radius: 99px;
-  min-width: 4px;
+/* Agenda: date column and cards, months set apart. */
+label.calendar-agenda-month {
+  font-size: 1.15rem;
+  font-weight: 700;
 }
 
-button.calendar-event {
-  padding: 6px 8px;
+.calendar-agenda-day {
+  border-top: 1px solid color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+}
+
+.calendar-agenda-today {
+  background: color-mix(in srgb, var(--error-color) 4%, transparent);
   border-radius: 10px;
+}
+
+label.calendar-weekday.calendar-weekday-today {
+  color: var(--error-color);
+}
+
+label.calendar-agenda-num {
+  font-size: 1.3rem;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 99px;
+}
+
+label.calendar-agenda-num.calendar-agenda-num-today {
+  background: var(--error-color);
+  color: white;
+  font-weight: 700;
+}
+
+button.calendar-agenda-card {
+  padding: 6px 10px 6px 6px;
+  border-radius: 8px;
+  min-height: 0;
+}
+
+label.calendar-agenda-when {
+  font-size: 0.8rem;
+  font-weight: 700;
+  margin-top: 1px;
+}
+
+label.calendar-agenda-title {
+  font-weight: 600;
+}
+
+button.calendar-past {
+  opacity: 0.5;
 }
 
 button.calendar-star-on {
