@@ -280,6 +280,16 @@ void test_meeting_invitation () {
     assert (inv.has_response && inv.response == Mail.InvitationStatus.DECLINED);
     assert (Mail.CalendarStore.from_graph ("meetingCancelled", e, "Sync").kind == Mail.InvitationKind.CANCEL);
     assert (Mail.CalendarStore.from_graph ("none", e, "Sync") == null);
+    e.proposed_start = 1797267600;
+    e.proposed_end = 1797271200;
+    var answer = Mail.CalendarStore.from_graph ("meetingTenativelyAccepted", e, "Sync");
+    assert (answer.kind == Mail.InvitationKind.REPLY && answer.has_proposal);
+    assert (answer.response == Mail.InvitationStatus.TENTATIVE);
+    int64 from, to;
+    assert (Client.proposed_slot (parse ("""{"proposedNewTime": {
+        "start": {"dateTime": "2026-12-14T17:45:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-14T18:45:00.0000000", "timeZone": "UTC"}}}"""), out from, out to));
+    assert (to - from == 3600);
     assert (Client.is_meeting_message ("#microsoft.graph.eventMessageRequest"));
     assert (!Client.is_meeting_message ("#microsoft.graph.message"));
 }

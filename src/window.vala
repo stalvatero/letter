@@ -479,6 +479,10 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         this.message_reader.invitation_respond.connect ((invitation, status) => {
             respond_invitation.begin (invitation, status);
         });
+        this.message_reader.invitation_review.connect ((invitation, who) => {
+            if (this.selected_account != null)
+                review_invitation_time (this.selected_account, invitation, who);
+        });
         this.message_reader.invitation_shown.connect ((invitation) => {
             var known = InvitationStatus.ACCEPTED;
             if (this.selected_account != null
@@ -967,6 +971,15 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         }
         this.calendar_view.answer_invitation (account, invitation.graph_event_id, invitation.uid, response);
         return true;
+    }
+
+    /* "Review the time" on an answer proposing another time. */
+    public void review_invitation_time (Account account, Invitation invitation, string who) {
+        if (this.calendar_view == null)
+            return;
+        show_calendar ();
+        if (!this.calendar_view.review_proposal (account, invitation, who))
+            show_toast (_("This meeting is not in the calendar Letter has loaded."));
     }
 
     /* What Outlook's calendar already says about a mailed invitation. */

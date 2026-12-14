@@ -3841,6 +3841,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         return 0;
     }
 
+    private const int MEETING_REV = 2;
+
     private static MessageContent content_from_graph_body (LetterGraph.MessageBody body) {
         var content = content_from_graph_body_plain (body);
         /* Prefetched meeting mail is asked about when opened. */
@@ -3938,8 +3940,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         builder.add_boolean_value (content.has_remote_images);
         builder.set_member_name ("graph_parts_rev");
         builder.add_int_value (content.graph_parts_rev);
-        builder.set_member_name ("meeting_checked");
-        builder.add_boolean_value (content.meeting_checked);
+        builder.set_member_name ("meeting_rev");
+        builder.add_int_value (content.meeting_checked ? MEETING_REV : 0);
         if (content.invitation != null) {
             var inv = content.invitation;
             builder.set_member_name ("invitation");
@@ -3962,6 +3964,10 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             builder.add_boolean_value (inv.has_response);
             builder.set_member_name ("event_id");
             builder.add_string_value (inv.graph_event_id);
+            builder.set_member_name ("proposed_start");
+            builder.add_int_value (inv.proposed_start);
+            builder.set_member_name ("proposed_end");
+            builder.add_int_value (inv.proposed_end);
             builder.end_object ();
         }
         if (content.message_id != null && content.message_id.length > 0) {
@@ -4076,7 +4082,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             };
             content.graph_parts_rev = o.has_member ("graph_parts_rev")
                 ? (int) o.get_int_member ("graph_parts_rev") : 0;
-            content.meeting_checked = o.has_member ("meeting_checked") && o.get_boolean_member ("meeting_checked");
+            /* Older answers lacked the proposed time: ask once more. */
+            content.meeting_checked = o.has_member ("meeting_rev") && o.get_int_member ("meeting_rev") >= MEETING_REV;
             if (o.has_member ("invitation") && o.get_member ("invitation").get_node_type () == Json.NodeType.OBJECT) {
                 var inv = o.get_object_member ("invitation");
                 var place = inv.has_member ("location") ? inv.get_string_member ("location") : "";
@@ -4091,6 +4098,8 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                     response = (InvitationStatus) inv.get_int_member ("response"),
                     has_response = inv.has_member ("has_response") && inv.get_boolean_member ("has_response"),
                     graph_event_id = inv.has_member ("event_id") ? inv.get_string_member ("event_id") : "",
+                    proposed_start = inv.has_member ("proposed_start") ? inv.get_int_member ("proposed_start") : 0,
+                    proposed_end = inv.has_member ("proposed_end") ? inv.get_int_member ("proposed_end") : 0,
                 };
             }
             if (o.has_member ("ancestor_refs")) {

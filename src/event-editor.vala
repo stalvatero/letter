@@ -43,6 +43,8 @@ internal class Mail.EventEditor : Adw.Dialog {
     private bool read_only;
     /* Someone else's meeting: look, answer, close. */
     private bool invited;
+    /* What the event looked like when opened; null until built. */
+    private string? clean_state;
     private GenericArray<CalendarView.CalChoice> choices;
 
     /* Working copy; ends is exclusive while editing timed events. */
@@ -77,6 +79,10 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.Box until_box;
     private Gtk.Widget people_section;
     private RecipientEditor? invite_row;
+    private Gtk.Box? proposals_box;
+    /* One row per proposed slot; the sender's own name from the mail wins
+     * over the name stored with the invitee. */
+    private HashTable<string, Gtk.Label> proposal_rows = new HashTable<string, Gtk.Label> (str_hash, str_equal);
     private Gtk.Label people_summary;
     private Gtk.Box answer_box;
     private Gtk.ToggleButton[] answer_buttons = {};
@@ -208,7 +214,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         };
         this.save_button.add_css_class ("suggested-action");
         this.save_button.clicked.connect (() => {
-            if (this.invited)
+            if (this.invited || !is_dirty ())
                 this.close ();
             else
                 save ();
@@ -232,6 +238,8 @@ internal class Mail.EventEditor : Adw.Dialog {
 
         apply_read_only ();
         sync_all ();
+        this.clean_state = state_signature ();
+        sync_save_label ();
         focus_widget = this.invited ? (Gtk.Widget) this.save_button
             : (this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry);
     }
@@ -459,6 +467,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             else
                 this.kind_button.add_css_class ("suggested");
         }
+        sync_save_label ();
     }
 
     private void apply_kind_defaults () {
@@ -637,6 +646,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             if (index >= 0 && index < this.reminder_values.length) {
                 this.reminder = this.reminder_values[index];
                 this.reminder_touched = true;
+                sync_save_label ();
             }
         });
         string[] shows = {
@@ -652,6 +662,7 @@ internal class Mail.EventEditor : Adw.Dialog {
                 return;
             this.show_as = SHOW_AS[(int) this.show_as_drop.selected.clamp (0, SHOW_AS.length - 1)];
             this.show_as_touched = true;
+            sync_save_label ();
         });
         this.reminder_drop.hexpand = false;
         this.show_as_drop.hexpand = false;
@@ -823,6 +834,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             select_day (this.until_calendar, this.start.add_months (3));
         }
         this.syncing = was;
+        sync_save_label ();
     }
 
     /* Choices depend on all day; an unusual stored value gets its own row. */
@@ -876,6 +888,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             primary_icon_name = Utils.icon ("mark-location-symbolic"),
             hexpand = true,
         };
+        this.place_entry.changed.connect (sync_save_label);
         return titled (_("Where"), this.place_entry);
     }
 
@@ -889,6 +902,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             accepts_tab = false,
         };
         this.notes_view.buffer.text = this.notes_text;
+        this.notes_view.buffer.changed.connect (sync_save_label);
         this.notes_view.add_css_class ("event-notes");
         var frame = new Gtk.ScrolledWindow () {
             child = this.notes_view,
@@ -1088,7 +1102,7 @@ internal class Mail.EventEditor : Adw.Dialog {
                 this.answer_box.append (button);
             }
             box.append (this.answer_box);
-            var people = parse_attendees (this.original_attendees);
+            var people = guests ();
             var states = attendee_states (this.original_attendees);
             var pills = new Adw.WrapBox () {
                 child_spacing = 6,
@@ -1100,6 +1114,16 @@ internal class Mail.EventEditor : Adw.Dialog {
             box.append (pills);
         }
         box.append (this.people_summary);
+        if (this.is_organizer) {
+            this.proposals_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
+            var people = parse_attendees (this.original_attendees);
+            for (uint i = 0; i < people.length; i++) {
+                if (people[i].proposed_start > 0)
+                    add_proposal (people[i].name.length > 0 ? people[i].name : people[i].email,
+                        people[i].proposed_start, people[i].proposed_end);
+            }
+            box.append (this.proposals_box);
+        }
         sync_people_summary ();
         return titled (_("Participants"), box);
     }
@@ -1118,9 +1142,62 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     /* "2 accepted · 1 declined · 1 no reply", from Outlook's last word. */
+    /* The invitees, without the organiser (already named above them). */
+    private GenericArray<Attendee> guests () {
+        var people = parse_attendees (this.original_attendees);
+        var host = (Utils.email_from_header (this.organizer) ?? "").strip ().down ();
+        if (host.length == 0)
+            return people;
+        var list = new GenericArray<Attendee> ();
+        for (uint i = 0; i < people.length; i++) {
+            if (people[i].email.strip ().down () != host)
+                list.add (people[i]);
+        }
+        return list;
+    }
+
+    /* A guest suggested another time: show it, one click puts it in the
+     * editor; Send then tells everyone. */
+    public void add_proposal (string who, int64 start_unix, int64 end_unix) {
+        if (this.proposals_box == null || this.read_only || end_unix <= start_unix)
+            return;
+        var key = "%lld|%lld".printf (start_unix, end_unix);
+        var from = new DateTime.from_unix_local (start_unix);
+        var to = new DateTime.from_unix_local (end_unix);
+        var when = same_day (from, to)
+            ? "%s, %s–%s".printf (date_text (from), from.format ("%H:%M"), to.format ("%H:%M"))
+            : "%s %s – %s %s".printf (date_text (from), from.format ("%H:%M"), date_text (to), to.format ("%H:%M"));
+        var shown = this.proposal_rows.lookup (key);
+        if (shown != null) {
+            shown.label = _("%s proposes %s").printf (who, when);
+            return;
+        }
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        row.add_css_class ("event-proposal");
+        row.append (new Gtk.Image.from_icon_name ("letter-attendee-tentative-symbolic") { valign = Gtk.Align.CENTER });
+        var text = new Gtk.Label (_("%s proposes %s").printf (who, when)) {
+            xalign = 0,
+            wrap = true,
+            hexpand = true,
+        };
+        row.append (text);
+        this.proposal_rows.set (key, text);
+        var use = new Gtk.Button.with_label (_("Use this time")) { valign = Gtk.Align.CENTER };
+        use.add_css_class ("pill");
+        use.clicked.connect (() => {
+            this.all_day = false;
+            shift_start_to (from);
+            set_end_to (to);
+            use.sensitive = false;
+            use.label = _("Chosen");
+        });
+        row.append (use);
+        this.proposals_box.append (row);
+    }
+
     private void sync_people_summary () {
         int yes = 0, maybe = 0, no = 0, waiting = 0;
-        var people = parse_attendees (this.original_attendees);
+        var people = guests ();
         for (uint p = 0; p < people.length; p++) {
             var a = people[p];
             switch (a.response) {
@@ -1234,6 +1311,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         public string email = "";
         public string kind = "required";
         public string response = "";
+        public int64 proposed_start;
+        public int64 proposed_end;
     }
 
     /* Plain copies: json-glib nodes do not outlive their parser. */
@@ -1256,6 +1335,8 @@ internal class Mail.EventEditor : Adw.Dialog {
                     email = o.has_member ("email") ? o.get_string_member ("email") : "",
                     kind = o.has_member ("type") ? o.get_string_member ("type") : "required",
                     response = o.has_member ("response") ? o.get_string_member ("response") : "",
+                    proposed_start = o.has_member ("proposed_start") ? o.get_int_member ("proposed_start") : 0,
+                    proposed_end = o.has_member ("proposed_end") ? o.get_int_member ("proposed_end") : 0,
                 });
             }
         } catch (Error e) {
@@ -1306,10 +1387,44 @@ internal class Mail.EventEditor : Adw.Dialog {
         return Json.to_string (node, false);
     }
 
-    /* A meeting goes out to people: the button says so. */
+    /* Everything the user can change, as one string: an opened event
+     * with nothing changed just closes (OK). */
+    private string state_signature () {
+        var people = new StringBuilder ();
+        if (this.invite_row != null) {
+            var list = this.invite_row.recipients ();
+            for (uint i = 0; i < list.length; i++)
+                people.append (list[i].email.strip ().down ()).append (",");
+            people.append (this.invite_row.text.strip ());
+        }
+        return string.join ("\x1f",
+            this.title_entry.text.strip (),
+            this.calendar_key,
+            this.start.to_unix ().to_string (),
+            this.end.to_unix ().to_string (),
+            this.all_day ? "1" : "0",
+            this.place_entry.text.strip (),
+            this.notes_view.buffer.text.strip (),
+            this.kind,
+            this.reminder.to_string (),
+            this.show_as,
+            this.recurrence != null ? this.recurrence.choice_id () + "/" + this.recurrence.until : "",
+            people.str);
+    }
+
+    private bool is_dirty () {
+        return this.is_new || (this.clean_state != null && state_signature () != this.clean_state);
+    }
+
+    /* A meeting goes out to people: the button says so. Nothing changed:
+     * just OK. */
     private void sync_save_label () {
-        if (this.save_button == null || this.invited)
+        if (this.save_button == null || this.invited || this.notes_view == null || this.place_entry == null)
             return;
+        if (!is_dirty ()) {
+            this.save_button.label = _("OK");
+            return;
+        }
         var inviting = this.invite_row != null && this.calendar_key.has_prefix ("graph|")
             && this.invite_row.recipients ().length > 0;
         this.save_button.label = inviting ? _("Send") : _("Save");
@@ -1350,6 +1465,7 @@ internal class Mail.EventEditor : Adw.Dialog {
     private void sync_validity () {
         var ok = this.title_entry.text.strip ().length > 0 && this.end.compare (this.start) > 0;
         this.save_button.sensitive = this.invited || (ok && !this.read_only);
+        sync_save_label ();
     }
 
     private void apply_read_only () {

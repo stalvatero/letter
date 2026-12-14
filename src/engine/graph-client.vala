@@ -196,6 +196,9 @@ public class LetterGraph.GraphEvent : Object {
     public string my_response = "";
     /* iCalendar UID: what a mailed invitation calls this event. */
     public string ical_uid = "";
+    /* Meeting answer mail only: the new time the guest proposes (0 none). */
+    public int64 proposed_start;
+    public int64 proposed_end;
 }
 
 /* A recurring series as Outlook stores it: the rule and the first event. */
@@ -893,6 +896,11 @@ public class LetterGraph.Client : Object {
             entry.set_string_member ("email", address);
             entry.set_string_member ("type", string_member_or_null (a, "type") ?? "required");
             entry.set_string_member ("response", response_text (a));
+            int64 from = 0, to = 0;
+            if (proposed_slot (a, out from, out to)) {
+                entry.set_int_member ("proposed_start", from);
+                entry.set_int_member ("proposed_end", to);
+            }
             list.add_object_element (entry);
         }
         if (list.get_length () == 0)
@@ -900,6 +908,22 @@ public class LetterGraph.Client : Object {
         var node = new Json.Node (Json.NodeType.ARRAY);
         node.set_array (list);
         return Json.to_string (node, false);
+    }
+
+    /* proposedNewTime: a guest's counter-proposal (attendee or answer mail). */
+    internal static bool proposed_slot (Json.Object o, out int64 start, out int64 end) {
+        start = 0;
+        end = 0;
+        if (!o.has_member ("proposedNewTime") || o.get_member ("proposedNewTime").get_node_type () != Json.NodeType.OBJECT)
+            return false;
+        var slot = o.get_object_member ("proposedNewTime");
+        var from = graph_clock (slot, "start", false);
+        var to = graph_clock (slot, "end", false);
+        if (from == null || to == null || to.compare (from) <= 0)
+            return false;
+        start = from.to_unix ();
+        end = to.to_unix ();
+        return true;
     }
 
     private static string response_text (Json.Object o) {
@@ -2201,6 +2225,11 @@ public class LetterGraph.Client : Object {
             event = graph_event_from_json (raw, "", true);
             if (event != null && (string_member_or_null (raw, "type") ?? "") == "seriesMaster")
                 event.series_id = event.id;
+            int64 from = 0, to = 0;
+            if (event != null && proposed_slot (o, out from, out to)) {
+                event.proposed_start = from;
+                event.proposed_end = to;
+            }
         }
         return meeting_type.length > 0 && meeting_type != "none";
     }

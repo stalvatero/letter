@@ -1592,3 +1592,15 @@ menubutton.has-update-badge > button:checked {
 .calendar-pill.calendar-declined label {
   text-decoration: line-through;
 }
+
+/* A guest's proposed new time, in the organiser's editor. */
+.event-proposal {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+}
+
+.invitation-proposal {
+  font-weight: bold;
+  color: color-mix(in srgb, var(--warning-color) 70%, var(--view-fg-color));
+}

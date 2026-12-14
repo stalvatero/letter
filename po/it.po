@@ -5147,3 +5147,26 @@ msgstr "Invito"
 
 msgid "Everyone invited will get an email saying the event was cancelled."
 msgstr "Tutti gli invitati riceveranno una mail di annullamento dell'evento."
+
+#, c-format
+msgid "%s proposes %s"
+msgstr "%s propone %s"
+
+msgid "Use this time"
+msgstr "Usa questo orario"
+
+msgid "Chosen"
+msgstr "Scelto"
+
+msgid "Review the time"
+msgstr "Controlla l'orario"
+
+#, c-format
+msgid "Proposed new time: %s"
+msgstr "Nuovo orario proposto: %s"
+
+msgid "A guest"
+msgstr "Un invitato"
+
+msgid "This meeting is not in the calendar Letter has loaded."
+msgstr "Questa riunione non è nel calendario caricato da Letter."

@@ -1967,6 +1967,22 @@ public class Mail.CalendarView : Adw.Bin {
         return null;
     }
 
+    /* Answer mail proposing a new time: open the event with the proposal
+     * ready to take. False when the event is not in the loaded calendar. */
+    public bool review_proposal (Account account, Invitation invitation, string who) {
+        var event = invited_event (account, invitation.graph_event_id, invitation.uid);
+        if (event == null)
+            return false;
+        this.shown_day = start_of_day (event.start);
+        this.mini.set_date (this.shown_day);
+        rebuild_timeline ();
+        cover_shown_day ();
+        var dialog = new EventEditor (event, this, null);
+        dialog.add_proposal (who.length > 0 ? who : _("A guest"), invitation.proposed_start, invitation.proposed_end);
+        dialog.present (get_root () as Gtk.Widget);
+        return true;
+    }
+
     /* The answer Outlook holds for a mailed invitation, "" when unknown. */
     public string invitation_answer (Account account, string event_id, string uid) {
         var event = invited_event (account, event_id, uid);

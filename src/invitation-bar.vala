@@ -1,5 +1,7 @@
 public class Mail.InvitationBar : Gtk.Box {
     public signal void respond (InvitationStatus status);
+    /* An answer proposes another time: open the event to look at it. */
+    public signal void review_time ();
 
     private Gtk.Label heading;
     private Gtk.Label summary;
@@ -10,6 +12,8 @@ public class Mail.InvitationBar : Gtk.Box {
     private Gtk.Button accept_button;
     private Gtk.Button tentative_button;
     private Gtk.Button decline_button;
+    private Gtk.Label proposal_label;
+    private Gtk.Button review_button;
 
     public InvitationBar () {
         Object (orientation: Gtk.Orientation.VERTICAL, spacing: 8);
@@ -76,9 +80,36 @@ public class Mail.InvitationBar : Gtk.Box {
         append (this.details);
         append (this.status_label);
         append (this.buttons);
+
+        this.proposal_label = new Gtk.Label ("") {
+            xalign = 0,
+            wrap = true,
+            visible = false,
+        };
+        this.proposal_label.add_css_class ("invitation-proposal");
+        this.review_button = new Gtk.Button.with_label (_("Review the time")) {
+            halign = Gtk.Align.START,
+            visible = false,
+        };
+        this.review_button.add_css_class ("pill");
+        this.review_button.add_css_class ("suggested-action");
+        this.review_button.clicked.connect (() => review_time ());
+        append (this.proposal_label);
+        append (this.review_button);
     }
 
     public void bind (Invitation? invitation) {
+        var proposes = invitation != null && invitation.has_proposal;
+        this.proposal_label.visible = proposes;
+        this.review_button.visible = proposes;
+        if (proposes) {
+            var from = new DateTime.from_unix_local (invitation.proposed_start);
+            var to = new DateTime.from_unix_local (invitation.proposed_end);
+            var when = from.get_day_of_year () == to.get_day_of_year () && from.get_year () == to.get_year ()
+                ? "%s–%s".printf (from.format ("%a %-d %b, %H:%M"), to.format ("%H:%M"))
+                : "%s – %s".printf (from.format ("%a %-d %b, %H:%M"), to.format ("%a %-d %b, %H:%M"));
+            this.proposal_label.label = _("Proposed new time: %s").printf (when);
+        }
         if (invitation == null) {
             visible = false;
             this.buttons.visible = true;

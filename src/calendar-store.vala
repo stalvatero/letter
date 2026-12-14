@@ -22,6 +22,15 @@ public class Mail.Invitation : Object {
     public bool has_response { get; set; default = false; }
     /* Outlook mail: the calendar event (or series) it stands for. */
     public string graph_event_id { get; set; default = ""; }
+    /* An answer proposing another time (0 when none). */
+    public int64 proposed_start { get; set; default = 0; }
+    public int64 proposed_end { get; set; default = 0; }
+    /* Who answered (answer mail): the sender's name. */
+    public string proposer { get; set; default = ""; }
+
+    public bool has_proposal {
+        get { return this.kind == InvitationKind.REPLY && this.proposed_end > this.proposed_start && this.proposed_start > 0; }
+    }
 
     public bool can_respond {
         get { return this.kind == InvitationKind.REQUEST; }
@@ -272,6 +281,8 @@ public class Mail.CalendarStore : Object {
             response = response,
             has_response = has_response,
             graph_event_id = event != null ? event.id : "",
+            proposed_start = event != null ? event.proposed_start : 0,
+            proposed_end = event != null ? event.proposed_end : 0,
         };
     }
 

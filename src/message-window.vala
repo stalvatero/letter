@@ -75,6 +75,13 @@ public class Mail.MessageWindow : Adw.ApplicationWindow {
         this.reader.set_show_header_actions (false);
         this.reader.set_mailbox (account, session.get_identity (account));
         this.reader.set_contacts ((app as Application)?.contacts);
+        this.reader.invitation_review.connect ((invitation, who) => {
+            var main = (app as Application)?.main_window () as Window;
+            if (main != null) {
+                main.present ();
+                main.review_invitation_time (this.account, invitation, who);
+            }
+        });
         this.reader.invitation_shown.connect ((invitation) => {
             var main = (app as Application)?.main_window () as Window;
             var known = InvitationStatus.ACCEPTED;

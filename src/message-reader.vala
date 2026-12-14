@@ -2,6 +2,8 @@ public class Mail.MessageReader : Gtk.Box {
     public signal void invitation_respond (Invitation invitation, InvitationStatus status);
     /* An invitation is on screen: the owner may know the answer already. */
     public signal void invitation_shown (Invitation invitation);
+    /* Answer mail proposing another time: the organiser wants the event. */
+    public signal void invitation_review (Invitation invitation, string who);
     public signal void compose_to (Recipient recipient);
     public signal void forward_image (Attachment attachment);
 
@@ -179,6 +181,16 @@ public class Mail.MessageReader : Gtk.Box {
         this.trust_banner.button_clicked.connect (on_trust_sender);
 
         this.invitation_bar = new InvitationBar ();
+        this.invitation_bar.review_time.connect (() => {
+            var invitation = this.current != null ? this.current.invitation : null;
+            if (invitation != null) {
+                var who = this.current.from ?? "";
+                var lt = who.index_of_char ('<');
+                if (lt > 0)
+                    who = who.substring (0, lt).strip ().replace ("\"", "");
+                invitation_review (invitation, who);
+            }
+        });
         this.invitation_bar.respond.connect ((status) => {
             var invitation = this.current != null ? this.current.invitation : null;
             if (invitation != null)
