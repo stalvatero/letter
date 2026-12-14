@@ -234,6 +234,21 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         engine (account).rekey_body (account, from, old_uid, dest, new_uid);
     }
 
+    /* Outlook meeting mail opened from cache: learn its invitation once.
+     * True when the content changed. */
+    public async bool check_graph_meeting (
+        Account account,
+        Folder folder,
+        string uid,
+        MessageContent content,
+        Cancellable? cancellable = null
+    ) {
+        var graph = engine (account) as GraphMailBackend;
+        if (graph == null || content.meeting_checked)
+            return false;
+        return yield graph.check_cached_meeting (account, folder, uid, content, cancellable);
+    }
+
     public async MessageContent load_message (
         Account account,
         Folder folder,

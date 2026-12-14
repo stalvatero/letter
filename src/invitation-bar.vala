@@ -123,6 +123,11 @@ public class Mail.InvitationBar : Gtk.Box {
         set_busy (false);
     }
 
+    /* Already answered (in the calendar): say so, and still allow a change. */
+    public void show_answer (InvitationStatus status) {
+        this.status_label.label = response_label (status, false);
+    }
+
     public void set_actions_visible (bool visible) {
         this.buttons.visible = visible;
     }

@@ -257,6 +257,12 @@ public partial class Mail.Window {
         else
             this.message_reader.set_invitation_busy (true);
 
+        if (answer_invitation_in_calendar (account, invitation, status)) {
+            if (!leave_mailbox)
+                this.message_reader.set_invitation_busy (false);
+            return;
+        }
+
         var t0 = Utils.sync_tick ();
         try {
             yield app.calendars.respond (invitation, email, account.source_uid, status, null);

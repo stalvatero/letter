@@ -1,5 +1,7 @@
 public class Mail.MessageReader : Gtk.Box {
     public signal void invitation_respond (Invitation invitation, InvitationStatus status);
+    /* An invitation is on screen: the owner may know the answer already. */
+    public signal void invitation_shown (Invitation invitation);
     public signal void compose_to (Recipient recipient);
     public signal void forward_image (Attachment attachment);
 
@@ -370,6 +372,17 @@ html, body { margin: 0; height: 100%; background: %s; }
         this.invitation_bar.set_busy (busy);
     }
 
+    /* The invitation arrived after the body (Outlook meeting mail). */
+    public void show_invitation (Invitation? invitation) {
+        this.invitation_bar.bind (invitation);
+        if (invitation != null)
+            invitation_shown (invitation);
+    }
+
+    public void show_invitation_answer (InvitationStatus status) {
+        this.invitation_bar.show_answer (status);
+    }
+
     public void show_invitation_status (InvitationStatus status) {
         this.invitation_bar.show_status (status);
     }
@@ -498,6 +511,8 @@ html, body { margin: 0; height: 100%; background: %s; }
         this.load_remote_images = trusted;
         bind_attachments (content.attachments);
         this.invitation_bar.bind (content.invitation);
+        if (content.invitation != null)
+            invitation_shown (content.invitation);
         if (!same_body)
             load_body_html (content.html);
         if (check_book)

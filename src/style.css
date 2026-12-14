@@ -1574,3 +1574,21 @@ menubutton.has-update-badge > button:checked {
 .event-repeat-check {
   color: var(--accent-color);
 }
+
+/* Invitations on the calendar: dashed until answered, faded once declined. */
+.calendar-block.calendar-awaiting,
+.calendar-pill.calendar-awaiting {
+  outline: 1.5px dashed alpha(currentColor, 0.55);
+  outline-offset: -2px;
+  opacity: 0.7;
+}
+
+.calendar-block.calendar-declined,
+.calendar-pill.calendar-declined {
+  opacity: 0.45;
+}
+
+.calendar-block.calendar-declined label,
+.calendar-pill.calendar-declined label {
+  text-decoration: line-through;
+}

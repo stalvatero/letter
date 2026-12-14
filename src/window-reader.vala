@@ -51,6 +51,7 @@ public partial class Mail.Window {
             update_message_actions ();
             schedule_mark_seen (account, folder, message);
             prefetch_thread_bodies.begin (message);
+            check_meeting_after_show.begin (account, folder, message, cached);
             if (graph_body_needs_attachments (account, message, cached))
                 hydrate_graph_attachments_progressive.begin (account, folder, message, cached, cancellable);
             return;
@@ -77,6 +78,7 @@ public partial class Mail.Window {
                 update_message_actions ();
                 schedule_mark_seen (account, folder, message);
                 prefetch_thread_bodies.begin (message);
+                check_meeting_after_show.begin (account, folder, message, from_disk);
                 if (graph_body_needs_attachments (account, message, from_disk))
                     hydrate_graph_attachments_progressive.begin (
                         account, folder, message, from_disk, cancellable
@@ -817,5 +819,16 @@ public partial class Mail.Window {
         if (this.restoring_thread)
             return;
         update_message_actions ();
+    }
+
+    /* Outlook meeting mail shown from cache: its invitation bar may need
+     * one question to Graph. */
+    private async void check_meeting_after_show (Account account, Folder folder, Message message, MessageContent content) {
+        var routing = this.mail_session as RoutingMailBackend;
+        if (routing == null || content.meeting_checked || account.backend_name != "letter-graph")
+            return;
+        var changed = yield routing.check_graph_meeting (account, folder, message.uid, content, null);
+        if (changed && this.open_message_uid == message.uid)
+            this.message_reader.show_invitation (content.invitation);
     }
 }

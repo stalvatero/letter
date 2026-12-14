@@ -148,6 +148,11 @@ public class LetterGraph.MessageBody : Object {
     public string content { get; set; default = ""; }
     public string? internet_message_id { get; set; }
     public string? conversation_id { get; set; }
+    /* "#microsoft.graph.eventMessageRequest" etc. for meeting mail. */
+    public string? odata_type { get; set; }
+    /* Meeting mail only: meetingRequest, meetingCancelled, meetingAccepted… */
+    public string meeting_type { get; set; default = ""; }
+    public GraphEvent? meeting_event { get; set; }
 }
 
 /** Compose autocomplete row from Contacts / People / directory users. */
@@ -189,6 +194,8 @@ public class LetterGraph.GraphEvent : Object {
     public string organizer = "";
     public bool is_organizer = true;
     public string my_response = "";
+    /* iCalendar UID: what a mailed invitation calls this event. */
+    public string ical_uid = "";
 }
 
 /* A recurring series as Outlook stores it: the rule and the first event. */
@@ -199,6 +206,7 @@ public class LetterGraph.GraphSeries : Object {
     public int64 start_unix;
     public int64 end_unix;
     public bool all_day;
+    public string ical_uid = "";
 }
 
 public class LetterGraph.Client : Object {
@@ -641,7 +649,7 @@ public class LetterGraph.Client : Object {
         GenericArray<GraphEvent> into,
         Cancellable? cancellable = null
     ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs,type,seriesMasterId,attendees,organizer,isOrganizer,responseStatus&$expand=%s".printf (
+        string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/calendarView?startDateTime=%s&endDateTime=%s&$top=100&$select=id,subject,start,end,isAllDay,location,bodyPreview,isCancelled,isReminderOn,reminderMinutesBeforeStart,showAs,type,seriesMasterId,attendees,organizer,isOrganizer,responseStatus,iCalUId&$expand=%s".printf (
             Uri.escape_string (calendar_id, null, false),
             Uri.escape_string (start_iso, null, false),
             Uri.escape_string (end_iso, null, false),
@@ -679,7 +687,7 @@ public class LetterGraph.Client : Object {
     ) throws GLib.Error {
         if (wanted.length == 0)
             return;
-        var select = "id,recurrence,start,end,isAllDay";
+        var select = "id,recurrence,start,end,isAllDay,iCalUId";
         try {
             string? url = "https://graph.microsoft.com/v1.0/me/calendars/%s/events?$filter=%s&$select=%s&$top=100".printf (
                 Uri.escape_string (calendar_id, null, false),
@@ -743,6 +751,7 @@ public class LetterGraph.Client : Object {
             start_unix = start.to_unix (),
             end_unix = end.to_unix (),
             all_day = all_day,
+            ical_uid = string_member_or_null (o, "iCalUId") ?? "",
         };
     }
 
@@ -822,8 +831,8 @@ public class LetterGraph.Client : Object {
         request_json_sync ("DELETE", url, null, cancellable);
     }
 
-    internal static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id) {
-        if (bool_member (o, "isCancelled", false))
+    internal static GraphEvent? graph_event_from_json (Json.Object o, string calendar_id, bool keep_cancelled = false) {
+        if (!keep_cancelled && bool_member (o, "isCancelled", false))
             return null;
         var id = string_member_or_null (o, "id") ?? "";
         if (id.length == 0)
@@ -861,6 +870,7 @@ public class LetterGraph.Client : Object {
             organizer = organizer_text (o),
             is_organizer = bool_member (o, "isOrganizer", true),
             my_response = response_text (o),
+            ical_uid = string_member_or_null (o, "iCalUId") ?? "",
         };
     }
 
@@ -914,6 +924,25 @@ public class LetterGraph.Client : Object {
         if (name.length > 0 && address.length > 0 && name.down () != address.down ())
             return "%s <%s>".printf (name, address);
         return address.length > 0 ? address : name;
+    }
+
+    /* The event (or series) a mailed invitation stands for, by its
+     * iCalendar UID; null when Outlook has no such event. */
+    public string? find_event_by_uid_sync (string uid, Cancellable? cancellable = null) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/events?$top=5&$select=id,type&$filter=%s".printf (
+            Uri.escape_string ("iCalUId eq '%s'".printf (uid.replace ("'", "''")), null, false)
+        );
+        var obj = get_json_sync_prefer (url, calendar_prefer (), cancellable);
+        if (!obj.has_member ("value"))
+            return null;
+        foreach (var node in obj.get_array_member ("value").get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var id = string_member_or_null (node.get_object (), "id");
+            if (id != null && id.length > 0)
+                return id;
+        }
+        return null;
     }
 
     /* The mailbox owner answers an invitation; Outlook tells the organiser. */
@@ -2112,7 +2141,68 @@ public class LetterGraph.Client : Object {
             content = content,
             internet_message_id = string_member_or_null (o, "internetMessageId"),
             conversation_id = string_member_or_null (o, "conversationId"),
+            odata_type = string_member_or_null (o, "@odata.type"),
         };
+    }
+
+    public static bool is_meeting_message (string? odata_type) {
+        return odata_type != null && odata_type.down ().contains ("eventmessage");
+    }
+
+    /**
+     * Meeting mail: what kind (request, cancellation, answer) and the
+     * calendar event behind it. Outlook mail carries no iCalendar part in
+     * Graph, so the invitation comes from here. False for other mail.
+     */
+    public bool fetch_meeting_sync (
+        string message_id,
+        out string meeting_type,
+        out GraphEvent? event,
+        bool probe = false,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        meeting_type = "";
+        event = null;
+        var base_url = "https://graph.microsoft.com/v1.0/me/messages/%s".printf (
+            Uri.escape_string (message_id, null, false));
+        /* Cached mail of unknown kind: a cheap look at its type first. */
+        if (probe) {
+            var head = get_json_sync (base_url + "?$select=id", cancellable);
+            if (!is_meeting_message (string_member_or_null (head, "@odata.type")))
+                return false;
+        }
+        /* Graph's documented way to the event behind meeting mail. No
+         * $select on the message: meetingMessageType lives on the subtype. */
+        var url = base_url + "?$expand=%s".printf (
+            Uri.escape_string ("microsoft.graph.eventMessage/event($select=id,subject,start,end,isAllDay,location,organizer,isOrganizer,responseStatus,iCalUId,type,seriesMasterId,isCancelled)", null, false)
+        );
+        var o = get_json_sync_prefer (url, calendar_prefer (), cancellable);
+        var odata = (string_member_or_null (o, "@odata.type") ?? "").down ();
+        meeting_type = string_member_or_null (o, "meetingMessageType") ?? "";
+        if (meeting_type.length == 0 || meeting_type == "none") {
+            if (odata.has_suffix ("eventmessagerequest"))
+                meeting_type = "meetingRequest";
+            else if (odata.has_suffix ("eventmessageresponse")) {
+                switch (string_member_or_null (o, "responseType") ?? "") {
+                case "accepted":
+                    meeting_type = "meetingAccepted";
+                    break;
+                case "tentativelyAccepted":
+                    meeting_type = "meetingTentativelyAccepted";
+                    break;
+                case "declined":
+                    meeting_type = "meetingDeclined";
+                    break;
+                }
+            }
+        }
+        if (o.has_member ("event") && o.get_member ("event").get_node_type () == Json.NodeType.OBJECT) {
+            var raw = o.get_object_member ("event");
+            event = graph_event_from_json (raw, "", true);
+            if (event != null && (string_member_or_null (raw, "type") ?? "") == "seriesMaster")
+                event.series_id = event.id;
+        }
+        return meeting_type.length > 0 && meeting_type != "none";
     }
 
     /** Draft in the same Outlook conversation as @message_id (preserves conversationId). */

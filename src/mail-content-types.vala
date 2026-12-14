@@ -279,6 +279,8 @@ public class Mail.MessageContent : Object {
     /* Graph attachment classification. 3 keeps inline images in the body. */
     public const int GRAPH_PARTS_REV = 3;
     public int graph_parts_rev = 0;
+    /* Graph: asked whether this is meeting mail (older caches did not). */
+    public bool meeting_checked = false;
 
     /* The reader keeps letterimg: so the text can paint first. A reply still
      * needs ordinary data: URIs, which the outgoing path turns back into parts. */

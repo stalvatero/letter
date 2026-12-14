@@ -41,6 +41,8 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     private unowned CalendarView owner;
     private bool read_only;
+    /* Someone else's meeting: look, answer, close. */
+    private bool invited;
     private GenericArray<CalendarView.CalChoice> choices;
 
     /* Working copy; ends is exclusive while editing timed events. */
@@ -101,7 +103,8 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     public EventEditor (CalendarView.EventItem? event, CalendarView owner, DateTime? slot = null) {
         this.owner = owner;
-        this.read_only = event != null && event.read_only;
+        this.invited = event != null && !event.is_organizer && event.calendar_key.has_prefix ("graph|");
+        this.read_only = event != null && (event.read_only || this.invited);
         this.choices = owner.writable_choices ();
 
         if (event != null) {
@@ -151,7 +154,8 @@ internal class Mail.EventEditor : Adw.Dialog {
         if (this.calendar_key.length == 0 && preferred != null)
             this.calendar_key = preferred.key;
 
-        title = this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event"));
+        title = this.invited ? _("Invitation")
+            : (this.read_only ? _("Event") : (event == null ? _("New event") : _("Edit event")));
         content_width = 680;
         content_height = 780;
 
@@ -168,7 +172,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         body.append (this.people_section);
         body.append (build_notes ());
 
-        if (this.read_only) {
+        if (this.read_only && !this.invited) {
             var notice = new Gtk.Label (_("This calendar cannot be edited.")) {
                 xalign = 0,
                 wrap = true,
@@ -195,13 +199,20 @@ internal class Mail.EventEditor : Adw.Dialog {
             valign = Gtk.Align.CENTER,
         };
         close_button.clicked.connect (() => this.close ());
+        close_button.visible = !this.invited;
         header.pack_start (close_button);
-        this.save_button = new Gtk.Button.with_label (_("Save")) {
+        /* An invitation has nothing to save: answers go out at once. */
+        this.save_button = new Gtk.Button.with_label (this.invited ? _("OK") : _("Save")) {
             valign = Gtk.Align.CENTER,
-            visible = !this.read_only,
+            visible = !this.read_only || this.invited,
         };
         this.save_button.add_css_class ("suggested-action");
-        this.save_button.clicked.connect (save);
+        this.save_button.clicked.connect (() => {
+            if (this.invited)
+                this.close ();
+            else
+                save ();
+        });
         header.pack_end (this.save_button);
         if (event != null && !this.read_only) {
             var remove = new Gtk.Button.from_icon_name (Utils.icon ("user-trash-symbolic")) {
@@ -221,7 +232,8 @@ internal class Mail.EventEditor : Adw.Dialog {
 
         apply_read_only ();
         sync_all ();
-        focus_widget = this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry;
+        focus_widget = this.invited ? (Gtk.Widget) this.save_button
+            : (this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry);
     }
 
     private void confirm_delete (Gtk.Button remove) {
@@ -235,9 +247,9 @@ internal class Mail.EventEditor : Adw.Dialog {
         var title_text = this.title_entry.text.strip ();
         var alert = new Adw.AlertDialog (
             _("Delete this event?"),
-            title_text.length > 0
+            (title_text.length > 0
                 ? _("“%s” will be removed from the calendar.").printf (title_text)
-                : _("The event will be removed from the calendar.")
+                : _("The event will be removed from the calendar.")) + cancel_notice ()
         );
         alert.add_response ("cancel", _("Cancel"));
         alert.add_response ("delete", _("Delete"));
@@ -1296,7 +1308,7 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     /* A meeting goes out to people: the button says so. */
     private void sync_save_label () {
-        if (this.save_button == null)
+        if (this.save_button == null || this.invited)
             return;
         var inviting = this.invite_row != null && this.calendar_key.has_prefix ("graph|")
             && this.invite_row.recipients ().length > 0;
@@ -1337,7 +1349,7 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     private void sync_validity () {
         var ok = this.title_entry.text.strip ().length > 0 && this.end.compare (this.start) > 0;
-        this.save_button.sensitive = ok && !this.read_only;
+        this.save_button.sensitive = this.invited || (ok && !this.read_only);
     }
 
     private void apply_read_only () {
@@ -1357,7 +1369,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.until_button.sensitive = false;
         if (this.invite_row != null)
             this.invite_row.sensitive = false;
-        if (this.answer_box != null)
+        if (this.answer_box != null && !this.invited)
             this.answer_box.sensitive = false;
         this.start_date_button.sensitive = false;
         this.end_date_button.sensitive = false;
@@ -1367,6 +1379,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.strip.sensitive = false;
         this.place_entry.editable = false;
         this.notes_view.editable = false;
+        this.place_entry.placeholder_text = "";
     }
 
     private void save () {
@@ -1404,10 +1417,17 @@ internal class Mail.EventEditor : Adw.Dialog {
     private delegate void ScopePicked (string scope);
 
     /* Occurrence of a series: this one, or all of them? */
+    /* Deleting a meeting you organise: Outlook writes to everyone invited. */
+    private string cancel_notice () {
+        if (!this.is_organizer || !this.original_key.has_prefix ("graph|") || parse_attendees (this.original_attendees).length == 0)
+            return "";
+        return "\n\n" + _("Everyone invited will get an email saying the event was cancelled.");
+    }
+
     private void ask_scope (bool deleting, owned ScopePicked picked) {
         var alert = new Adw.AlertDialog (
             deleting ? _("Delete a repeating event") : _("Change a repeating event"),
-            deleting ? _("Delete only this occurrence, or this one and all the following?")
+            deleting ? _("Delete only this occurrence, or this one and all the following?") + cancel_notice ()
                      : _("Apply the changes to this occurrence only, or to this one and all the following? Earlier events stay as they are.")
         );
         alert.add_response ("cancel", _("Cancel"));

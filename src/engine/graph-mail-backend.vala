@@ -1698,8 +1698,11 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     ) throws Error {
         /* Body first — attachments hydrate separately (progressive open). */
         var cached = yield try_load_body_from_disk (account, folder, uid, cancellable);
-        if (cached != null)
+        if (cached != null) {
+            if (!cached.meeting_checked)
+                yield check_cached_meeting (account, folder, uid, cached, cancellable);
             return cached;
+        }
 
         if (!is_graph_message_id (uid)) {
             throw new IOError.NOT_FOUND (
@@ -1714,6 +1717,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             try {
                 var client = open_client (account);
                 body = client.fetch_message_body_sync (uid, cancellable);
+                add_meeting (client, body, cancellable);
             } catch (Error e) {
                 fetch_error = e;
             }
@@ -1732,6 +1736,49 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         var content = content_from_graph_body (body);
         store_body_cache (account, folder, uid, content);
         return content;
+    }
+
+    /* Bodies cached before Letter read meeting mail: ask once. Offline,
+     * the cached body shows as it is and the question waits. */
+    public async bool check_cached_meeting (
+        Account account,
+        Folder folder,
+        string uid,
+        MessageContent content,
+        Cancellable? cancellable
+    ) {
+        if (!is_graph_message_id (uid))
+            return false;
+        string type = "";
+        LetterGraph.GraphEvent? event = null;
+        var answered = false;
+        SourceFunc callback = check_cached_meeting.callback;
+        new Thread<void*> ("letter-graph-meeting", () => {
+            try {
+                var client = open_client (account);
+                string t;
+                LetterGraph.GraphEvent? e;
+                client.fetch_meeting_sync (uid, out t, out e, true, cancellable);
+                type = t;
+                event = e;
+                answered = true;
+            } catch (Error e) {
+                warning ("GraphMailBackend meeting check: %s", e.message);
+            }
+            Idle.add (() => {
+                callback ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        if (!answered)
+            return false;
+        content.meeting_checked = true;
+        if (type.length > 0)
+            content.invitation = CalendarStore.from_graph (type, event, content.subject);
+        store_body_cache (account, folder, uid, content);
+        return content.invitation != null;
     }
 
     public async void hydrate_message_attachments (
@@ -3795,6 +3842,32 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static MessageContent content_from_graph_body (LetterGraph.MessageBody body) {
+        var content = content_from_graph_body_plain (body);
+        /* Prefetched meeting mail is asked about when opened. */
+        content.meeting_checked = body.meeting_type.length > 0
+            || !LetterGraph.Client.is_meeting_message (body.odata_type);
+        if (body.meeting_type.length > 0)
+            content.invitation = CalendarStore.from_graph (body.meeting_type, body.meeting_event, body.subject);
+        return content;
+    }
+
+    /* Meeting mail: ask Graph for the event behind it (worker thread). */
+    private static void add_meeting (LetterGraph.Client client, LetterGraph.MessageBody body, Cancellable? cancellable) {
+        if (!LetterGraph.Client.is_meeting_message (body.odata_type))
+            return;
+        try {
+            string type;
+            LetterGraph.GraphEvent? event;
+            if (client.fetch_meeting_sync (body.id, out type, out event, false, cancellable)) {
+                body.meeting_type = type;
+                body.meeting_event = event;
+            }
+        } catch (Error e) {
+            warning ("GraphMailBackend meeting: %s", e.message);
+        }
+    }
+
+    private static MessageContent content_from_graph_body_plain (LetterGraph.MessageBody body) {
         var is_html = (body.content_type ?? "").down ().contains ("html");
         string html;
         string? plain;
@@ -3865,6 +3938,32 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         builder.add_boolean_value (content.has_remote_images);
         builder.set_member_name ("graph_parts_rev");
         builder.add_int_value (content.graph_parts_rev);
+        builder.set_member_name ("meeting_checked");
+        builder.add_boolean_value (content.meeting_checked);
+        if (content.invitation != null) {
+            var inv = content.invitation;
+            builder.set_member_name ("invitation");
+            builder.begin_object ();
+            builder.set_member_name ("kind");
+            builder.add_int_value ((int) inv.kind);
+            builder.set_member_name ("uid");
+            builder.add_string_value (inv.uid);
+            builder.set_member_name ("summary");
+            builder.add_string_value (inv.summary);
+            builder.set_member_name ("when");
+            builder.add_string_value (inv.when_text);
+            builder.set_member_name ("location");
+            builder.add_string_value (inv.location ?? "");
+            builder.set_member_name ("organizer");
+            builder.add_string_value (inv.organizer ?? "");
+            builder.set_member_name ("response");
+            builder.add_int_value ((int) inv.response);
+            builder.set_member_name ("has_response");
+            builder.add_boolean_value (inv.has_response);
+            builder.set_member_name ("event_id");
+            builder.add_string_value (inv.graph_event_id);
+            builder.end_object ();
+        }
         if (content.message_id != null && content.message_id.length > 0) {
             builder.set_member_name ("message_id");
             builder.add_string_value (content.message_id);
@@ -3977,6 +4076,23 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             };
             content.graph_parts_rev = o.has_member ("graph_parts_rev")
                 ? (int) o.get_int_member ("graph_parts_rev") : 0;
+            content.meeting_checked = o.has_member ("meeting_checked") && o.get_boolean_member ("meeting_checked");
+            if (o.has_member ("invitation") && o.get_member ("invitation").get_node_type () == Json.NodeType.OBJECT) {
+                var inv = o.get_object_member ("invitation");
+                var place = inv.has_member ("location") ? inv.get_string_member ("location") : "";
+                var org = inv.has_member ("organizer") ? inv.get_string_member ("organizer") : "";
+                content.invitation = new Invitation () {
+                    kind = (InvitationKind) inv.get_int_member ("kind"),
+                    uid = inv.has_member ("uid") ? inv.get_string_member ("uid") : "",
+                    summary = inv.has_member ("summary") ? inv.get_string_member ("summary") : "",
+                    when_text = inv.has_member ("when") ? inv.get_string_member ("when") : "",
+                    location = place.length > 0 ? place : null,
+                    organizer = org.length > 0 ? org : null,
+                    response = (InvitationStatus) inv.get_int_member ("response"),
+                    has_response = inv.has_member ("has_response") && inv.get_boolean_member ("has_response"),
+                    graph_event_id = inv.has_member ("event_id") ? inv.get_string_member ("event_id") : "",
+                };
+            }
             if (o.has_member ("ancestor_refs")) {
                 var packed = o.get_string_member ("ancestor_refs").split (" ");
                 var hashes = new Array<uint64> ();

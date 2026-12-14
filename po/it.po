@@ -5132,3 +5132,18 @@ msgstr "Vuoi rimuovere questa persona dall'evento?"
 
 msgid "If the event was already created, they will get a notice that it was cancelled."
 msgstr "Se l'evento è stato già creato, la persona riceverà una notifica di annullamento dell'evento."
+
+msgid "You declined this meeting"
+msgstr "Hai rifiutato questa riunione"
+
+msgid "Waiting for your reply"
+msgstr "In attesa della tua risposta"
+
+msgid "This invitation is not in your Outlook calendar, so the answer was not sent."
+msgstr "Questo invito non è nel tuo calendario Outlook: la risposta non è stata inviata."
+
+msgid "Invitation"
+msgstr "Invito"
+
+msgid "Everyone invited will get an email saying the event was cancelled."
+msgstr "Tutti gli invitati riceveranno una mail di annullamento dell'evento."

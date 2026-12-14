@@ -20,6 +20,8 @@ public class Mail.Invitation : Object {
     public InvitationKind kind { get; set; default = InvitationKind.REQUEST; }
     public InvitationStatus response { get; set; default = InvitationStatus.ACCEPTED; }
     public bool has_response { get; set; default = false; }
+    /* Outlook mail: the calendar event (or series) it stands for. */
+    public string graph_event_id { get; set; default = ""; }
 
     public bool can_respond {
         get { return this.kind == InvitationKind.REQUEST; }
@@ -193,6 +195,84 @@ public class Mail.CalendarStore : Object {
         } catch (Error send_error) {
             debug ("Calendar send_objects: %s", send_error.message);
         }
+    }
+
+    /* Outlook meeting mail, as Graph describes it. */
+    public static Invitation? from_graph (string meeting_type, LetterGraph.GraphEvent? event, string? subject) {
+        InvitationKind kind;
+        var has_response = false;
+        var response = InvitationStatus.ACCEPTED;
+        switch (meeting_type) {
+        case "meetingRequest":
+            kind = InvitationKind.REQUEST;
+            break;
+        case "meetingCancelled":
+            kind = InvitationKind.CANCEL;
+            break;
+        case "meetingAccepted":
+            kind = InvitationKind.REPLY;
+            has_response = true;
+            break;
+        case "meetingTenativelyAccepted":
+        case "meetingTentativelyAccepted":
+            kind = InvitationKind.REPLY;
+            has_response = true;
+            response = InvitationStatus.TENTATIVE;
+            break;
+        case "meetingDeclined":
+            kind = InvitationKind.REPLY;
+            has_response = true;
+            response = InvitationStatus.DECLINED;
+            break;
+        default:
+            return null;
+        }
+        if (kind == InvitationKind.REQUEST && event != null) {
+            switch (event.my_response) {
+            case "accepted":
+                has_response = true;
+                break;
+            case "tentativelyAccepted":
+                has_response = true;
+                response = InvitationStatus.TENTATIVE;
+                break;
+            case "declined":
+                has_response = true;
+                response = InvitationStatus.DECLINED;
+                break;
+            }
+        }
+        var when = "";
+        string? place = null;
+        var title = subject ?? _("Meeting");
+        if (event != null) {
+            var start = new DateTime.from_unix_local (event.start_unix);
+            var end = new DateTime.from_unix_local (event.end_unix);
+            if (event.all_day) {
+                when = start.format ("%a %-d %b");
+            } else {
+                when = start.format ("%a %-d %b, %H:%M");
+                if (start.get_day_of_year () == end.get_day_of_year () && start.get_year () == end.get_year ())
+                    when += "–%s".printf (end.format ("%H:%M"));
+                else
+                    when += " – %s".printf (end.format ("%a %-d %b, %H:%M"));
+            }
+            place = event.location.length > 0 ? event.location : null;
+            if (event.title.length > 0)
+                title = event.title;
+        }
+        var organizer = event != null && event.organizer.length > 0 ? Utils.email_from_header (event.organizer) : null;
+        return new Invitation () {
+            uid = event != null ? event.ical_uid : "",
+            summary = title,
+            when_text = when,
+            location = place,
+            organizer = organizer,
+            kind = kind,
+            response = response,
+            has_response = has_response,
+            graph_event_id = event != null ? event.id : "",
+        };
     }
 
     public static Invitation? parse (string? ics) {

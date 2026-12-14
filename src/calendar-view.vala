@@ -98,6 +98,8 @@ public class Mail.CalendarView : Adw.Bin {
         public string organizer = "";
         public bool is_organizer = true;
         public string my_response = "";
+        /* iCalendar UID (the series' for an occurrence): links mailed invitations. */
+        public string ical_uid = "";
 
         public bool in_series { get { return this.series_id.length > 0; } }
 
@@ -1559,6 +1561,16 @@ public class Mail.CalendarView : Adw.Bin {
             widget.add_css_class ("calendar-free");
         else if (event.show_as == "tentative")
             widget.add_css_class ("calendar-tentative");
+        /* Invitations: still to answer, or turned down. */
+        if (!event.is_organizer) {
+            if (event.my_response == "declined") {
+                widget.add_css_class ("calendar-declined");
+                widget.tooltip_text = _("You declined this meeting");
+            } else if (event.my_response != "accepted" && event.my_response != "tentativelyAccepted") {
+                widget.add_css_class ("calendar-awaiting");
+                widget.tooltip_text = _("Waiting for your reply");
+            }
+        }
     }
 
     /* Changes still on their way to Microsoft look a little faded. */
@@ -1925,6 +1937,79 @@ public class Mail.CalendarView : Adw.Bin {
      * into an event update. */
     private const string RESPOND_DOMAIN = "calendar-respond";
 
+    private const string UID_TARGET = "uid:";
+
+    /* Mail on a Microsoft account: invitations are answered through
+     * Outlook's copy of the event, as the calendar does. */
+    public bool answers_invitations (Account account) {
+        var ident = identity_for (account);
+        if (ident == null)
+            return false;
+        var kind = (ident.kind ?? "").down ();
+        return kind == "microsoft" || kind == "ms365";
+    }
+
+    /* By Outlook's event id (meeting mail read through Graph) or else by
+     * the iCalendar UID. */
+    private EventItem? invited_event (Account account, string event_id, string uid) {
+        var prefix = "graph|%s|".printf (account.source_uid ?? account.uid);
+        for (uint pass = 0; pass < 2; pass++) {
+            for (uint i = 0; i < this.remote_events.length; i++) {
+                var event = this.remote_events[i];
+                if (!event.calendar_key.has_prefix (prefix))
+                    continue;
+                if (pass == 0 && event_id.length > 0 && (event.id == event_id || event.series_id == event_id))
+                    return event;
+                if (pass == 1 && uid.length > 0 && event.ical_uid.down () == uid.down ())
+                    return event;
+            }
+        }
+        return null;
+    }
+
+    /* The answer Outlook holds for a mailed invitation, "" when unknown. */
+    public string invitation_answer (Account account, string event_id, string uid) {
+        var event = invited_event (account, event_id, uid);
+        return event != null ? event.my_response : "";
+    }
+
+    /* Answer from the mail: through the journal, like the editor does. */
+    public void answer_invitation (Account account, string event_id, string uid, string response) {
+        var account_id = account.source_uid ?? account.uid;
+        var event = invited_event (account, event_id, uid);
+        if (event == null) {
+            var fields = new Json.Object ();
+            fields.set_string_member ("response", response);
+            journal ().enqueue_upsert (RESPOND_DOMAIN, account_id, "",
+                event_id.length > 0 ? event_id : UID_TARGET + uid, fields);
+            schedule_flush ();
+            return;
+        }
+        string acc, calendar_id;
+        if (!split_graph_key (event.calendar_key, out acc, out calendar_id))
+            return;
+        /* The mail names the series or one occurrence; the editor answers
+         * the series. Keep what the mail meant. */
+        var target = event_id.length > 0 ? event_id
+            : (event.series_id.length > 0 ? event.series_id : event.id);
+        var fields = new Json.Object ();
+        fields.set_string_member ("response", response);
+        journal ().enqueue_upsert (RESPOND_DOMAIN, account_id, calendar_id, target, fields);
+        apply_answer (event.calendar_key, target, response);
+    }
+
+    private void apply_answer (string key, string target, string response) {
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            var event = this.remote_events[i];
+            if (event.calendar_key == key && (event.id == target || event.series_id == target))
+                event.my_response = response;
+        }
+        save_remote_cache ();
+        if (this.opened)
+            rebuild_timeline ();
+        schedule_flush ();
+    }
+
     /* The mailbox owner answers an invitation: Letter shows it now, the
      * journal tells Outlook (which tells the organiser). A series is
      * answered as a whole. */
@@ -1936,15 +2021,7 @@ public class Mail.CalendarView : Adw.Bin {
         var fields = new Json.Object ();
         fields.set_string_member ("response", response);
         journal ().enqueue_upsert (RESPOND_DOMAIN, account_id, calendar_id, target, fields);
-        for (uint i = 0; i < this.remote_events.length; i++) {
-            var event = this.remote_events[i];
-            if (event.calendar_key == editor.original_key
-                && (event.id == target || event.series_id == target))
-                event.my_response = response;
-        }
-        save_remote_cache ();
-        rebuild_timeline ();
-        schedule_flush ();
+        apply_answer (editor.original_key, target, response);
     }
 
     /* "rule": the Graph pattern (JSON) or "" to stop repeating; timed
@@ -2551,6 +2628,12 @@ public class Mail.CalendarView : Adw.Bin {
                 pending.done (op);
                 continue;
             }
+            if (op.domain == RESPOND_DOMAIN && status == 404) {
+                pending.done (op);
+                (get_root () as Window)?.show_toast (
+                    _("This invitation is not in your Outlook calendar, so the answer was not sent."));
+                continue;
+            }
             if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
                 warning ("Calendar change refused (%u): %s", status, err.message);
                 refused.add (op.fields.has_member ("title") ? op.fields.get_string_member ("title") : "");
@@ -2583,7 +2666,14 @@ public class Mail.CalendarView : Adw.Bin {
         var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
         var client = new LetterGraph.Client (token);
         if (op.domain == RESPOND_DOMAIN) {
-            client.respond_event_sync (op.item_id, op.fields.get_string_member ("response"), null);
+            var target = op.item_id;
+            /* Answered from the mail before Letter saw the event. */
+            if (target.has_prefix (UID_TARGET)) {
+                target = client.find_event_by_uid_sync (target.substring (UID_TARGET.length), null);
+                if (target == null)
+                    throw new IOError.NOT_FOUND ("Invitation not in the calendar: HTTP 404 ");
+            }
+            client.respond_event_sync (target, op.fields.get_string_member ("response"), null);
             return null;
         }
         if (op.action == "delete") {
@@ -3234,10 +3324,13 @@ public class Mail.CalendarView : Adw.Bin {
                 organizer = hit.organizer,
                 is_organizer = hit.is_organizer,
                 my_response = hit.my_response,
+                ical_uid = hit.ical_uid,
             });
             var series = hit.series_id.length > 0 ? series_by_id.get (hit.series_id) : null;
             if (series != null) {
                 var item = remote[remote.length - 1];
+                if (series.ical_uid.length > 0)
+                    item.ical_uid = series.ical_uid;
                 item.series_start = series.start_unix;
                 item.series_end = series.end_unix;
                 try {
@@ -3311,6 +3404,7 @@ public class Mail.CalendarView : Adw.Bin {
         item.organizer = json_string (o, "organizer");
         item.is_organizer = !o.has_member ("is_organizer") || o.get_boolean_member ("is_organizer");
         item.my_response = json_string (o, "my_response");
+        item.ical_uid = json_string (o, "ical_uid");
     }
 
     private static void write_options (Json.Object o, EventItem event) {
@@ -3331,6 +3425,8 @@ public class Mail.CalendarView : Adw.Bin {
             o.set_boolean_member ("is_organizer", false);
         if (event.my_response.length > 0)
             o.set_string_member ("my_response", event.my_response);
+        if (event.ical_uid.length > 0)
+            o.set_string_member ("ical_uid", event.ical_uid);
     }
 
     private static string remote_signature (GenericArray<RemoteCalendar> cals, GenericArray<EventItem> events) {

@@ -579,7 +579,7 @@ public class Mail.Application : Adw.Application {
         window.activate_action ("compose", null);
     }
 
-    private Window? main_window () {
+    internal Window? main_window () {
         var active = get_active_window () as Window;
         if (active != null)
             return active;

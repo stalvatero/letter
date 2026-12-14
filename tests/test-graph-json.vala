@@ -222,7 +222,7 @@ void test_event_reminder_show_as () {
 
 void test_event_attendees () {
     var e = Client.graph_event_from_json (parse ("""{
-        "id": "m1", "subject": "Review",
+        "id": "m1", "subject": "Review", "iCalUId": "040000008200E00074C5B7101A82E008",
         "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
         "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"},
         "isOrganizer": false,
@@ -236,6 +236,7 @@ void test_event_attendees () {
     assert (e != null);
     assert (!e.is_organizer);
     assert (e.my_response == "tentativelyAccepted");
+    assert (e.ical_uid == "040000008200E00074C5B7101A82E008");
     assert (e.organizer == "Ada <ada@example.com>");
     var list = new Json.Parser ();
     try {
@@ -259,6 +260,30 @@ void test_event_attendees () {
     assert (!none.has_member ("attendees"));
 }
 
+void test_meeting_invitation () {
+    var e = Client.graph_event_from_json (parse ("""{
+        "id": "ev1", "subject": "Sync", "iCalUId": "040000008200E00074C5B7101A82E00800000000AB",
+        "isCancelled": true,
+        "start": {"dateTime": "2026-12-10T08:00:00.0000000", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T09:00:00.0000000", "timeZone": "UTC"},
+        "isOrganizer": false, "responseStatus": {"response": "notResponded"},
+        "organizer": {"emailAddress": {"name": "Ada", "address": "ada@example.com"}}
+    }"""), "", true);
+    assert (e != null);
+    var inv = Mail.CalendarStore.from_graph ("meetingRequest", e, "Sync");
+    assert (inv != null && inv.kind == Mail.InvitationKind.REQUEST);
+    assert (!inv.has_response);
+    assert (inv.graph_event_id == "ev1");
+    assert (inv.organizer == "ada@example.com");
+    e.my_response = "declined";
+    inv = Mail.CalendarStore.from_graph ("meetingRequest", e, "Sync");
+    assert (inv.has_response && inv.response == Mail.InvitationStatus.DECLINED);
+    assert (Mail.CalendarStore.from_graph ("meetingCancelled", e, "Sync").kind == Mail.InvitationKind.CANCEL);
+    assert (Mail.CalendarStore.from_graph ("none", e, "Sync") == null);
+    assert (Client.is_meeting_message ("#microsoft.graph.eventMessageRequest"));
+    assert (!Client.is_meeting_message ("#microsoft.graph.message"));
+}
+
 int main (string[] args) {
     Environment.set_variable ("TZ", "Europe/Rome", true);
     Test.init (ref args);
@@ -273,6 +298,7 @@ int main (string[] args) {
     Test.add_func ("/graph-json/event-all-day-shifted", test_event_all_day_shifted);
     Test.add_func ("/graph-json/event-leading-zeros", test_event_leading_zeros);
     Test.add_func ("/graph-json/event-attendees", test_event_attendees);
+    Test.add_func ("/graph-json/meeting-invitation", test_meeting_invitation);
     Test.add_func ("/graph-json/event-write-timed-utc", test_event_write_timed_utc);
     Test.add_func ("/graph-json/event-write-all-day", test_event_write_all_day);
     return Test.run ();

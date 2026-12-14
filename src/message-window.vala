@@ -75,6 +75,12 @@ public class Mail.MessageWindow : Adw.ApplicationWindow {
         this.reader.set_show_header_actions (false);
         this.reader.set_mailbox (account, session.get_identity (account));
         this.reader.set_contacts ((app as Application)?.contacts);
+        this.reader.invitation_shown.connect ((invitation) => {
+            var main = (app as Application)?.main_window () as Window;
+            var known = InvitationStatus.ACCEPTED;
+            if (main != null && main.known_invitation_answer (this.account, invitation, out known))
+                this.reader.show_invitation_answer (known);
+        });
         this.reader.show_content (mail, message.outgoing);
         this.reader.invitation_respond.connect ((invitation, status) => {
             respond_invitation.begin (this.reader, invitation, status);
@@ -367,6 +373,13 @@ public class Mail.MessageWindow : Adw.ApplicationWindow {
             trash_message.begin ();
         else
             reader.set_invitation_busy (true);
+
+        var main = app.main_window () as Window;
+        if (main != null && main.answer_invitation_in_calendar (this.account, invitation, status)) {
+            if (!leave_mailbox)
+                reader.set_invitation_busy (false);
+            return;
+        }
 
         try {
             yield app.calendars.respond (invitation, email, this.account.source_uid, status, null);

@@ -479,6 +479,12 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         this.message_reader.invitation_respond.connect ((invitation, status) => {
             respond_invitation.begin (invitation, status);
         });
+        this.message_reader.invitation_shown.connect ((invitation) => {
+            var known = InvitationStatus.ACCEPTED;
+            if (this.selected_account != null
+                && known_invitation_answer (this.selected_account, invitation, out known))
+                this.message_reader.show_invitation_answer (known);
+        });
         this.message_reader.compose_to.connect (on_compose_to);
         this.message_reader.forward_image.connect (on_forward_image);
         this.thread_list = new Gtk.ListBox () {
@@ -940,6 +946,47 @@ public partial class Mail.Window : Adw.ApplicationWindow {
          * sidebar can paint from cache without a Camel round-trip. */
         preload_folder_trees_from_disk ();
         restore_account_selection (previous_uid);
+    }
+
+    /* Microsoft mailboxes answer invitations through Outlook's calendar
+     * copy (the calendar's journal), not through Evolution. */
+    public bool answer_invitation_in_calendar (Account account, Invitation invitation, InvitationStatus status) {
+        if (this.calendar_view == null || !this.calendar_view.answers_invitations (account))
+            return false;
+        string response;
+        switch (status) {
+        case InvitationStatus.ACCEPTED:
+            response = "accepted";
+            break;
+        case InvitationStatus.TENTATIVE:
+            response = "tentativelyAccepted";
+            break;
+        default:
+            response = "declined";
+            break;
+        }
+        this.calendar_view.answer_invitation (account, invitation.graph_event_id, invitation.uid, response);
+        return true;
+    }
+
+    /* What Outlook's calendar already says about a mailed invitation. */
+    public bool known_invitation_answer (Account account, Invitation invitation, out InvitationStatus status) {
+        status = InvitationStatus.ACCEPTED;
+        if (this.calendar_view == null || invitation.kind != InvitationKind.REQUEST
+            || !this.calendar_view.answers_invitations (account))
+            return false;
+        switch (this.calendar_view.invitation_answer (account, invitation.graph_event_id, invitation.uid)) {
+        case "accepted":
+            return true;
+        case "tentativelyAccepted":
+            status = InvitationStatus.TENTATIVE;
+            return true;
+        case "declined":
+            status = InvitationStatus.DECLINED;
+            return true;
+        default:
+            return false;
+        }
     }
 
     public void show_toast (string message) {
