@@ -5173,3 +5173,22 @@ msgstr "Questa riunione non è nel calendario caricato da Letter."
 
 msgid "A meeting stays in its calendar"
 msgstr "Una riunione resta nel suo calendario"
+
+msgid "The full notes could not be loaded from Outlook, so they cannot be edited for now."
+msgstr "Non è stato possibile caricare le note complete da Outlook: per ora non si possono modificare."
+
+msgid "Try again"
+msgstr "Riprova"
+
+msgid "All-day event"
+msgstr "Evento tutto il giorno"
+
+#, c-format
+msgid "Day %d of %d"
+msgstr "Giorno %d di %d"
+
+#, c-format
+msgid "%u more"
+msgid_plural "%u more"
+msgstr[0] "Altro %u"
+msgstr[1] "Altri %u"

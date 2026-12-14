@@ -1238,13 +1238,18 @@ calendar.calendar-mini {
   border-radius: 0 0 12px 12px;
 }
 
-button.calendar-span {
-  margin: 0 2px;
-  padding: 4px 10px;
+headerbar.letter-toolbar button.calendar-span {
+  margin: 0 1px;
+  min-height: 28px;
+  padding: 2px 12px;
   border-radius: 8px;
 }
 
-button.calendar-span:checked {
+headerbar.letter-toolbar button.calendar-span image {
+  -gtk-icon-size: 16px;
+}
+
+headerbar.letter-toolbar button.calendar-span:checked {
   background: color-mix(in srgb, var(--accent-color) 18%, transparent);
   color: var(--accent-color);
 }
@@ -1272,18 +1277,86 @@ button.calendar-nav.circular {
   padding: 0;
 }
 
-.calendar-week-head,
-.calendar-allday {
-  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 14%, transparent);
-}
-
-.calendar-allday {
-  background: color-mix(in srgb, var(--window-fg-color) 4%, var(--view-bg-color));
-  min-height: 28px;
-}
-
 .calendar-week-head {
   min-height: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+  box-shadow: 0 2px 4px -2px color-mix(in srgb, black 14%, transparent);
+}
+
+.calendar-week-head .calendar-vline {
+  background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
+}
+
+/* Day headings: small spaced weekday over a large number. */
+label.calendar-weekday {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--window-fg-color) 55%, transparent);
+}
+
+label.calendar-daynum {
+  font-size: 1.45rem;
+  font-weight: 400;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 99px;
+}
+
+.calendar-week-day-weekend label.calendar-daynum,
+.calendar-week-day-weekend label.calendar-weekday {
+  color: color-mix(in srgb, var(--window-fg-color) 45%, transparent);
+}
+
+.calendar-week-day-on label.calendar-daynum {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+  font-weight: 600;
+}
+
+.calendar-week-day-today {
+  background: color-mix(in srgb, var(--error-color) 5%, transparent);
+}
+
+.calendar-week-day-today label.calendar-weekday {
+  color: var(--error-color);
+}
+
+.calendar-week-day-today label.calendar-daynum {
+  background: var(--error-color);
+  color: white;
+  font-weight: 700;
+}
+
+/* All-day events under their day. */
+button.calendar-allday-card {
+  padding: 4px 8px 4px 4px;
+  border-radius: 8px;
+  min-height: 0;
+}
+
+.calendar-allday-bar {
+  border-radius: 99px;
+}
+
+label.calendar-allday-caption {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  opacity: 0.6;
+}
+
+label.calendar-allday-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+button.calendar-allday-more {
+  min-height: 0;
+  padding: 1px 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 99px;
 }
 
 .calendar-vline {
@@ -1306,10 +1379,6 @@ button.calendar-nav.circular {
 
 .calendar-hour-slot.calendar-hour-today {
   background-color: color-mix(in srgb, var(--error-color) 5%, var(--view-bg-color));
-}
-
-.calendar-allday .calendar-week-today {
-  background: color-mix(in srgb, var(--error-color) 7%, transparent);
 }
 
 label.calendar-today-badge {

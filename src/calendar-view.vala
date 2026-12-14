@@ -195,6 +195,8 @@ public class Mail.CalendarView : Adw.Bin {
     private GenericArray<Account> accounts = new GenericArray<Account> ();
     private bool told_graph_denied;
     private HashTable<string, bool> hidden = new HashTable<string, bool> (str_hash, str_equal);
+    /* Sidebar sections the user folded ("local", or the account's name). */
+    private HashTable<string, bool> folded = new HashTable<string, bool> (str_hash, str_equal);
     private HashTable<string, string> color_overrides = new HashTable<string, string> (str_hash, str_equal);
     private Gtk.CssProvider color_css = new Gtk.CssProvider ();
     private PimJournal? pending;
@@ -610,7 +612,7 @@ public class Mail.CalendarView : Adw.Bin {
                 visible = !this.hidden.contains ("local:" + local.id),
             });
         }
-        append_section (_("Local calendars"), local_refs, true, null);
+        append_section ("local", _("Local calendars"), local_refs, true, null);
 
         var groups = new HashTable<string, GenericArray<CalRef>> (str_hash, str_equal);
         var order = new GenericArray<string> ();
@@ -644,7 +646,7 @@ public class Mail.CalendarView : Adw.Bin {
                 if (items[j].own && items[j].editable && items[j].account_id.length > 0)
                     account_id = items[j].account_id;
             }
-            append_section (order[i], items, false, account_id);
+            append_section ("account:" + order[i], order[i], items, false, account_id);
         }
 
         var preferred_ok = false;
@@ -665,6 +667,7 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void append_section (
+        string fold_key,
         string title,
         GenericArray<CalRef> items,
         bool can_add,
@@ -676,13 +679,24 @@ public class Mail.CalendarView : Adw.Bin {
             hexpand = true,
         };
         label.add_css_class ("heading");
+        /* The title folds the section away; Letter remembers it. */
+        var expander = new Gtk.Image () {
+            pixel_size = 16,
+            valign = Gtk.Align.CENTER,
+        };
+        expander.add_css_class ("dim-label");
+        expander.add_css_class ("calendar-section-expander");
+        var title_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6) { hexpand = true };
+        title_box.add_css_class ("calendar-section-title");
+        title_box.append (expander);
+        title_box.append (label);
         var row_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6) {
             margin_top = 12,
             margin_bottom = 4,
-            margin_start = 12,
+            margin_start = 8,
             margin_end = 8,
         };
-        row_box.append (label);
+        row_box.append (title_box);
         if (can_add) {
             var add = icon_button ("list-add-symbolic", _("New calendar"));
             add.clicked.connect (() => add_local_calendar_dialog.begin ());
@@ -698,10 +712,32 @@ public class Mail.CalendarView : Adw.Bin {
             selectable = false,
             activatable = false,
         });
+        var rows = new GenericArray<Gtk.Widget> ();
         for (uint i = 0; i < items.length; i++) {
             this.calendars.add (items[i]);
-            this.calendars_list.append (calendar_row (items[i]));
+            var row = calendar_row (items[i]);
+            rows.add (row);
+            this.calendars_list.append (row);
         }
+        sync_fold (fold_key, expander, title_box, rows);
+        var click = new Gtk.GestureClick ();
+        click.pressed.connect (() => {
+            if (this.folded.contains (fold_key))
+                this.folded.remove (fold_key);
+            else
+                this.folded.set (fold_key, true);
+            sync_fold (fold_key, expander, title_box, rows);
+            save_local ();
+        });
+        title_box.add_controller (click);
+    }
+
+    private void sync_fold (string key, Gtk.Image expander, Gtk.Widget title, GenericArray<Gtk.Widget> rows) {
+        var open = !this.folded.contains (key);
+        expander.icon_name = Utils.icon (open ? "pan-down-symbolic" : "pan-end-symbolic");
+        title.tooltip_text = open ? _("Collapse") : _("Expand");
+        foreach (var row in rows)
+            row.visible = open;
     }
 
     private Gtk.ListBoxRow calendar_row (CalRef calendar) {
@@ -998,31 +1034,6 @@ public class Mail.CalendarView : Adw.Bin {
             hexpand = true,
             homogeneous = true,
         };
-        var allday = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            vexpand = false,
-        };
-        allday.add_css_class ("calendar-allday");
-        var allday_label = new Gtk.Label (C_("calendar all day", "All day")) {
-            ellipsize = Pango.EllipsizeMode.END,
-            xalign = 1,
-            hexpand = false,
-            halign = Gtk.Align.FILL,
-            tooltip_text = _("All day"),
-        };
-        allday_label.margin_end = 6;
-        allday_label.add_css_class ("caption");
-        allday_label.add_css_class ("dim-label");
-        var allday_gutter = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = GUTTER_PX,
-            hexpand = false,
-            valign = Gtk.Align.CENTER,
-        };
-        allday_gutter.append (allday_label);
-        allday.append (allday_gutter);
-        var allday_days = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            hexpand = true,
-            homogeneous = true,
-        };
         var columns = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { hexpand = true };
         columns.append (hour_gutter ());
         var day_cols = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
@@ -1033,14 +1044,11 @@ public class Mail.CalendarView : Adw.Bin {
             var day = origin.add_days (i);
             var is_today = same_day (day, now);
             header_days.append (column_with_rule (week_heading (day, is_today)));
-            allday_days.append (column_with_rule (week_allday (day, is_today)));
             day_cols.append (column_with_rule (week_column (day, is_today)));
         }
         headers.append (header_days);
-        allday.append (allday_days);
         columns.append (day_cols);
         page.append (headers);
-        page.append (allday);
         var board = new Gtk.Overlay () { hexpand = true };
         board.child = columns;
         int now_y = 0;
@@ -1167,51 +1175,129 @@ public class Mail.CalendarView : Adw.Bin {
         return gutter;
     }
 
+    /* Day heading: weekday over a large number (today in a red disc),
+     * then that day's all-day events as cards. The heading stays put
+     * while the hours scroll, so the cards are always in view; days with
+     * none take no extra room beyond the tallest heading. */
     private Gtk.Widget week_heading (DateTime day, bool today) {
-        var name = new Gtk.Label (day.format ("%a"));
-        name.add_css_class ("caption");
-        if (!today)
-            name.add_css_class ("dim-label");
+        var name = new Gtk.Label (day.format ("%a").up ().replace (".", "")) {
+            halign = Gtk.Align.CENTER,
+        };
+        name.add_css_class ("calendar-weekday");
         var number = new Gtk.Label (day.get_day_of_month ().to_string ()) {
             halign = Gtk.Align.CENTER,
             valign = Gtk.Align.CENTER,
         };
-        if (today)
-            number.add_css_class ("calendar-today-badge");
-        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6) {
+        number.add_css_class ("calendar-daynum");
+        var stack = new Gtk.Box (Gtk.Orientation.VERTICAL, 2) {
             halign = Gtk.Align.CENTER,
-            margin_top = 8,
-            margin_bottom = 8,
-            hexpand = true,
+            margin_top = 10,
+            margin_bottom = 10,
         };
-        row.append (name);
-        row.append (number);
+        stack.append (name);
+        stack.append (number);
         var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
         cell.add_css_class ("calendar-week-col");
-        cell.append (row);
-        return cell;
-    }
+        cell.add_css_class ("calendar-week-day");
+        if (today)
+            cell.add_css_class ("calendar-week-day-today");
+        var weekday = day.get_day_of_week ();
+        if (weekday >= 6)
+            cell.add_css_class ("calendar-week-day-weekend");
+        if (same_day (day, this.shown_day) && !today)
+            cell.add_css_class ("calendar-week-day-on");
+        cell.append (stack);
 
-    private Gtk.Widget week_allday (DateTime day, bool today) {
-        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 2) {
-            margin_top = 4,
-            margin_bottom = 4,
-            margin_start = 3,
-            margin_end = 3,
-            hexpand = true,
-            valign = Gtk.Align.START,
-        };
+        var all_day = new GenericArray<EventItem> ();
         var events = events_on (day);
         for (uint i = 0; i < events.length; i++) {
             if (events[i].all_day)
-                box.append (week_block (events[i], 24, false));
+                all_day.add (events[i]);
         }
-        var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true, valign = Gtk.Align.START };
-        cell.add_css_class ("calendar-week-col");
-        if (today)
-            cell.add_css_class ("calendar-week-today");
-        cell.append (box);
+        if (all_day.length > 0) {
+            var cards = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
+                margin_start = 6,
+                margin_end = 6,
+                margin_bottom = 8,
+            };
+            var shown = uint.min (all_day.length, 3);
+            for (uint i = 0; i < shown; i++)
+                cards.append (allday_card (all_day[i], day));
+            if (all_day.length > shown) {
+                var rest = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
+                    margin_top = 6,
+                    margin_bottom = 6,
+                    margin_start = 6,
+                    margin_end = 6,
+                    width_request = 220,
+                };
+                for (uint i = shown; i < all_day.length; i++)
+                    rest.append (allday_card (all_day[i], day));
+                var list = new Gtk.Popover () { child = rest };
+                /* Opening an event closes the list. */
+                for (var card = rest.get_first_child (); card != null; card = card.get_next_sibling ())
+                    ((Gtk.Button) card).clicked.connect (() => list.popdown ());
+                var more = new Gtk.MenuButton () {
+                    label = ngettext ("%u more", "%u more", all_day.length - shown).printf (all_day.length - shown),
+                    popover = list,
+                    halign = Gtk.Align.START,
+                };
+                more.add_css_class ("flat");
+                more.add_css_class ("calendar-allday-more");
+                cards.append (more);
+            }
+            cell.append (cards);
+        }
         return cell;
+    }
+
+    /* One all-day event under its day: what kind of day it is, then the
+     * title, on the calendar's colour. */
+    private Gtk.Widget allday_card (EventItem event, DateTime day) {
+        var bar = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            width_request = 3,
+        };
+        bar.add_css_class ("calendar-allday-bar");
+        paint_color (bar, color_for (event.calendar_key));
+        var first = start_of_day (event.start);
+        var last = start_of_day (event.end);
+        /* Whole days, rounded: a DST change makes one day 23 or 25 hours. */
+        var total = (int) ((last.difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
+        var index = (int) ((start_of_day (day).difference (first) + TimeSpan.HOUR * 12) / TimeSpan.DAY) + 1;
+        /* Narrow columns: two short lines rather than a cut word. */
+        var caption = new Gtk.Label (total > 1 ? _("Day %d of %d").printf (index, total) : _("All-day event")) {
+            xalign = 0,
+            wrap = true,
+            wrap_mode = Pango.WrapMode.WORD_CHAR,
+            lines = 2,
+            ellipsize = Pango.EllipsizeMode.END,
+        };
+        caption.add_css_class ("calendar-allday-caption");
+        var title = new Gtk.Label (event.title) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+            single_line_mode = true,
+            hexpand = true,
+        };
+        title.add_css_class ("calendar-allday-title");
+        var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 1) { hexpand = true };
+        text.append (caption);
+        text.append (with_kind_icon (event, title, 12));
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 7) { hexpand = true };
+        row.append (bar);
+        row.append (text);
+        var button = new Gtk.Button () {
+            child = row,
+            hexpand = true,
+            tooltip_text = event.location.length > 0 ? "%s\n%s".printf (event.title, event.location) : event.title,
+        };
+        button.add_css_class ("flat");
+        button.add_css_class ("calendar-allday-card");
+        paint_color (button, color_for (event.calendar_key), true);
+        mark_unsynced (button, event);
+        mark_show_as (button, event);
+        button.clicked.connect (() => open_editor (event));
+        return button;
     }
 
     private Gtk.Widget column_with_rule (Gtk.Widget child) {
@@ -1767,6 +1853,18 @@ public class Mail.CalendarView : Adw.Bin {
                 return this.calendars[i].visible;
         }
         return !this.hidden.contains (key);
+    }
+
+    /* The mailbox owner's own calendars (local ones included): shared and
+     * colleagues' calendars never make the owner busy. */
+    internal bool is_own_calendar (string key) {
+        if (!key.has_prefix ("graph|"))
+            return true;
+        for (uint i = 0; i < this.remote_calendars.length; i++) {
+            if (this.remote_calendars[i].key == key)
+                return this.remote_calendars[i].own;
+        }
+        return false;
     }
 
     internal string color_for (string key) {
@@ -3777,6 +3875,7 @@ public class Mail.CalendarView : Adw.Bin {
     private void load_local () {
         this.local_calendars = new GenericArray<LocalCalendar> ();
         this.hidden = new HashTable<string, bool> (str_hash, str_equal);
+        this.folded = new HashTable<string, bool> (str_hash, str_equal);
         this.color_overrides = new HashTable<string, string> (str_hash, str_equal);
         var file = File.new_for_path (store_path ());
         if (!file.query_exists ())
@@ -3791,6 +3890,10 @@ public class Mail.CalendarView : Adw.Bin {
             if (root.has_member ("hidden")) {
                 foreach (var node in root.get_array_member ("hidden").get_elements ())
                     this.hidden.set (node.get_string (), true);
+            }
+            if (root.has_member ("folded")) {
+                foreach (var node in root.get_array_member ("folded").get_elements ())
+                    this.folded.set (node.get_string (), true);
             }
             if (root.has_member ("colors")) {
                 var colors = root.get_object_member ("colors");
@@ -3839,6 +3942,11 @@ public class Mail.CalendarView : Adw.Bin {
             hidden_array.add_string_element (key);
         });
         root.set_array_member ("hidden", hidden_array);
+        var folded_array = new Json.Array ();
+        this.folded.foreach ((key, value) => {
+            folded_array.add_string_element (key);
+        });
+        root.set_array_member ("folded", folded_array);
         var colors = new Json.Object ();
         this.color_overrides.foreach ((key, value) => {
             colors.set_string_member (key, value);

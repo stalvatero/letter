@@ -155,6 +155,8 @@ internal class Mail.EventEditor : Adw.Dialog {
     private Gtk.Entry place_entry;
     private ComposeHtmlView notes_editor;
     private FormatToolbar notes_toolbar;
+    /* Outlook's notes could not be loaded: they stay locked until they are. */
+    private Adw.Banner notes_offline;
     private Adw.WrapBox files_box;
     private Gtk.Button attach_button;
     /* Typing counts as a change only once the text in the editor is final. */
@@ -306,8 +308,10 @@ internal class Mail.EventEditor : Adw.Dialog {
         sync_all ();
         this.clean_state = state_signature ();
         sync_save_label ();
-        if (waits_for_body ())
+        if (needs_body ()) {
+            this.notes_toolbar.sensitive = false;
             owner.load_event_body.begin (this);
+        }
         focus_widget = this.invited ? (Gtk.Widget) this.save_button
             : (this.read_only ? (Gtk.Widget) close_button : (Gtk.Widget) this.title_entry);
     }
@@ -977,9 +981,9 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.notes_editor.ready.connect (() => {
             this.notes_editor.add_style.begin ("#editor { min-height: calc(100vh - 32px); }");
             /* Microsoft events wait for their full notes. */
-            if (!waits_for_body ())
+            if (!needs_body ())
                 this.notes_settled = true;
-            if (this.read_only || waits_for_body ())
+            if (this.read_only || needs_body ())
                 this.notes_editor.set_editable.begin (false);
         });
         this.notes_toolbar = new FormatToolbar (this.notes_editor);
@@ -998,6 +1002,16 @@ internal class Mail.EventEditor : Adw.Dialog {
         };
         card.add_css_class ("card");
         card.add_css_class ("event-notes-card");
+        /* Editing the short preview would replace Outlook's full notes. */
+        this.notes_offline = new Adw.Banner (_("The full notes could not be loaded from Outlook, so they cannot be edited for now.")) {
+            button_label = _("Try again"),
+            revealed = false,
+        };
+        this.notes_offline.button_clicked.connect (() => {
+            this.notes_offline.revealed = false;
+            this.owner.load_event_body.begin (this);
+        });
+        card.append (this.notes_offline);
         card.append (this.notes_toolbar);
         card.append (new Gtk.Separator (Gtk.Orientation.HORIZONTAL));
         card.append (this.notes_editor);
@@ -1040,23 +1054,23 @@ internal class Mail.EventEditor : Adw.Dialog {
     }
 
     /* An event already on Microsoft: its notes and files come from Outlook. */
-    private bool waits_for_body () {
+    private bool needs_body () {
         return !this.body_loaded && this.original_key.has_prefix ("graph|")
-            && this.event_id.length > 0 && !PimJournal.is_pending_id (this.event_id)
-            && !this.body_failed;
+            && this.event_id.length > 0 && !PimJournal.is_pending_id (this.event_id);
     }
 
-    private bool body_failed;
-
-    /* Called by the calendar with Outlook's full body (null: offline). */
+    /* Called by the calendar with Outlook's full body (null: offline).
+     * Without it the notes stay as they are, read-only: the rest of the
+     * event can still be changed, and the notes are left alone on save. */
     internal void body_arrived (LetterGraph.EventBody? body) {
         if (body == null) {
-            this.body_failed = true;
-            this.notes_settled = true;
             if (!this.read_only)
-                this.notes_editor.set_editable.begin (true);
+                this.notes_offline.revealed = true;
             return;
         }
+        this.notes_offline.revealed = false;
+        if (!this.read_only)
+            this.notes_toolbar.sensitive = true;
         this.body_loaded = true;
         this.files = new GenericArray<EventFileItem> ();
         this.inline_files = new GenericArray<EventFileItem> ();
@@ -1733,7 +1747,7 @@ internal class Mail.EventEditor : Adw.Dialog {
                 var events = this.owner.events_on (day);
                 for (uint i = 0; i < events.length; i++) {
                     var other = events[i];
-                    if (other.all_day || is_self (other))
+                    if (other.all_day || is_self (other) || !this.owner.is_own_calendar (other.calendar_key))
                         continue;
                     if (other.start.to_unix () < this.end.to_unix () && other.end.to_unix () > this.start.to_unix ()) {
                         var seen = false;
@@ -1899,7 +1913,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         var list = new GenericArray<CalendarView.EventItem> ();
         var events = this.owner.events_on (day);
         for (uint i = 0; i < events.length; i++) {
-            if (!events[i].all_day && !is_self (events[i]))
+            if (!events[i].all_day && !is_self (events[i]) && this.owner.is_own_calendar (events[i].calendar_key))
                 list.add (events[i]);
         }
         return list;
@@ -1930,7 +1944,7 @@ internal class Mail.EventEditor : Adw.Dialog {
         int64[] busy_start = {};
         int64[] busy_end = {};
         for (uint i = 0; i < events.length; i++) {
-            if (events[i].all_day)
+            if (events[i].all_day || !this.owner.is_own_calendar (events[i].calendar_key))
                 continue;
             busy_start += events[i].start.to_unix ();
             busy_end += events[i].end.to_unix ();
