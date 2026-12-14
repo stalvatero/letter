@@ -1328,6 +1328,85 @@ label.calendar-daynum {
   font-weight: 700;
 }
 
+label.calendar-weekday.calendar-weekday-weekend {
+  color: color-mix(in srgb, var(--window-fg-color) 40%, transparent);
+}
+
+/* Month: weeks as rows, days as columns, the same marks as the week. */
+.calendar-month {
+  background: var(--view-bg-color);
+}
+
+.calendar-month-head {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+  box-shadow: 0 2px 4px -2px color-mix(in srgb, black 14%, transparent);
+}
+
+.calendar-month-week {
+  border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 10%, transparent);
+}
+
+.calendar-month-day.calendar-month-rule {
+  border-left: 1px solid color-mix(in srgb, var(--window-fg-color) 10%, transparent);
+}
+
+.calendar-month-day.calendar-month-out {
+  background: color-mix(in srgb, var(--window-fg-color) 3%, transparent);
+}
+
+.calendar-month-day.calendar-month-today {
+  background: color-mix(in srgb, var(--error-color) 5%, transparent);
+}
+
+label.calendar-month-num {
+  font-size: 0.95rem;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 99px;
+}
+
+label.calendar-month-num.calendar-month-num-out {
+  color: color-mix(in srgb, var(--window-fg-color) 38%, transparent);
+}
+
+label.calendar-month-num.calendar-month-num-on {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+  font-weight: 700;
+}
+
+label.calendar-month-num.calendar-month-num-today {
+  background: var(--error-color);
+  color: white;
+  font-weight: 700;
+}
+
+button.calendar-month-pill {
+  padding: 3px 6px 3px 4px;
+  border-radius: 7px;
+  min-height: 0;
+}
+
+button.calendar-month-pill.calendar-pill-cont-before {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-left: 8px;
+}
+
+button.calendar-month-pill.calendar-pill-cont-after {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+label.calendar-pill-when {
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+label.calendar-pill-title {
+  font-size: 0.85rem;
+}
+
 /* All-day events under their day. */
 button.calendar-allday-card {
   padding: 4px 8px 4px 4px;
@@ -1420,11 +1499,6 @@ button.calendar-block {
   padding: 2px 0;
 }
 
-.calendar-grid .calendar-day {
-  background: var(--view-bg-color);
-  border-radius: 0;
-}
-
 .calendar-swatch {
   border-radius: 99px;
   min-width: 12px;
@@ -1436,37 +1510,13 @@ button.calendar-block {
   min-width: 4px;
 }
 
-button.calendar-pill {
-  border-radius: 6px;
-  padding: 0 6px;
-  min-height: 0;
-}
-
 button.calendar-event {
   padding: 6px 8px;
   border-radius: 10px;
 }
 
-.calendar-day {
-  border-radius: 10px;
-  padding: 2px;
-}
-
-.calendar-day-on {
-  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
-}
-
-.calendar-today {
-  color: var(--accent-color);
-  font-weight: 700;
-}
-
 button.calendar-star-on {
   color: var(--accent-color);
-}
-
-.calendar-grid {
-  background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
 }
 
 .contacts-list button.circular {

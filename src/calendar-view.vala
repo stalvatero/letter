@@ -338,6 +338,8 @@ public class Mail.CalendarView : Adw.Bin {
         this.mini.add_css_class ("calendar-mini");
         this.mini.set_date (this.shown_day);
         this.mini.day_selected.connect (() => {
+            if (this.syncing_mini)
+                return;
             var picked = this.mini.get_date ();
             if (picked == null)
                 return;
@@ -590,8 +592,12 @@ public class Mail.CalendarView : Adw.Bin {
         refresh_system.begin ();
     }
 
+    private bool syncing_mini;
+
     private void sync_mini () {
+        this.syncing_mini = true;
         this.mini.set_date (this.shown_day);
+        this.syncing_mini = false;
     }
 
     private void rebuild_sidebar () {
@@ -924,92 +930,332 @@ public class Mail.CalendarView : Adw.Bin {
             this.title_label.label = range_month_title (week_start (this.shown_day), 7);
     }
 
-    private void paint_month () {
-        var grid = new Gtk.Grid () {
-            column_homogeneous = true,
-            row_homogeneous = true,
-            hexpand = true,
-            vexpand = true,
-            column_spacing = 1,
-            row_spacing = 1,
-        };
-        grid.add_css_class ("calendar-grid");
-        var first = new DateTime.local (this.shown_day.get_year (), this.shown_day.get_month (), 1, 0, 0, 0);
-        var monday = week_start (first);
-        for (int i = 0; i < 7; i++) {
-            var name = new Gtk.Label (monday.add_days (i).format ("%a")) {
-                margin_top = 6,
-                margin_bottom = 6,
-            };
-            name.add_css_class ("caption");
-            name.add_css_class ("dim-label");
-            grid.attach (name, i, 0, 1, 1);
-        }
-        var day = monday;
-        for (int row = 1; row <= 6; row++) {
-            for (int col = 0; col < 7; col++) {
-                grid.attach (month_cell (day), col, row, 1, 1);
-                day = day.add_days (1);
-            }
-        }
-        this.timeline.append (grid);
+    /* Month view: one row per week, sized to the window. All-day events
+     * run as one bar across the days they cover; timed ones fill the free
+     * lanes of their day. What does not fit opens from "N more". */
+    private const int MONTH_NUMBER_PX = 38;
+    private const int MONTH_PILL_PX = 41;
+    private const int MONTH_MORE_PX = 26;
+
+    private class MonthDay {
+        public DateTime day;
+        public Gtk.Label number;
     }
 
-    private Gtk.Widget month_cell (DateTime day) {
-        var in_month = day.get_month () == this.shown_day.get_month ();
-        var number = new Gtk.Label (day.get_day_of_month ().to_string ()) {
-            xalign = 0,
-            halign = Gtk.Align.START,
-        };
-        if (!in_month)
-            number.add_css_class ("dim-label");
-        if (same_day (day, new DateTime.now_local ()))
-            number.add_css_class ("calendar-today");
-        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 2) {
-            margin_top = 4,
-            margin_bottom = 4,
-            margin_start = 6,
-            margin_end = 6,
+    private int month_slots = 2;
+    private GenericArray<MonthDay>? month_days;
+    private int month_shown;
+    private uint month_select_timer;
+
+    private void paint_month () {
+        var first = new DateTime.local (this.shown_day.get_year (), this.shown_day.get_month (), 1, 0, 0, 0);
+        var monday = week_start (first);
+        this.month_shown = this.shown_day.get_month ();
+        this.month_days = new GenericArray<MonthDay> ();
+        var page = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             hexpand = true,
             vexpand = true,
         };
-        box.append (number);
-        var events = events_on (day);
-        var shown = 0;
-        for (uint i = 0; i < events.length && shown < 3; i++) {
-            box.append (event_pill (events[i]));
-            shown++;
-        }
-        if (events.length > shown) {
-            var more = new Gtk.Label ("+%u".printf (events.length - shown)) {
-                xalign = 0,
+        page.add_css_class ("calendar-month");
+        var head = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) { homogeneous = true };
+        head.add_css_class ("calendar-month-head");
+        for (int i = 0; i < 7; i++) {
+            var day = monday.add_days (i);
+            var name = new Gtk.Label (day.format ("%a").up ().replace (".", "")) {
+                margin_top = 10,
+                margin_bottom = 10,
             };
-            more.add_css_class ("caption");
-            more.add_css_class ("dim-label");
-            box.append (more);
+            name.add_css_class ("calendar-weekday");
+            if (day.get_day_of_week () >= 6)
+                name.add_css_class ("calendar-weekday-weekend");
+            head.append (name);
         }
-        var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+        page.append (head);
+        var weeks = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            homogeneous = true,
+            vexpand = true,
+        };
+        for (int w = 0; w < 6; w++)
+            weeks.append (month_week (monday.add_days (7 * w)));
+        /* The weeks never push the window taller: what is too much is
+         * clipped until the lanes are counted again. */
+        var clip = new Gtk.ScrolledWindow () {
+            child = weeks,
+            vexpand = true,
+            hscrollbar_policy = Gtk.PolicyType.NEVER,
+            vscrollbar_policy = Gtk.PolicyType.EXTERNAL,
+        };
+        /* An empty drawing area over the weeks tells their height: the
+         * month fits as many lanes as it can. */
+        var probe = new Gtk.DrawingArea () { can_target = false };
+        var holder = new Gtk.Overlay () {
+            child = clip,
+            vexpand = true,
+        };
+        holder.add_overlay (probe);
+        page.append (holder);
+        probe.resize.connect ((width, height) => {
+            var week_h = height / 6;
+            if (week_h <= 0)
+                return;
+            var slots = (week_h - MONTH_NUMBER_PX - MONTH_MORE_PX) / MONTH_PILL_PX;
+            slots = int.min (int.max (slots, 1), 6);
+            if (slots == this.month_slots)
+                return;
+            this.month_slots = slots;
+            Idle.add (() => {
+                if (this.span == Span.MONTH && this.alive)
+                    rebuild_timeline ();
+                return Source.REMOVE;
+            });
+        });
+        this.timeline.append (page);
+    }
+
+    private Gtk.Widget month_week (DateTime monday) {
+        var slots = this.month_slots;
+        var grid = new Gtk.Grid () {
+            column_homogeneous = true,
             hexpand = true,
             vexpand = true,
         };
-        cell.add_css_class ("calendar-day");
-        if (same_day (day, this.shown_day))
-            cell.add_css_class ("calendar-day-on");
-        cell.append (box);
-        var pick = new Gtk.GestureClick ();
-        var chosen = day;
-        pick.pressed.connect ((n, x, y) => {
-            var at = cell.pick (x, y, Gtk.PickFlags.DEFAULT);
-            for (var widget = at; widget != null && widget != cell; widget = widget.parent) {
-                if (widget is Gtk.Button)
+        grid.add_css_class ("calendar-month-week");
+        var now = new DateTime.now_local ();
+        var days = new GenericArray<EventItem>[7];
+        for (int col = 0; col < 7; col++) {
+            var day = monday.add_days (col);
+            days[col] = events_on (day);
+            var today = same_day (day, now);
+            var bg = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+                hexpand = true,
+                vexpand = true,
+            };
+            bg.add_css_class ("calendar-month-day");
+            if (col > 0)
+                bg.add_css_class ("calendar-month-rule");
+            if (day.get_month () != this.month_shown)
+                bg.add_css_class ("calendar-month-out");
+            if (today)
+                bg.add_css_class ("calendar-month-today");
+            grid.attach (bg, col, 0, 1, slots + 3);
+            var number = new Gtk.Label (day.get_day_of_month ().to_string ()) {
+                halign = Gtk.Align.CENTER,
+                valign = Gtk.Align.START,
+                margin_top = 5,
+                margin_bottom = 5,
+                can_target = false,
+            };
+            number.add_css_class ("calendar-month-num");
+            if (day.get_month () != this.month_shown)
+                number.add_css_class ("calendar-month-num-out");
+            if (today)
+                number.add_css_class ("calendar-month-num-today");
+            grid.attach (number, col, 0, 1, 1);
+            var cell = new MonthDay () { day = day, number = number };
+            this.month_days.add (cell);
+            mark_month_selection (cell);
+            /* Click picks the day, a double click creates an event on it. */
+            var click = new Gtk.GestureClick ();
+            var chosen = day;
+            click.pressed.connect ((n, x, y) => {
+                if (n == 2) {
+                    if (this.month_select_timer != 0) {
+                        Source.remove (this.month_select_timer);
+                        this.month_select_timer = 0;
+                    }
+                    this.shown_day = start_of_day (chosen);
+                    open_editor (null);
                     return;
+                }
+                select_month_day (chosen);
+            });
+            bg.add_controller (click);
+        }
+
+        /* All-day events: one bar from their first to their last day here. */
+        var spans = new GenericArray<EventItem> ();
+        var first_col = new HashTable<EventItem, int> (direct_hash, direct_equal);
+        var last_col = new HashTable<EventItem, int> (direct_hash, direct_equal);
+        for (int col = 0; col < 7; col++) {
+            foreach (var event in days[col]) {
+                if (!event.all_day)
+                    continue;
+                if (!first_col.contains (event)) {
+                    first_col.set (event, col);
+                    spans.add (event);
+                }
+                last_col.set (event, col);
             }
-            this.shown_day = start_of_day (chosen);
-            sync_mini ();
-            rebuild_timeline ();
+        }
+        spans.sort_with_data ((a, b) => {
+            var by_first = first_col.get (a) - first_col.get (b);
+            if (by_first != 0)
+                return by_first;
+            return (last_col.get (b) - first_col.get (b)) - (last_col.get (a) - first_col.get (a));
         });
-        cell.add_controller (pick);
-        return cell;
+        var taken = new bool[slots * 7];
+        var hidden = new GenericArray<EventItem>[7];
+        for (int col = 0; col < 7; col++)
+            hidden[col] = new GenericArray<EventItem> ();
+        foreach (var event in spans) {
+            var from = first_col.get (event);
+            var to = last_col.get (event);
+            var lane = -1;
+            for (int l = 0; l < slots && lane < 0; l++) {
+                var free = true;
+                for (int c = from; c <= to; c++)
+                    free = free && !taken[l * 7 + c];
+                if (free)
+                    lane = l;
+            }
+            if (lane < 0) {
+                for (int c = from; c <= to; c++)
+                    hidden[c].add (event);
+                continue;
+            }
+            for (int c = from; c <= to; c++)
+                taken[lane * 7 + c] = true;
+            var before = start_of_day (event.start).compare (monday.add_days (from)) < 0;
+            var after = start_of_day (event.end.add_seconds (-1)).compare (monday.add_days (to)) > 0;
+            grid.attach (month_pill (event, before, after), from, lane + 1, to - from + 1, 1);
+        }
+        /* Timed events take the free lanes of their day. */
+        for (int col = 0; col < 7; col++) {
+            foreach (var event in days[col]) {
+                if (event.all_day)
+                    continue;
+                var lane = -1;
+                for (int l = 0; l < slots && lane < 0; l++) {
+                    if (!taken[l * 7 + col])
+                        lane = l;
+                }
+                if (lane < 0) {
+                    hidden[col].add (event);
+                    continue;
+                }
+                taken[lane * 7 + col] = true;
+                grid.attach (month_pill (event, false, false), col, lane + 1, 1, 1);
+            }
+            if (hidden[col].length > 0)
+                grid.attach (month_more (hidden[col]), col, slots + 1, 1, 1);
+        }
+        /* Takes the spare height, so the lanes keep theirs. */
+        var filler = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            vexpand = true,
+            can_target = false,
+        };
+        grid.attach (filler, 0, slots + 2, 7, 1);
+        return grid;
+    }
+
+    /* Two lines: the time (or "All day") in bold, then the title. A bar
+     * that carries on from the week before has no start mark. */
+    private Gtk.Widget month_pill (EventItem event, bool continues_before, bool continues_after) {
+        var bar = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            width_request = 3,
+            visible = !continues_before,
+        };
+        bar.add_css_class ("calendar-allday-bar");
+        paint_color (bar, color_for (event.calendar_key));
+        var when = new Gtk.Label (event.all_day ? _("All day") : "%s – %s".printf (
+            event.start.format ("%H:%M"), event.end.format ("%H:%M"))) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+            single_line_mode = true,
+        };
+        when.add_css_class ("calendar-pill-when");
+        var title = new Gtk.Label (event.title) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+            single_line_mode = true,
+            hexpand = true,
+        };
+        title.add_css_class ("calendar-pill-title");
+        var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) { hexpand = true };
+        text.append (when);
+        text.append (with_kind_icon (event, title, 12));
+        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6) { hexpand = true };
+        row.append (bar);
+        row.append (text);
+        var pill = new Gtk.Button () {
+            child = row,
+            hexpand = true,
+            valign = Gtk.Align.START,
+            height_request = MONTH_PILL_PX - 4,
+            margin_bottom = 3,
+            margin_start = continues_before ? 0 : 4,
+            margin_end = continues_after ? 0 : 4,
+            tooltip_text = event.location.length > 0 ? "%s\n%s".printf (event.title, event.location) : event.title,
+        };
+        pill.add_css_class ("flat");
+        pill.add_css_class ("calendar-month-pill");
+        if (continues_before)
+            pill.add_css_class ("calendar-pill-cont-before");
+        if (continues_after)
+            pill.add_css_class ("calendar-pill-cont-after");
+        paint_color (pill, color_for (event.calendar_key), true);
+        mark_unsynced (pill, event);
+        mark_show_as (pill, event);
+        pill.clicked.connect (() => open_editor (event));
+        return pill;
+    }
+
+    private Gtk.Widget month_more (GenericArray<EventItem> rest) {
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            margin_top = 6,
+            margin_bottom = 3,
+            margin_start = 2,
+            margin_end = 2,
+            width_request = 230,
+        };
+        var list = new Gtk.Popover () { child = box };
+        foreach (var event in rest) {
+            var pill = (Gtk.Button) month_pill (event, false, false);
+            pill.clicked.connect (() => list.popdown ());
+            box.append (pill);
+        }
+        var more = new Gtk.MenuButton () {
+            label = ngettext ("%u more", "%u more", rest.length).printf (rest.length),
+            popover = list,
+            halign = Gtk.Align.START,
+            valign = Gtk.Align.START,
+            margin_start = 4,
+        };
+        more.add_css_class ("flat");
+        more.add_css_class ("calendar-allday-more");
+        return more;
+    }
+
+    /* Picking a day only moves the marks, so a second click is still a
+     * double click on the same day. Another month's day turns the page
+     * once it is clear no double click follows. */
+    private void select_month_day (DateTime day) {
+        this.shown_day = start_of_day (day);
+        sync_mini ();
+        if (this.month_days != null) {
+            foreach (var cell in this.month_days)
+                mark_month_selection (cell);
+        }
+        if (this.month_select_timer != 0) {
+            Source.remove (this.month_select_timer);
+            this.month_select_timer = 0;
+        }
+        if (day.get_month () == this.month_shown)
+            return;
+        var wait = (uint) Gtk.Settings.get_default ().gtk_double_click_time;
+        this.month_select_timer = Timeout.add (wait + 20, () => {
+            this.month_select_timer = 0;
+            if (this.alive)
+                rebuild_timeline ();
+            return Source.REMOVE;
+        });
+    }
+
+    private void mark_month_selection (MonthDay cell) {
+        if (same_day (cell.day, this.shown_day) && !same_day (cell.day, new DateTime.now_local ()))
+            cell.number.add_css_class ("calendar-month-num-on");
+        else
+            cell.number.remove_css_class ("calendar-month-num-on");
     }
 
     private void paint_week () {
@@ -1705,26 +1951,6 @@ public class Mail.CalendarView : Adw.Bin {
             line.append (mark);
         }
         return line;
-    }
-
-    private Gtk.Widget event_pill (EventItem event) {
-        var label = new Gtk.Label (event.title) {
-            xalign = 0,
-            ellipsize = Pango.EllipsizeMode.END,
-            hexpand = true,
-        };
-        label.add_css_class ("caption");
-        var pill = new Gtk.Button () {
-            child = with_kind_icon (event, label, 12),
-            hexpand = true,
-        };
-        pill.add_css_class ("flat");
-        pill.add_css_class ("calendar-pill");
-        paint_color (pill, color_for (event.calendar_key), true);
-        mark_unsynced (pill, event);
-        mark_show_as (pill, event);
-        pill.clicked.connect (() => open_editor (event));
-        return pill;
     }
 
     private Gtk.Widget event_row (EventItem event) {

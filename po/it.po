@@ -5190,5 +5190,5 @@ msgstr "Giorno %d di %d"
 #, c-format
 msgid "%u more"
 msgid_plural "%u more"
-msgstr[0] "Altro %u"
-msgstr[1] "Altri %u"
+msgstr[0] "+%u altro"
+msgstr[1] "+%u altri"
