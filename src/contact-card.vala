@@ -9,6 +9,11 @@ public class Mail.ContactDestination : Object {
 
 public class Mail.ContactCard : Adw.Dialog {
     public signal void submitted (LetterGraph.BookContact contact);
+    /* The trash button in the header: the address book asks and deletes. */
+    public signal void delete_requested ();
+    /* What the card held when opened: "OK" until something differs. */
+    private string clean_state = "";
+    private bool creating;
 
     private LetterGraph.BookContact source;
     private string photo = "";
@@ -62,6 +67,7 @@ public class Mail.ContactCard : Adw.Dialog {
             add_tag (this.source.categories[i], false);
         var creating = this.source.id.length == 0 && this.source.name.length == 0
             && this.source.given_name.length == 0;
+        this.creating = creating;
         var heading = creating ? _("New contact") : _("Contact card");
         title = heading;
         content_width = 980;
@@ -239,7 +245,12 @@ public class Mail.ContactCard : Adw.Dialog {
             valign = Gtk.Align.CENTER,
         };
         this.save_button.add_css_class ("suggested-action");
-        this.save_button.clicked.connect (on_save);
+        this.save_button.clicked.connect (() => {
+            if (!this.creating && state_signature () == this.clean_state)
+                close ();
+            else
+                on_save ();
+        });
 
         var header = new Adw.HeaderBar () {
             show_start_title_buttons = false,
@@ -249,6 +260,17 @@ public class Mail.ContactCard : Adw.Dialog {
         header.pack_start (cancel);
         if (!this.read_only)
             header.pack_end (this.save_button);
+        /* As in the event editor: delete from the card itself. */
+        if (!this.read_only && !creating) {
+            var remove = new Gtk.Button.from_icon_name (Utils.icon ("user-trash-symbolic")) {
+                valign = Gtk.Align.CENTER,
+                tooltip_text = _("Delete contact"),
+            };
+            remove.add_css_class ("flat");
+            remove.add_css_class ("event-delete");
+            remove.clicked.connect (() => delete_requested ());
+            header.pack_end (remove);
+        }
 
         var toolbar = new Adw.ToolbarView () {
             content = new Gtk.ScrolledWindow () {
@@ -259,6 +281,39 @@ public class Mail.ContactCard : Adw.Dialog {
         };
         toolbar.add_top_bar (header);
         child = toolbar;
+
+        Adw.EntryRow[] rows = {
+            this.given_row, this.surname_row, this.company_row, this.title_row, this.email_row,
+            this.phone_row, this.department_row, this.address_row, this.notes_row,
+        };
+        foreach (var row in rows)
+            row.notify["text"].connect (sync_save_label);
+        if (this.book_menu != null)
+            this.book_menu.notify["selected"].connect (sync_save_label);
+        this.clean_state = state_signature ();
+        sync_save_label ();
+    }
+
+    private string state_signature () {
+        var parts = new StringBuilder ();
+        Adw.EntryRow[] rows = {
+            this.given_row, this.surname_row, this.company_row, this.title_row, this.email_row,
+            this.phone_row, this.department_row, this.address_row, this.notes_row,
+        };
+        foreach (var row in rows)
+            parts.append (row.text.strip ()).append_c ('\x1f');
+        foreach (var extra in this.extra_rows)
+            parts.append (extra.label).append_c ('=').append (extra.row.text.strip ()).append_c ('\x1f');
+        foreach (var tag in this.tags)
+            parts.append (tag).append_c (',');
+        parts.append_c ('\x1f').append (this.photo).append_c ('\x1f').append (this.destination_key);
+        return parts.str;
+    }
+
+    private void sync_save_label () {
+        if (this.save_button == null || this.clean_state.length == 0 && !this.creating)
+            return;
+        this.save_button.label = (!this.creating && state_signature () == this.clean_state) ? _("OK") : _("Save");
     }
 
     public void set_busy (bool busy) {
@@ -526,6 +581,9 @@ public class Mail.ContactCard : Adw.Dialog {
         row.add_suffix (remove);
         this.extra_rows.add (detail);
         group.add (row);
+        row.notify["text"].connect (sync_save_label);
+        remove.clicked.connect (sync_save_label);
+        sync_save_label ();
     }
 
     private void remember_known_tag (string raw) {
@@ -566,6 +624,7 @@ public class Mail.ContactCard : Adw.Dialog {
             this.tag_flow.remove (this.tag_flow.get_first_child ());
         for (uint i = 0; i < this.tags.length; i++)
             this.tag_flow.append (tag_chip (this.tags[i]));
+        sync_save_label ();
     }
 
     private Gtk.Widget tag_chip (string name) {
@@ -641,6 +700,7 @@ public class Mail.ContactCard : Adw.Dialog {
 
     private void refresh_avatar () {
         ContactPhotos.paint (this.avatar, display_name (), this.photo);
+        sync_save_label ();
     }
 
     private void choose_picture () {

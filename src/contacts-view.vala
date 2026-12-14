@@ -312,8 +312,8 @@ public class Mail.ContactsView : Adw.Bin {
             valign = Gtk.Align.CENTER,
         };
         new_box.append (new_icon);
-        /* “New” on the mail button is feminine in Italian (Nuova). A contact is masculine. */
-        this.new_label = new Gtk.Label (C_("contact button", "New"));
+        /* As "New event" in the calendar. */
+        this.new_label = new Gtk.Label (_("New contact"));
         new_box.append (this.new_label);
         this.new_button = new Gtk.Button () {
             child = new_box,
@@ -354,6 +354,28 @@ public class Mail.ContactsView : Adw.Bin {
         };
         this.people_list.add_css_class ("contacts-list");
         this.people_list.row_selected.connect (on_person_selected);
+        /* Double click or Enter opens the card. */
+        this.people_list.row_activated.connect ((row) => {
+            var line = row.get_data<ContactLine> ("line");
+            if (line != null)
+                open_card (line.person, line);
+        });
+        /* Initials apart: a letter heads each run of names. */
+        this.people_list.set_header_func ((row, before) => {
+            var letter = initial_of (row);
+            if (letter.length == 0 || (before != null && initial_of (before) == letter)) {
+                row.set_header (null);
+                return;
+            }
+            var heading = new Gtk.Label (letter) {
+                xalign = 0,
+                margin_start = 18,
+                margin_top = before == null ? 4 : 12,
+                margin_bottom = 2,
+            };
+            heading.add_css_class ("contacts-letter");
+            row.set_header (heading);
+        });
 
         var list_page = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             vexpand = true,
@@ -666,6 +688,27 @@ public class Mail.ContactsView : Adw.Bin {
         var tags = gather_tags ();
         Gtk.ListBoxRow? after = this.favorites_row;
         Gtk.ListBoxRow? reselect = null;
+        /* Categories under their own heading, as the calendars' sections. */
+        if (tags.length > 0) {
+            var title = new Gtk.Label (_("Categories")) {
+                xalign = 0,
+                margin_top = 14,
+                margin_bottom = 4,
+                margin_start = 14,
+            };
+            title.add_css_class ("heading");
+            var heading = new Gtk.ListBoxRow () {
+                child = title,
+                selectable = false,
+                activatable = false,
+            };
+            if (after != null)
+                insert_row_after (heading, after);
+            else
+                this.books_list.append (heading);
+            after = heading;
+            this.category_rows.add (heading);
+        }
         for (uint i = 0; i < tags.length; i++) {
             var row = category_row (tags[i]);
             if (after != null)
@@ -682,7 +725,7 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     private Gtk.ListBoxRow category_row (string tag) {
-        var icon = new Gtk.Image.from_icon_name (Utils.icon ("tag-symbolic")) {
+        var icon = new Gtk.Image.from_icon_name ("letter-tag-symbolic") {
             pixel_size = 16,
         };
         icon.add_css_class ("contact-tag-icon");
@@ -1285,6 +1328,8 @@ public class Mail.ContactsView : Adw.Bin {
             this.people_list.remove (this.people_list.get_row_at_index (0));
         rebuild_column_header ();
 
+        /* Alphabetical, as names are read. */
+        source.sort_with_data ((a, b) => sort_name (a.person).collate (sort_name (b.person)));
         uint shown = 0;
         Gtk.ListBoxRow? restore = null;
         for (uint i = 0; i < source.length; i++) {
@@ -1399,7 +1444,7 @@ public class Mail.ContactsView : Adw.Bin {
         while (this.column_header.get_first_child () != null)
             this.column_header.remove (this.column_header.get_first_child ());
         var glyph = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = 24,
+            width_request = 32,
         };
         var columns = people_columns ();
         attach_people_columns (
@@ -1444,13 +1489,12 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     private static Gtk.Label column_label (string text) {
-        var label = new Gtk.Label (text) {
+        var label = new Gtk.Label (text.up ()) {
             xalign = 0,
             hexpand = true,
             ellipsize = Pango.EllipsizeMode.END,
         };
-        label.add_css_class ("caption");
-        label.add_css_class ("dim-label");
+        label.add_css_class ("contacts-column");
         return label;
     }
 
@@ -1526,12 +1570,12 @@ public class Mail.ContactsView : Adw.Bin {
         attach_people_columns (columns, name_cell, detail_cell, company, category_badges (person));
 
         var glyph = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            width_request = 24,
+            width_request = 32,
             valign = Gtk.Align.CENTER,
         };
-        glyph.append (new Gtk.Image.from_icon_name (contacts_icon ("user-circle", "avatar-default-symbolic")) {
-            pixel_size = 22,
-        });
+        var avatar = new Adw.Avatar (32, "", true);
+        ContactPhotos.paint (avatar, person.name.length > 0 ? person.name : person.email, person.photo);
+        glyph.append (avatar);
 
         var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 12) {
             margin_top = 6,
@@ -1544,7 +1588,7 @@ public class Mail.ContactsView : Adw.Bin {
 
         var row = new Gtk.ListBoxRow () {
             child = box,
-            activatable = false,
+            activatable = true,
         };
         var line = new ContactLine () {
             account = seed.account,
@@ -1579,6 +1623,24 @@ public class Mail.ContactsView : Adw.Bin {
             name_box.tooltip_text = _("Not sent to Microsoft yet");
         }
         return line;
+    }
+
+    private static string sort_name (LetterGraph.BookContact person) {
+        var name = person.name.strip ();
+        return (name.length > 0 ? name : person.email.strip ()).casefold ();
+    }
+
+    private static string initial_of (Gtk.ListBoxRow row) {
+        var line = row.get_data<ContactLine> ("line");
+        if (line == null)
+            return "";
+        var name = sort_name (line.person);
+        if (name.length == 0)
+            return "#";
+        var first = name.get_char (0);
+        /* Accents fold into their letter: É with E. */
+        var plain = first.to_string ().normalize (-1, NormalizeMode.NFD).get_char (0);
+        return plain.isalpha () ? plain.toupper ().to_string () : "#";
     }
 
     private void on_person_selected (Gtk.ListBoxRow? row) {
@@ -1686,6 +1748,16 @@ public class Mail.ContactsView : Adw.Bin {
             });
         }
         var card = new ContactCard (person, choices, book_key (book), gather_tags ());
+        card.delete_requested.connect (() => {
+            if (line == null)
+                return;
+            var lines = new GenericArray<ContactLine> ();
+            lines.add (line);
+            delete_people.begin (lines, (obj, res) => {
+                if (delete_people.end (res))
+                    card.close ();
+            });
+        });
         card.submitted.connect ((draft) => {
             var dest = book_for_key (card.destination_key) ?? book;
             var same = book_key (dest) == book_key (book);
@@ -2219,7 +2291,7 @@ public class Mail.ContactsView : Adw.Bin {
         var tags = gather_tags ();
         for (uint i = 0; i < tags.length; i++) {
             var tag_name = tags[i];
-            var pick = menu_icon_button (tag_name, Utils.icon ("tag-symbolic"), "contact-tag-icon");
+            var pick = menu_icon_button (tag_name, "letter-tag-symbolic", "contact-tag-icon");
             pick.clicked.connect (() => {
                 pop.popdown ();
                 assign_category.begin (lines, tag_name);
@@ -2853,9 +2925,9 @@ public class Mail.ContactsView : Adw.Bin {
         return "";
     }
 
-    private async void delete_people (GenericArray<ContactLine> lines) {
+    private async bool delete_people (GenericArray<ContactLine> lines) {
         if (lines.length == 0 || !this.alive)
-            return;
+            return false;
         var title = lines.length == 1
             ? _("Delete this contact?")
             : _("Delete %u contacts?").printf (lines.length);
@@ -2867,10 +2939,10 @@ public class Mail.ContactsView : Adw.Bin {
         dialog.close_response = "cancel";
         var parent = get_root () as Gtk.Widget;
         if (parent == null)
-            return;
+            return false;
         var response = yield dialog.choose (parent, null);
         if (response != "delete" || !this.alive)
-            return;
+            return false;
         var denied = false;
         var locals = false;
         var skipped = false;
@@ -2909,6 +2981,7 @@ public class Mail.ContactsView : Adw.Bin {
             toast (_("Microsoft still shares this address book for reading."));
         else if (skipped)
             toast (_("The organization directory is read-only."));
+        return true;
     }
 
     private async bool delete_graph_person (Account account, string id) {

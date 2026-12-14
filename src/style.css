@@ -1102,6 +1102,22 @@ text.mail-search-input:focus-within {
 
 .contacts-column-header {
   border-bottom: 1px solid color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+  box-shadow: 0 2px 4px -2px color-mix(in srgb, black 14%, transparent);
+}
+
+/* Column names as the calendar's weekdays; a letter heads each run. */
+label.contacts-column {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--window-fg-color) 55%, transparent);
+}
+
+label.contacts-letter {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-color);
 }
 
 .contacts-person-name {

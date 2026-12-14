@@ -4524,7 +4524,7 @@ msgstr[0] "Esportato %u contatto"
 msgstr[1] "Esportati %u contatti"
 
 msgid "Local address book"
-msgstr "Rubrica Locale"
+msgstr "Rubrica locale"
 
 msgid "Personal"
 msgstr "Personale"
@@ -5203,3 +5203,6 @@ msgstr "Dalle %s"
 #, c-format
 msgid "Until %s"
 msgstr "Fino alle %s"
+
+msgid "Delete contact"
+msgstr "Elimina contatto"
