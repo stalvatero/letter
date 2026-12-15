@@ -1165,8 +1165,8 @@ list.navigation-sidebar row.contact-book-row button.contact-book-star.contact-bo
 
 button.contact-avatar-button {
   padding: 0;
-  min-width: 96px;
-  min-height: 96px;
+  min-width: 88px;
+  min-height: 88px;
   border-radius: 999px;
   background: none;
   box-shadow: none;
@@ -1210,6 +1210,64 @@ button.contact-tag-suggestion {
 
 .contact-tag-icon {
   color: var(--accent-color);
+}
+
+/* Contact card: a header with who it is, then quiet field groups. */
+.contact-hero {
+  padding-bottom: 18px;
+  border-bottom: 1px solid alpha(currentColor, 0.1);
+}
+
+label.contact-hero-name {
+  font-size: 1.6em;
+  font-weight: 700;
+}
+
+image.contact-avatar-badge {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  border-radius: 999px;
+  padding: 6px;
+  margin: 0 2px 2px 0;
+  box-shadow: 0 0 0 2px var(--dialog-bg-color, var(--window-bg-color));
+}
+
+button.contact-tag-add {
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in srgb, var(--accent-color) 55%, transparent);
+  background: none;
+  color: var(--accent-color);
+  font-size: 0.9em;
+}
+
+button.contact-tag-add label {
+  font-weight: 400;
+}
+
+/* The flat chip's own padding, taken back so it lines up with the name. */
+menubutton.contact-book-chip > button {
+  margin-left: -10px;
+}
+
+button.contact-tag-add:hover {
+  background: color-mix(in srgb, var(--accent-color) 10%, transparent);
+}
+
+/* The pencils only on hover or while editing: a card reads, then edits. */
+.contact-card row.entry image.edit-icon {
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+.contact-card row.entry:hover image.edit-icon {
+  opacity: 0.45;
+}
+
+textview.contact-notes,
+textview.contact-notes > text {
+  background: none;
 }
 
 image.contact-picture-edit {

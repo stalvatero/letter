@@ -26,16 +26,19 @@ public class Mail.ContactCard : Adw.Dialog {
     private Adw.EntryRow phone_row;
     private Adw.EntryRow department_row;
     private Adw.EntryRow address_row;
-    private Adw.EntryRow notes_row;
+    private Gtk.TextView notes_view;
+    private Gtk.Label hero_name;
+    private Gtk.Label hero_role;
+    private Gtk.Button? tag_add;
+    private Gtk.Popover? tag_popup;
     private Gtk.Button save_button;
     private Adw.PreferencesGroup reach;
     private Adw.PreferencesGroup other;
-    private Gtk.FlowBox tag_flow;
+    private Adw.WrapBox tag_flow;
     private GenericArray<DetailRow> extra_rows = new GenericArray<DetailRow> ();
     private GenericArray<string> tags = new GenericArray<string> ();
     private GenericArray<string> known_tags = new GenericArray<string> ();
     private GenericArray<ContactDestination> destinations;
-    private Gtk.DropDown? book_menu;
     private bool read_only;
     public string destination_key { get; private set; default = ""; }
 
@@ -70,55 +73,33 @@ public class Mail.ContactCard : Adw.Dialog {
         this.creating = creating;
         var heading = creating ? _("New contact") : _("Contact card");
         title = heading;
-        content_width = 980;
-        content_height = 650;
+        content_width = 820;
 
-        this.avatar = new Adw.Avatar (96, "", true);
-        var avatar_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6) {
-            margin_top = 10,
-            margin_bottom = 10,
-            halign = Gtk.Align.CENTER,
-            hexpand = true,
-        };
-        if (this.read_only) {
-            this.avatar.halign = Gtk.Align.CENTER;
-            avatar_box.append (this.avatar);
-        } else {
+        this.avatar = new Adw.Avatar (88, "", true);
+        Gtk.Widget avatar_widget = this.avatar;
+        if (!this.read_only) {
             var avatar_button = new Gtk.Button () {
                 child = this.avatar,
-                halign = Gtk.Align.CENTER,
-                hexpand = false,
-                vexpand = false,
-                width_request = 96,
-                height_request = 96,
                 tooltip_text = _("Choose picture"),
             };
             avatar_button.add_css_class ("flat");
             avatar_button.add_css_class ("contact-avatar-button");
             avatar_button.clicked.connect (choose_picture);
-            var avatar_hint = new Gtk.Label (_("Choose picture")) {
-                halign = Gtk.Align.CENTER,
-            };
-            avatar_hint.add_css_class ("dim-label");
-            avatar_hint.add_css_class ("caption");
-            var pencil = new Gtk.Image.from_icon_name (Utils.icon ("document-edit-symbolic")) {
+            /* A small badge on the edge says the picture can change. */
+            var badge = new Gtk.Image.from_icon_name (Utils.icon ("image-x-generic-symbolic")) {
                 pixel_size = 14,
-                valign = Gtk.Align.CENTER,
+                halign = Gtk.Align.END,
+                valign = Gtk.Align.END,
+                can_target = false,
             };
-            pencil.add_css_class ("contact-picture-edit");
-            var hint_row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4) {
-                halign = Gtk.Align.CENTER,
+            badge.add_css_class ("contact-avatar-badge");
+            var overlay = new Gtk.Overlay () {
+                child = avatar_button,
             };
-            hint_row.append (avatar_hint);
-            hint_row.append (pencil);
-            var hint_click = new Gtk.GestureClick ();
-            hint_click.pressed.connect (() => choose_picture ());
-            hint_row.add_controller (hint_click);
-            avatar_box.append (avatar_button);
-            avatar_box.append (hint_row);
+            overlay.add_overlay (badge);
+            avatar_widget = overlay;
         }
-        var picture = section (_("Contact picture"));
-        picture.add (avatar_box);
+        avatar_widget.valign = Gtk.Align.START;
 
         this.given_row = new Adw.EntryRow () { title = _("Name") };
         this.surname_row = new Adw.EntryRow () { title = _("Surname") };
@@ -128,7 +109,6 @@ public class Mail.ContactCard : Adw.Dialog {
         this.phone_row = new Adw.EntryRow () { title = _("Mobile") };
         this.department_row = new Adw.EntryRow () { title = _("Department") };
         this.address_row = new Adw.EntryRow () { title = _("Address") };
-        this.notes_row = new Adw.EntryRow () { title = _("Notes") };
         this.given_row.text = this.source.given_name;
         this.surname_row.text = this.source.surname;
         this.company_row.text = this.source.company;
@@ -137,20 +117,97 @@ public class Mail.ContactCard : Adw.Dialog {
         this.phone_row.text = this.source.phone;
         this.department_row.text = this.source.department;
         this.address_row.text = this.source.address;
-        this.notes_row.text = this.source.notes;
-        if (this.read_only) {
-            lock_row (this.given_row);
-            lock_row (this.surname_row);
-            lock_row (this.company_row);
-            lock_row (this.title_row);
-            lock_row (this.email_row);
-            lock_row (this.phone_row);
-            lock_row (this.department_row);
-            lock_row (this.address_row);
-            lock_row (this.notes_row);
+        foreach (var row in entry_rows ()) {
+            if (this.read_only)
+                lock_row (row);
         }
+
+        /* Notes run over lines: a text area, not a one-line entry. */
+        this.notes_view = new Gtk.TextView () {
+            wrap_mode = Gtk.WrapMode.WORD_CHAR,
+            accepts_tab = false,
+            top_margin = 12,
+            bottom_margin = 12,
+            left_margin = 12,
+            right_margin = 12,
+            editable = !this.read_only,
+            cursor_visible = !this.read_only,
+            height_request = 84,
+        };
+        this.notes_view.buffer.text = this.source.notes;
+        this.notes_view.add_css_class ("contact-notes");
+        var notes_card = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            overflow = Gtk.Overflow.HIDDEN,
+        };
+        notes_card.add_css_class ("card");
+        notes_card.append (this.notes_view);
+
+        /* Top: who it is, as the event editor opens on its title. */
+        this.hero_name = new Gtk.Label ("") {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+        };
+        this.hero_name.add_css_class ("contact-hero-name");
+        this.hero_role = new Gtk.Label ("") {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+        };
+        this.hero_role.add_css_class ("dim-label");
+        var info = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
+            hexpand = true,
+            valign = Gtk.Align.CENTER,
+        };
+        info.append (this.hero_name);
+        info.append (this.hero_role);
+        if (this.read_only)
+            info.append (directory_notice ());
+        else if (this.destinations.length > 0)
+            info.append (book_chip ());
+
+        this.tag_flow = new Adw.WrapBox () {
+            child_spacing = 6,
+            line_spacing = 6,
+            margin_top = 6,
+            hexpand = true,
+        };
+        if (!this.read_only) {
+            var add_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
+            add_box.append (new Gtk.Image.from_icon_name (Utils.icon ("list-add-symbolic")) {
+                pixel_size = 12,
+            });
+            add_box.append (new Gtk.Label (_("Category")));
+            this.tag_add = new Gtk.Button () {
+                child = add_box,
+                tooltip_text = _("Add category"),
+                valign = Gtk.Align.CENTER,
+            };
+            this.tag_add.add_css_class ("contact-tag-add");
+            this.tag_add.clicked.connect (() => {
+                /* Built on each open: the suggestions follow the categories. */
+                if (this.tag_popup != null)
+                    this.tag_popup.unparent ();
+                this.tag_popup = tag_popover ();
+                this.tag_popup.set_parent (this.tag_add);
+                this.tag_popup.popup ();
+            });
+        }
+        info.append (this.tag_flow);
+        rebuild_tags ();
+
+        var hero = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 20) {
+            margin_top = 20,
+            margin_bottom = 4,
+            margin_start = 16,
+            margin_end = 16,
+        };
+        hero.add_css_class ("contact-hero");
+        hero.append (avatar_widget);
+        hero.append (info);
+
         this.given_row.notify["text"].connect (refresh_avatar);
         this.surname_row.notify["text"].connect (refresh_avatar);
+        this.company_row.notify["text"].connect (refresh_hero);
+        this.title_row.notify["text"].connect (refresh_hero);
         refresh_avatar ();
 
         var identity = section (_("Personal details"));
@@ -158,7 +215,6 @@ public class Mail.ContactCard : Adw.Dialog {
         identity.add (this.surname_row);
         identity.add (this.company_row);
         identity.add (this.title_row);
-        identity.add (this.notes_row);
 
         this.reach = section (_("Contact details"));
         this.reach.add (this.email_row);
@@ -179,62 +235,39 @@ public class Mail.ContactCard : Adw.Dialog {
             attach_plus (this.reach);
             attach_plus (this.other);
         }
+        var notes = section (_("Notes"));
+        notes.add (notes_card);
+        notes.margin_top = 10;
+        notes.margin_end = 8;
 
-        this.tag_flow = new Gtk.FlowBox () {
-            selection_mode = Gtk.SelectionMode.NONE,
-            homogeneous = false,
-            min_children_per_line = 1,
-            max_children_per_line = 6,
-            column_spacing = 6,
-            row_spacing = 6,
-            margin_top = 8,
-            margin_bottom = 8,
-            margin_start = 8,
-            margin_end = 8,
-            hexpand = true,
-            valign = Gtk.Align.START,
-        };
-        var categories = section (_("Categories"));
-        categories.add (this.tag_flow);
-        if (!this.read_only)
-            attach_tag_plus (categories);
-        rebuild_tags ();
-
-        picture.margin_end = 8;
         identity.margin_end = 8;
         this.reach.margin_start = 8;
         this.other.margin_start = 8;
-        categories.margin_start = 8;
 
         var left = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             hexpand = true,
             valign = Gtk.Align.START,
         };
-        left.append (picture);
         left.append (identity);
+        left.append (notes);
         var right = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
             hexpand = true,
             valign = Gtk.Align.START,
         };
         right.append (this.reach);
         right.append (this.other);
-        right.append (categories);
         var columns = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
             hexpand = true,
-            vexpand = true,
             homogeneous = true,
-            valign = Gtk.Align.FILL,
+            margin_top = 12,
         };
         columns.append (left);
         columns.append (right);
 
         var page = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-            vexpand = true,
+            margin_bottom = 12,
         };
-        if (this.read_only)
-            page.append (directory_notice ());
-        else if (this.destinations.length > 0)
-            page.append (book_section ());
+        page.append (hero);
         page.append (columns);
 
         var cancel = new Gtk.Button.with_label (this.read_only ? _("Close") : _("Cancel")) {
@@ -272,36 +305,139 @@ public class Mail.ContactCard : Adw.Dialog {
             header.pack_end (remove);
         }
 
+        /* As tall as the contact needs: no empty band, a scroll only when
+         * the window is shorter than the card. */
         var toolbar = new Adw.ToolbarView () {
             content = new Gtk.ScrolledWindow () {
                 child = page,
                 hscrollbar_policy = Gtk.PolicyType.NEVER,
-                vexpand = true,
+                propagate_natural_height = true,
             },
         };
         toolbar.add_top_bar (header);
         child = toolbar;
+        add_css_class ("contact-card");
 
-        Adw.EntryRow[] rows = {
-            this.given_row, this.surname_row, this.company_row, this.title_row, this.email_row,
-            this.phone_row, this.department_row, this.address_row, this.notes_row,
-        };
-        foreach (var row in rows)
+        foreach (var row in entry_rows ())
             row.notify["text"].connect (sync_save_label);
-        if (this.book_menu != null)
-            this.book_menu.notify["selected"].connect (sync_save_label);
+        this.notes_view.buffer.changed.connect (sync_save_label);
         this.clean_state = state_signature ();
         sync_save_label ();
     }
 
+    private Adw.EntryRow[] entry_rows () {
+        return {
+            this.given_row, this.surname_row, this.company_row, this.title_row, this.email_row,
+            this.phone_row, this.department_row, this.address_row,
+        };
+    }
+
+    private string notes_text () {
+        return this.notes_view.buffer.text.strip ();
+    }
+
+    private void refresh_hero () {
+        if (this.hero_name == null)
+            return;
+        var name = display_name ();
+        if (name.length == 0)
+            name = this.email_row.text.strip ();
+        this.hero_name.label = name.length > 0 ? name : _("New contact");
+        if (name.length > 0)
+            this.hero_name.remove_css_class ("dim-label");
+        else
+            this.hero_name.add_css_class ("dim-label");
+        var job = this.title_row.text.strip ();
+        var company = this.company_row.text.strip ();
+        var role = job.length > 0 && company.length > 0
+            ? "%s · %s".printf (job, company)
+            : (job.length > 0 ? job : company);
+        this.hero_role.label = role;
+        this.hero_role.visible = role.length > 0;
+    }
+
+    /* Where the contact is kept: a chip as the event editor's calendar. */
+    private Gtk.Widget book_chip () {
+        int chosen = -1;
+        for (int i = 0; i < this.destinations.length; i++) {
+            if (this.destinations[i].key == this.destination_key)
+                chosen = i;
+        }
+        if (chosen < 0) {
+            chosen = 0;
+            this.destination_key = this.destinations[0].key;
+        }
+        var label = new Gtk.Label (this.destinations[chosen].title) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+        };
+        var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+        box.append (new Gtk.Image.from_icon_name (Utils.icon ("x-office-address-book-symbolic")));
+        box.append (label);
+        var button = new Gtk.MenuButton () {
+            child = box,
+            halign = Gtk.Align.START,
+            tooltip_text = _("Address book"),
+        };
+        button.add_css_class ("flat");
+        button.add_css_class ("event-calendar-chip");
+        button.add_css_class ("contact-book-chip");
+        if (this.destinations.length < 2) {
+            button.sensitive = false;
+            return button;
+        }
+        var list = new Gtk.ListBox () {
+            selection_mode = Gtk.SelectionMode.NONE,
+        };
+        list.add_css_class ("navigation-sidebar");
+        var checks = new GenericArray<Gtk.Image> ();
+        for (int i = 0; i < this.destinations.length; i++) {
+            var row_box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8) {
+                margin_start = 4,
+                margin_end = 4,
+            };
+            row_box.append (new Gtk.Label (this.destinations[i].title) {
+                xalign = 0,
+                hexpand = true,
+                ellipsize = Pango.EllipsizeMode.END,
+                max_width_chars = 40,
+            });
+            var check = new Gtk.Image.from_icon_name (Utils.icon ("object-select-symbolic")) {
+                opacity = i == chosen ? 1 : 0,
+            };
+            checks.add (check);
+            row_box.append (check);
+            list.append (row_box);
+        }
+        var popover = new Gtk.Popover () {
+            child = new Gtk.ScrolledWindow () {
+                child = list,
+                hscrollbar_policy = Gtk.PolicyType.NEVER,
+                propagate_natural_height = true,
+                propagate_natural_width = true,
+                max_content_height = 360,
+            },
+        };
+        button.popover = popover;
+        list.row_activated.connect ((row) => {
+            var index = row.get_index ();
+            if (index < 0 || index >= this.destinations.length)
+                return;
+            this.destination_key = this.destinations[index].key;
+            label.label = this.destinations[index].title;
+            for (int c = 0; c < checks.length; c++)
+                checks[c].opacity = c == index ? 1 : 0;
+            popover.popdown ();
+            sync_save_label ();
+        });
+        return button;
+    }
+
     private string state_signature () {
         var parts = new StringBuilder ();
-        Adw.EntryRow[] rows = {
-            this.given_row, this.surname_row, this.company_row, this.title_row, this.email_row,
-            this.phone_row, this.department_row, this.address_row, this.notes_row,
-        };
-        foreach (var row in rows)
+        foreach (var row in entry_rows ())
             parts.append (row.text.strip ()).append_c ('\x1f');
+        parts.append (notes_text ()).append_c ('\x1f');
         foreach (var extra in this.extra_rows)
             parts.append (extra.label).append_c ('=').append (extra.row.text.strip ()).append_c ('\x1f');
         foreach (var tag in this.tags)
@@ -342,92 +478,9 @@ public class Mail.ContactCard : Adw.Dialog {
         return label;
     }
 
-    private Gtk.Widget book_section () {
-        var names = new Gtk.StringList (null);
-        uint selected = 0;
-        for (uint i = 0; i < this.destinations.length; i++) {
-            names.append (this.destinations[i].title);
-            if (this.destinations[i].key == this.destination_key)
-                selected = i;
-        }
-        this.book_menu = new Gtk.DropDown (names, null) {
-            selected = selected,
-            hexpand = true,
-            valign = Gtk.Align.CENTER,
-        };
-        var factory = new Gtk.SignalListItemFactory ();
-        factory.setup.connect ((obj) => {
-            var item = obj as Gtk.ListItem;
-            if (item == null)
-                return;
-            item.child = new Gtk.Label ("") {
-                xalign = 0,
-                ellipsize = Pango.EllipsizeMode.END,
-                hexpand = true,
-            };
-        });
-        factory.bind.connect ((obj) => {
-            var item = obj as Gtk.ListItem;
-            if (item == null)
-                return;
-            var label = item.child as Gtk.Label;
-            var text = item.item as Gtk.StringObject;
-            if (label != null && text != null)
-                label.label = text.string;
-        });
-        this.book_menu.factory = factory;
-        this.book_menu.notify["selected"].connect (() => {
-            var index = this.book_menu.selected;
-            if (index < this.destinations.length)
-                this.destination_key = this.destinations[index].key;
-        });
-        if (selected < this.destinations.length)
-            this.destination_key = this.destinations[selected].key;
-        var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0) {
-            margin_top = 4,
-            margin_bottom = 4,
-            margin_start = 12,
-            margin_end = 6,
-            hexpand = true,
-        };
-        row.append (this.book_menu);
-        var list = new Gtk.ListBox () {
-            selection_mode = Gtk.SelectionMode.NONE,
-            hexpand = true,
-        };
-        list.add_css_class ("boxed-list");
-        list.append (new Gtk.ListBoxRow () {
-            selectable = false,
-            activatable = false,
-            child = row,
-        });
-        var title = new Gtk.Label (_("Address book")) {
-            xalign = 0,
-            margin_bottom = 6,
-        };
-        title.add_css_class ("heading");
-        var wrap = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-            margin_top = 12,
-            margin_bottom = 4,
-            margin_start = 16,
-            margin_end = 16,
-        };
-        wrap.append (title);
-        wrap.append (list);
-        return wrap;
-    }
-
     private void attach_plus (Adw.PreferencesGroup group) {
         var button = plus_button (_("Add field"));
         var popover = field_popover (group);
-        popover.set_parent (button);
-        button.clicked.connect (() => popover.popup ());
-        group.header_suffix = button;
-    }
-
-    private void attach_tag_plus (Adw.PreferencesGroup group) {
-        var button = plus_button (_("Add category"));
-        var popover = tag_popover ();
         popover.set_parent (button);
         button.clicked.connect (() => popover.popup ());
         group.header_suffix = button;
@@ -503,10 +556,10 @@ public class Mail.ContactCard : Adw.Dialog {
             pick.add_css_class ("contact-tag-suggestion");
             var tag_name = known;
             pick.clicked.connect (() => {
-                add_tag (tag_name, true);
                 var host = entry.get_ancestor (typeof (Gtk.Popover)) as Gtk.Popover;
                 if (host != null)
                     host.popdown ();
+                add_tag (tag_name, true);
             });
             suggestions.append (pick);
             any = true;
@@ -537,9 +590,10 @@ public class Mail.ContactCard : Adw.Dialog {
     }
 
     private void commit_tag (Gtk.Entry entry, Gtk.Popover popover) {
-        add_tag (entry.text, true);
+        var text = entry.text;
         entry.text = "";
         popover.popdown ();
+        add_tag (text, true);
     }
 
     private void add_detail_row (Adw.PreferencesGroup group, string section, string label, string value) {
@@ -624,6 +678,9 @@ public class Mail.ContactCard : Adw.Dialog {
             this.tag_flow.remove (this.tag_flow.get_first_child ());
         for (uint i = 0; i < this.tags.length; i++)
             this.tag_flow.append (tag_chip (this.tags[i]));
+        if (this.tag_add != null)
+            this.tag_flow.append (this.tag_add);
+        this.tag_flow.visible = this.tag_flow.get_first_child () != null;
         sync_save_label ();
     }
 
@@ -700,6 +757,7 @@ public class Mail.ContactCard : Adw.Dialog {
 
     private void refresh_avatar () {
         ContactPhotos.paint (this.avatar, display_name (), this.photo);
+        refresh_hero ();
         sync_save_label ();
     }
 
@@ -732,7 +790,7 @@ public class Mail.ContactCard : Adw.Dialog {
             job_title = this.title_row.text.strip (),
             department = this.department_row.text.strip (),
             address = this.address_row.text.strip (),
-            notes = this.notes_row.text.strip (),
+            notes = notes_text (),
             photo = this.photo,
         };
         for (uint i = 0; i < this.tags.length; i++)
