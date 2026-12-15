@@ -2943,7 +2943,29 @@ public class Mail.CalendarView : Adw.Bin {
         if (!settings.get_boolean ("event-notifications"))
             return;
         var app = GLib.Application.get_default () as Application;
-        app?.show_calendar_reminder (event.title, reminder_body (event), EVENT_TOKEN + event_key (event));
+        var body = reminder_body (event);
+        /* Which calendar it comes from, as in the sidebar. */
+        var source = reminder_source (event.calendar_key);
+        if (source.length > 0)
+            body = "%s\n%s".printf (body, source);
+        app?.show_calendar_reminder (event.title, body, EVENT_TOKEN + event_key (event));
+    }
+
+    /* The sidebar may not be built yet at startup: read the stores too. */
+    private string reminder_source (string key) {
+        if (key.has_prefix ("local:")) {
+            var local = find_local (key.substring (6));
+            return local != null ? local.name : "";
+        }
+        for (uint i = 0; i < this.remote_calendars.length; i++) {
+            var remote = this.remote_calendars[i];
+            if (remote.key != key)
+                continue;
+            if (remote.section.length == 0)
+                return remote.name;
+            return "%s — %s".printf (remote.section, remote.name);
+        }
+        return "";
     }
 
     private const string EVENT_TOKEN = "event\x1f";
