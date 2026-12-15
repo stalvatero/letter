@@ -2891,7 +2891,7 @@ public class Mail.CalendarView : Adw.Bin {
     /* ---------- reminders ---------- */
 
     /* Desktop reminders for local calendars and the user's own Microsoft
-     * calendars (not colleagues' shared ones). Checked every 30 s while
+     * calendars (not colleagues' shared ones), when shown in the sidebar. Checked every 30 s while
      * Letter runs; a reminder whose moment passed while Letter was closed
      * still shows if the event has not started yet. */
     private void start_reminders () {
@@ -2987,7 +2987,7 @@ public class Mail.CalendarView : Adw.Bin {
         foreach (var key in came_due) {
             this.snoozed_reminders.remove (key);
             var event = event_by_key (key);
-            if (event != null && event.end.to_unix () > now)
+            if (event != null && event.end.to_unix () > now && calendar_visible (event.calendar_key))
                 notify_reminder (event);
         }
         save_fired_reminders ();
@@ -3045,6 +3045,9 @@ public class Mail.CalendarView : Adw.Bin {
 
     private void collect_due (EventItem event, int64 now, GenericArray<EventItem> due) {
         if (event.reminder < 0 || event.start == null)
+            return;
+        /* A hidden calendar keeps quiet: what is not on screen does not ring. */
+        if (!calendar_visible (event.calendar_key))
             return;
         var start = event.start.to_unix ();
         var at = start - (int64) event.reminder * 60;
