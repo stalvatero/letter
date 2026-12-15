@@ -5206,3 +5206,54 @@ msgstr "Fino alle %s"
 
 msgid "Delete contact"
 msgstr "Elimina contatto"
+
+msgid "Copy"
+msgstr "Copia"
+
+msgid "Number copied"
+msgstr "Numero copiato"
+
+msgid "All email addresses"
+msgstr "Tutti gli indirizzi email"
+
+msgid "All phone numbers"
+msgstr "Tutti i numeri di telefono"
+
+msgid "Cat"
+msgstr "Gatto"
+
+msgid "Dog"
+msgstr "Cane"
+
+msgid "Fox"
+msgstr "Volpe"
+
+msgid "Bear"
+msgstr "Orso"
+
+msgid "Panda"
+msgstr "Panda"
+
+msgid "Rabbit"
+msgstr "Coniglio"
+
+msgid "Owl"
+msgstr "Gufo"
+
+msgid "Penguin"
+msgstr "Pinguino"
+
+msgid "Frog"
+msgstr "Rana"
+
+msgid "Koala"
+msgstr "Koala"
+
+msgid "Lion"
+msgstr "Leone"
+
+msgid "Mouse"
+msgstr "Topo"
+
+msgid "Initials in another colour"
+msgstr "Iniziali in un altro colore"

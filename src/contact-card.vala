@@ -762,7 +762,7 @@ public class Mail.ContactCard : Adw.Dialog {
     }
 
     private void choose_picture () {
-        var picker = new AvatarChooser (display_name ());
+        var picker = new AvatarChooser (display_name (), this.photo);
         picker.selected.connect ((name) => {
             this.photo = name;
             refresh_avatar ();

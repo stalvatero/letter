@@ -1841,3 +1841,9 @@ menubutton.has-update-badge > button:checked {
   font-weight: bold;
   color: color-mix(in srgb, var(--warning-color) 70%, var(--view-fg-color));
 }
+
+/* "+N more" beside a contact's address or number: the list it opens. */
+button.contacts-channel-item {
+  padding: 6px 10px;
+  font-weight: 400;
+}

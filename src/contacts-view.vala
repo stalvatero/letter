@@ -92,6 +92,8 @@ public class Mail.ContactsView : Adw.Bin {
         public bool gal;
         /* A server read is under way. */
         public bool refreshing;
+        /* Pictures are being read from Outlook. */
+        public bool photo_sync;
         public string local_id = "";
         public string color = "";
         public GenericArray<LetterGraph.BookContact>? people;
@@ -209,6 +211,15 @@ public class Mail.ContactsView : Adw.Bin {
     private bool opening_preferred;
     private bool selecting_book;
     private HashTable<string, string> photos = new HashTable<string, string> (str_hash, str_equal);
+    /* Outlook's pictures: contact id → when last asked and the file it gave. */
+    private HashTable<string, RemotePhoto>? remote_photos;
+    /* Pictures are asked again after a week, to follow changes in Outlook. */
+    private const int64 PHOTO_RECHECK_S = 7 * 24 * 3600;
+
+    private class RemotePhoto : Object {
+        public int64 at;
+        public string name = "";
+    }
     private HashTable<string, FieldBag> custom_fields = new HashTable<string, FieldBag> (str_hash, str_equal);
 
     private class FieldBag : Object {
@@ -1139,6 +1150,7 @@ public class Mail.ContactsView : Adw.Bin {
         settle_people (book, book.people);
         save_people_cache ();
         refresh_category_rows ();
+        sync_photos.begin (book);
         return true;
     }
 
@@ -1206,8 +1218,10 @@ public class Mail.ContactsView : Adw.Bin {
         if (!this.alive || fresh == null || book.people == null)
             return;
         settle_people (book, fresh);
-        if (people_signature (fresh) == people_signature (book.people))
+        if (people_signature (fresh) == people_signature (book.people)) {
+            sync_photos.begin (book);
             return;
+        }
         var account_id = book.account.source_uid ?? book.account.uid;
         /* Favorites keep their own copy: follow the server, and let go of
          * contacts deleted there. */
@@ -1233,6 +1247,166 @@ public class Mail.ContactsView : Adw.Bin {
         if (this.active_book == book || this.showing_favorites
             || (this.active_book != null && this.active_book.category))
             present_people ();
+        sync_photos.begin (book);
+    }
+
+    /* ---------- Outlook pictures ---------- */
+
+    private static string remote_photos_path () {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", "contact-photos-remote.json");
+    }
+
+    private void load_remote_photos () {
+        if (this.remote_photos != null)
+            return;
+        this.remote_photos = new HashTable<string, RemotePhoto> (str_hash, str_equal);
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_file (remote_photos_path ());
+            var root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
+                return;
+            var o = root.get_object ();
+            foreach (var id in o.get_members ()) {
+                var item = o.get_object_member (id);
+                this.remote_photos.set (id, new RemotePhoto () {
+                    at = item.has_member ("at") ? item.get_int_member ("at") : 0,
+                    name = json_string (item, "name"),
+                });
+            }
+        } catch (Error e) {
+            /* Never asked yet. */
+        }
+    }
+
+    private void save_remote_photos () {
+        var root = new Json.Object ();
+        this.remote_photos.foreach ((id, item) => {
+            var o = new Json.Object ();
+            o.set_int_member ("at", item.at);
+            o.set_string_member ("name", item.name);
+            root.set_object_member (id, o);
+        });
+        write_json (remote_photos_path (), root);
+    }
+
+    /* Outlook's contact pictures, kept on disk as the ones chosen here. A
+     * picture chosen in Letter wins: Outlook's never replaces it. */
+    private async void sync_photos (BookRef book) {
+        if (book.gal || book.local || book.account == null || book.people == null || book.photo_sync)
+            return;
+        var ident = identity_for (book.account);
+        if (ident == null)
+            return;
+        load_remote_photos ();
+        var now = get_real_time () / 1000000;
+        string[] ids = {};
+        for (uint i = 0; i < book.people.length; i++) {
+            var person = book.people[i];
+            if (person.id.length == 0 || PimJournal.is_pending_id (person.id))
+                continue;
+            var known = this.remote_photos.get (person.id);
+            if (person.photo.length > 0 && (known == null || known.name != person.photo))
+                continue;
+            if (known != null && now - known.at < PHOTO_RECHECK_S)
+                continue;
+            ids += person.id;
+        }
+        if (ids.length == 0)
+            return;
+        book.photo_sync = true;
+        var folder_id = book.folder_id;
+        HashTable<string, Bytes>? got = null;
+        Error? err = null;
+        SourceFunc resume = sync_photos.callback;
+        new Thread<void*> ("letter-contact-photos", () => {
+            try {
+                var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
+                var client = new LetterGraph.Client (token);
+                got = client.fetch_contact_photos_sync (folder_id, ids, null);
+            } catch (Error e) {
+                err = e;
+            }
+            Idle.add (() => {
+                resume ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        book.photo_sync = false;
+        if (!this.alive)
+            return;
+        if (err != null) {
+            debug ("Contact pictures: %s", err.message);
+            return;
+        }
+        var changed = false;
+        got.foreach ((id, bytes) => {
+            var known = this.remote_photos.get (id);
+            var old_name = known != null ? known.name : "";
+            var name = "";
+            if (bytes.get_size () > 0)
+                name = store_remote_photo (bytes) ?? "";
+            if (old_name.length > 0 && old_name != name) {
+                var path = ContactPhotos.file_for (old_name);
+                if (path != null)
+                    FileUtils.unlink (path);
+            }
+            this.remote_photos.set (id, new RemotePhoto () { at = now, name = name });
+            if (name != old_name && set_photo_everywhere (id, old_name, name))
+                changed = true;
+        });
+        save_remote_photos ();
+        if (!changed)
+            return;
+        save_photos ();
+        save_favorites ();
+        present_people ();
+    }
+
+    /* Square, at most 256 px: what an avatar needs. */
+    private static string? store_remote_photo (Bytes bytes) {
+        try {
+            var pixbuf = new Gdk.Pixbuf.from_stream (new MemoryInputStream.from_bytes (bytes));
+            var side = int.min (pixbuf.width, pixbuf.height);
+            if (side <= 0)
+                return null;
+            var square = new Gdk.Pixbuf.subpixbuf (
+                pixbuf, (pixbuf.width - side) / 2, (pixbuf.height - side) / 2, side, side);
+            var size = int.min (side, 256);
+            var scaled = square.scale_simple (size, size, Gdk.InterpType.BILINEAR);
+            return scaled != null ? ContactPhotos.store (scaled) : null;
+        } catch (Error e) {
+            debug ("Contact picture: %s", e.message);
+            return null;
+        }
+    }
+
+    /* Only where the picture still is Outlook's (or none). */
+    private bool set_photo_everywhere (string id, string old_name, string name) {
+        var changed = false;
+        for (uint b = 0; b < this.books.length; b++) {
+            var people = this.books[b].people;
+            if (people == null || this.books[b].local)
+                continue;
+            for (uint i = 0; i < people.length; i++) {
+                var person = people[i];
+                if (person.id != id || (person.photo.length > 0 && person.photo != old_name))
+                    continue;
+                person.photo = name;
+                remember_photo (person);
+                changed = true;
+            }
+        }
+        for (uint i = 0; i < this.fav_items.length; i++) {
+            var person = this.fav_items[i].person;
+            if (person.id == id && (person.photo.length == 0 || person.photo == old_name)) {
+                person.photo = name;
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private static string people_signature (GenericArray<LetterGraph.BookContact> people) {
@@ -1535,23 +1709,10 @@ public class Mail.ContactsView : Adw.Bin {
             hexpand = true,
             valign = Gtk.Align.CENTER,
         };
-        if (person.email.length > 0) {
-            var email = new Gtk.Label (person.email) {
-                xalign = 0,
-                hexpand = true,
-                ellipsize = Pango.EllipsizeMode.END,
-            };
-            detail.append (email);
-        }
-        if (person.phone.length > 0) {
-            var phone = new Gtk.Label (person.phone) {
-                xalign = 0,
-                hexpand = true,
-                ellipsize = Pango.EllipsizeMode.END,
-            };
-            phone.add_css_class ("dim-label");
-            detail.append (phone);
-        }
+        if (person.email.length > 0)
+            detail.append (channel_line (person, "email", person.email, false));
+        if (person.phone.length > 0)
+            detail.append (channel_line (person, "phone", person.phone, true));
         var send_button = icon_button (Utils.icon ("mail-send-symbolic"), _("New Message"));
         var detail_cell = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4) {
             hexpand = true,
@@ -1641,6 +1802,72 @@ public class Mail.ContactsView : Adw.Bin {
         /* Accents fold into their letter: É with E. */
         var plain = first.to_string ().normalize (-1, NormalizeMode.NFD).get_char (0);
         return plain.isalpha () ? plain.toupper ().to_string () : "#";
+    }
+
+    /* The main address or number, and "+N more" when Outlook keeps others:
+     * a link opening them all, as the calendar's "+N" opens a day. */
+    private Gtk.Widget channel_line (LetterGraph.BookContact person, string kind, string main, bool dim) {
+        var label = new Gtk.Label (main) {
+            xalign = 0,
+            ellipsize = Pango.EllipsizeMode.END,
+        };
+        if (dim)
+            label.add_css_class ("dim-label");
+        var all = new GenericArray<string> ();
+        all.add (main);
+        for (uint i = 0; i < person.details.length; i++) {
+            var detail = person.details[i];
+            if (detail.label == kind && detail.value.strip ().length > 0)
+                all.add (detail.value.strip ());
+        }
+        if (all.length < 2) {
+            label.hexpand = true;
+            return label;
+        }
+        var line = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 2) {
+            hexpand = true,
+        };
+        line.append (label);
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
+            margin_top = 4,
+            margin_bottom = 4,
+        };
+        var list = new Gtk.Popover () { child = box };
+        var email = kind == "email";
+        for (uint i = 0; i < all.length; i++) {
+            var value = all[i];
+            var item = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+            item.append (new Gtk.Image.from_icon_name (Utils.icon (email ? "mail-send-symbolic" : "edit-copy-symbolic")));
+            item.append (new Gtk.Label (value) { xalign = 0, hexpand = true });
+            var button = new Gtk.Button () {
+                child = item,
+                tooltip_text = email ? _("New Message") : _("Copy"),
+            };
+            button.add_css_class ("flat");
+            button.add_css_class ("contacts-channel-item");
+            button.clicked.connect (() => {
+                list.popdown ();
+                if (email) {
+                    if (usable_email (value))
+                        compose_to (person.name, value);
+                } else {
+                    get_clipboard ().set_text (value);
+                    toast (_("Number copied"));
+                }
+            });
+            box.append (button);
+        }
+        var rest = all.length - 1;
+        var more = new Gtk.MenuButton () {
+            child = new Gtk.Label (ngettext ("%u more", "%u more", rest).printf (rest)),
+            popover = list,
+            valign = Gtk.Align.CENTER,
+            tooltip_text = email ? _("All email addresses") : _("All phone numbers"),
+        };
+        more.add_css_class ("calendar-month-more");
+        more.cursor = new Gdk.Cursor.from_name ("pointer", null);
+        line.append (more);
+        return line;
     }
 
     private void on_person_selected (Gtk.ListBoxRow? row) {
@@ -2006,14 +2233,16 @@ public class Mail.ContactsView : Adw.Bin {
                     var old_id = op.item_id;
                     pending.rekey ("contact", op.account_id, old_id, created.id);
                     rekey_person (op.account_id, old_id, created.id);
-                    changed = true;
                 }
+                /* Sent: the row loses its "not sent yet" grey. */
+                changed = true;
                 pending.done (op);
                 continue;
             }
             var status = http_status (err.message);
             if (op.action == "delete" && status == 404) {
                 pending.done (op);
+                changed = true;
                 continue;
             }
             if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {

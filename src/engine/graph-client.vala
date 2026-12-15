@@ -1561,6 +1561,66 @@ public class LetterGraph.Client : Object {
         request_json_sync ("DELETE", url, null, cancellable);
     }
 
+    /**
+     * Contact pictures, twenty per $batch call. The table holds an answer
+     * for each contact Outlook settled: the picture bytes, or empty bytes
+     * when it has none. Throttled or failed ones are left out (try later).
+     */
+    public HashTable<string, Bytes> fetch_contact_photos_sync (
+        string folder_id,
+        string[] ids,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var result = new HashTable<string, Bytes> (str_hash, str_equal);
+        var base_path = folder_id.length == 0
+            ? "/me/contacts/"
+            : "/me/contactFolders/%s/contacts/".printf (Uri.escape_string (folder_id, null, false));
+        for (int start = 0; start < ids.length; start += 20) {
+            if (cancellable != null && cancellable.is_cancelled ())
+                throw new IOError.CANCELLED ("cancelled");
+            var requests = new Json.Array ();
+            for (int i = start; i < ids.length && i < start + 20; i++) {
+                var r = new Json.Object ();
+                r.set_string_member ("id", i.to_string ());
+                r.set_string_member ("method", "GET");
+                r.set_string_member ("url", base_path + Uri.escape_string (ids[i], null, false) + "/photo/$value");
+                requests.add_object_element (r);
+            }
+            var body = new Json.Object ();
+            body.set_array_member ("requests", requests);
+            var root = new Json.Node (Json.NodeType.OBJECT);
+            root.set_object (body);
+            var generator = new Json.Generator ();
+            generator.set_root (root);
+            var reply = post_json_object_sync (
+                "https://graph.microsoft.com/v1.0/$batch", generator.to_data (null), cancellable);
+            if (!reply.has_member ("responses"))
+                continue;
+            foreach (var node in reply.get_array_member ("responses").get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var o = node.get_object ();
+                int index = int.parse (string_member_or_null (o, "id") ?? "-1");
+                if (index < 0 || index >= ids.length)
+                    continue;
+                var status = o.has_member ("status") ? o.get_int_member ("status") : 0;
+                if (status == 404) {
+                    result.set (ids[index], new Bytes (new uint8[0]));
+                    continue;
+                }
+                if (status != 200 || !o.has_member ("body"))
+                    continue;
+                /* Binary answers come base64 inside the batch JSON. */
+                var text = o.get_member ("body").get_node_type () == Json.NodeType.VALUE
+                    ? o.get_string_member ("body") : null;
+                if (text == null || text.length == 0)
+                    continue;
+                result.set (ids[index], new Bytes.take (Base64.decode (text)));
+            }
+        }
+        return result;
+    }
+
     private static Json.Object email_json (string address, string name) {
         var eo = new Json.Object ();
         eo.set_string_member ("address", address);

@@ -83,6 +83,7 @@ scaled (~1.12) to match Adwaita size.
 | contact-book.svg | letter-x-office-address-book-symbolic |
 | calendar.svg | letter-x-office-calendar-symbolic |
 | tag.svg | letter-tag-symbolic |
+| copy.svg | letter-edit-copy-symbolic |
 
 Runtime copies: `data/icons/hicolor/symbolic/actions/letter-*-symbolic.svg` and GResource
 (`Utils.icon()` / `IconTheme.add_resource_path`).

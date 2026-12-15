@@ -28,13 +28,120 @@ public class Mail.ContactPhotos : Object {
         }
     }
 
+    /* Besides a file name, a photo can name a drawing kept in Letter:
+     * initials on one of Adwaita's avatar colours, or a bundled avatar. */
+    public const string INITIALS_PREFIX = "initials:";
+    public const string STOCK_PREFIX = "stock:";
+    public const string[] STOCK = {
+        "cat", "dog", "fox", "bear", "panda", "rabbit",
+        "owl", "penguin", "frog", "koala", "lion", "mouse",
+    };
+
+    /* Adwaita's avatar palette (top, bottom, initials), color1…color14. */
+    private const string[] PALETTE = {
+        "#83b6ec", "#337fdc", "#cfe1f5", "#7ad9f1", "#0f9ac8", "#caeaf2",
+        "#8de6b1", "#29ae74", "#cef8d8", "#b5e98a", "#6ab85b", "#e6f9d7",
+        "#f8e359", "#d29d09", "#f9f4e1", "#ffcb62", "#d68400", "#ffead1",
+        "#ffa95a", "#ed5b00", "#ffe5c5", "#f78773", "#e62d42", "#f8d2ce",
+        "#e973ab", "#e33b6a", "#fac7de", "#cb78d4", "#9945b5", "#e7c2e8",
+        "#9e91e8", "#7a59ca", "#d5d2f5", "#e3cf9c", "#b08952", "#f2eade",
+        "#be916d", "#785336", "#e5d6ca", "#c0bfbc", "#6e6d71", "#d8d7d3",
+    };
+    public const int COLORS = 14;
+
+    /* The colour Adw.Avatar gives this name on its own (1-based). */
+    public static int default_color (string name) {
+        return (int) (str_hash (name) % COLORS) + 1;
+    }
+
+    public static string stock_title (string id) {
+        switch (id) {
+        case "cat": return _("Cat");
+        case "dog": return _("Dog");
+        case "fox": return _("Fox");
+        case "bear": return _("Bear");
+        case "panda": return _("Panda");
+        case "rabbit": return _("Rabbit");
+        case "owl": return _("Owl");
+        case "penguin": return _("Penguin");
+        case "frog": return _("Frog");
+        case "koala": return _("Koala");
+        case "lion": return _("Lion");
+        case "mouse": return _("Mouse");
+        }
+        return id;
+    }
+
     /* Empty names must share one color. Adw.Avatar otherwise picks a new
      * color for every widget, so the chooser and the card disagree. */
     public static void paint (Adw.Avatar avatar, string name, string photo) {
         var named = name.strip ();
         avatar.show_initials = named.length > 0;
         avatar.text = named.length > 0 ? named : "letter-contact";
-        avatar.custom_image = photo.length > 0 ? texture (photo) : null;
+        avatar.custom_image = photo.length > 0 ? paintable (avatar, named, photo) : null;
+    }
+
+    public static Gdk.Paintable? paintable (Gtk.Widget widget, string name, string photo) {
+        if (photo.has_prefix (STOCK_PREFIX)) {
+            var id = photo.substring (STOCK_PREFIX.length);
+            if (!(id in STOCK))
+                return null;
+            var file = File.new_for_uri ("resource:///io/github/stalvatero/Letter/avatars/%s.svg".printf (id));
+            return new Gtk.IconPaintable.for_file (file, 256, 1);
+        }
+        if (photo.has_prefix (INITIALS_PREFIX)) {
+            var color = int.parse (photo.substring (INITIALS_PREFIX.length));
+            if (color < 1 || color > COLORS)
+                return null;
+            return initials (widget, name, color);
+        }
+        return texture (photo);
+    }
+
+    /* Initials drawn as Adw.Avatar draws them, on a chosen colour. */
+    public static Gdk.Paintable initials (Gtk.Widget widget, string name, int color) {
+        const float SIZE = 256;
+        var top = Gdk.RGBA ();
+        var bottom = Gdk.RGBA ();
+        var ink = Gdk.RGBA ();
+        top.parse (PALETTE[(color - 1) * 3]);
+        bottom.parse (PALETTE[(color - 1) * 3 + 1]);
+        ink.parse (PALETTE[(color - 1) * 3 + 2]);
+        var snapshot = new Gtk.Snapshot ();
+        var rect = Graphene.Rect ().init (0, 0, SIZE, SIZE);
+        Gsk.ColorStop[] stops = {
+            { 0, top },
+            { 1, bottom },
+        };
+        snapshot.append_linear_gradient (
+            rect, Graphene.Point ().init (0, 0), Graphene.Point ().init (0, SIZE), stops);
+        var text = initials_of (name);
+        if (text.length > 0) {
+            var layout = widget.create_pango_layout (text);
+            var font = new Pango.FontDescription ();
+            font.set_weight (Pango.Weight.BOLD);
+            font.set_absolute_size (SIZE * 0.36 * Pango.SCALE);
+            layout.set_font_description (font);
+            int width, height;
+            layout.get_pixel_size (out width, out height);
+            snapshot.translate (Graphene.Point ().init ((SIZE - width) / 2, (SIZE - height) / 2));
+            snapshot.append_layout (layout, ink);
+        }
+        return snapshot.to_paintable (Graphene.Size () { width = SIZE, height = SIZE });
+    }
+
+    /* First letter of the first and of the last word, as Adwaita does. */
+    private static string initials_of (string name) {
+        var words = new GenericArray<string> ();
+        foreach (var word in name.strip ().split_set (" \t\n"))
+            if (word.length > 0)
+                words.add (word);
+        if (words.length == 0)
+            return "";
+        var text = words[0].get_char (0).toupper ().to_string ();
+        if (words.length > 1)
+            text += words[words.length - 1].get_char (0).toupper ().to_string ();
+        return text;
     }
 
     public static string? store (Gdk.Pixbuf pixbuf) {
@@ -52,53 +159,41 @@ public class Mail.ContactPhotos : Object {
 }
 
 public class Mail.AvatarChooser : Adw.Dialog {
-    /** Basename inside the contact-avatars directory, or "" to clear. */
+    /** Basename inside the contact-avatars directory, a drawing token, or "" for Letter's initials. */
     public signal void selected (string photo);
 
-    private enum Pick {
-        NONE,
-        INITIALS,
-        STOCK
-    }
-
     private string display_name;
-    private Pick choice = Pick.NONE;
-    private string stock_path = "";
+    private string choice;
+    private bool chosen;
     private Gtk.Button? marked;
     private Gtk.Button use_button;
 
-    public AvatarChooser (string display_name) {
-        this.display_name = display_name;
+    /* A fixed 4×4 grid: a file and three initials colours, then twelve
+     * avatars drawn for Letter. */
+    public AvatarChooser (string display_name, string current = "") {
+        this.display_name = display_name.strip ();
+        this.choice = current;
         title = _("Choose picture");
-        content_width = 520;
-        content_height = 560;
+        content_width = 480;
 
-        var flow = new Gtk.FlowBox () {
-            selection_mode = Gtk.SelectionMode.NONE,
-            homogeneous = true,
-            min_children_per_line = 4,
-            max_children_per_line = 4,
-            column_spacing = 12,
-            row_spacing = 12,
-            margin_top = 12,
-            margin_bottom = 16,
-            margin_start = 16,
-            margin_end = 16,
-            valign = Gtk.Align.START,
-            vexpand = false,
-            hexpand = true,
+        var grid = new Gtk.Grid () {
+            column_spacing = 10,
+            row_spacing = 10,
+            column_homogeneous = true,
+            row_homogeneous = true,
+            margin_top = 16,
+            margin_bottom = 20,
+            margin_start = 20,
+            margin_end = 20,
+            halign = Gtk.Align.CENTER,
         };
-        flow.append (file_tile ());
-        flow.append (initials_tile ());
-        foreach (var path in stock_faces ())
-            flow.append (face_tile (path));
-
-        /* A lone row inside the scrolled window was stretched to the dialog
-         * height, so the hover became a tall bar. Keep the tiles at the top. */
-        var host = new Gtk.Box (Gtk.Orientation.VERTICAL, 0) {
-            vexpand = true,
-        };
-        host.append (flow);
+        grid.attach (file_tile (), 0, 0);
+        var base_color = ContactPhotos.default_color (this.display_name.length > 0 ? this.display_name : "letter-contact");
+        grid.attach (initials_tile (""), 1, 0);
+        grid.attach (initials_tile (ContactPhotos.INITIALS_PREFIX + shifted (base_color, 5).to_string ()), 2, 0);
+        grid.attach (initials_tile (ContactPhotos.INITIALS_PREFIX + shifted (base_color, 9).to_string ()), 3, 0);
+        for (int i = 0; i < ContactPhotos.STOCK.length; i++)
+            grid.attach (stock_tile (ContactPhotos.STOCK[i]), i % 4, 1 + i / 4);
 
         var close_button = new Gtk.Button.with_label (_("Close")) {
             valign = Gtk.Align.CENTER,
@@ -118,52 +213,62 @@ public class Mail.AvatarChooser : Adw.Dialog {
         header.pack_start (close_button);
         header.pack_end (this.use_button);
         var view = new Adw.ToolbarView () {
-            content = new Gtk.ScrolledWindow () {
-                child = host,
-                hscrollbar_policy = Gtk.PolicyType.NEVER,
-                vexpand = true,
-            },
+            content = grid,
         };
         view.add_top_bar (header);
         child = view;
     }
 
-    private void mark (Gtk.Button button) {
+    private static int shifted (int color, int by) {
+        return (color - 1 + by) % ContactPhotos.COLORS + 1;
+    }
+
+    private void mark (Gtk.Button button, string photo) {
         if (this.marked != null)
             this.marked.remove_css_class ("contact-face-on");
         this.marked = button;
+        this.choice = photo;
+        this.chosen = true;
         button.add_css_class ("contact-face-on");
         this.use_button.sensitive = true;
     }
 
     private void confirm () {
-        if (this.choice == Pick.INITIALS) {
-            selected ("");
-            close ();
+        if (!this.chosen)
             return;
+        selected (this.choice);
+        close ();
+    }
+
+    /* The picture in use starts marked; Select waits for a new pick. */
+    private Gtk.Button choice_tile (Gtk.Widget child, string photo, string tooltip) {
+        var button = tile_button (child);
+        button.tooltip_text = tooltip;
+        if (photo == this.choice && this.marked == null) {
+            this.marked = button;
+            button.add_css_class ("contact-face-on");
         }
-        if (this.choice != Pick.STOCK || this.stock_path.length == 0)
-            return;
-        try {
-            var pixbuf = new Gdk.Pixbuf.from_file (this.stock_path);
-            var saved = ContactPhotos.store (limit_size (pixbuf, 512));
-            if (saved == null)
-                return;
-            selected (saved);
-            close ();
-        } catch (Error e) {
-            warning ("Stock picture: %s", e.message);
-        }
+        button.clicked.connect (() => mark (button, photo));
+        /* A double click picks and closes. */
+        var twice = new Gtk.GestureClick ();
+        twice.pressed.connect ((n) => {
+            if (n == 2) {
+                mark (button, photo);
+                confirm ();
+            }
+        });
+        button.add_controller (twice);
+        return button;
     }
 
     private Gtk.Widget file_tile () {
         var icon = new Gtk.Image.from_icon_name (Utils.icon ("folder-symbolic")) {
-            pixel_size = 28,
+            pixel_size = 24,
         };
         var label = new Gtk.Label (_("Choose file…")) {
             wrap = true,
             justify = Gtk.Justification.CENTER,
-            max_width_chars = 12,
+            max_width_chars = 10,
         };
         label.add_css_class ("caption");
         var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 4) {
@@ -173,48 +278,29 @@ public class Mail.AvatarChooser : Adw.Dialog {
         box.append (icon);
         box.append (label);
         var button = tile_button (box);
+        button.add_css_class ("contact-face-file");
         button.clicked.connect (() => choose_file.begin ());
         return button;
     }
 
-    private Gtk.Widget initials_tile () {
-        var avatar = new Adw.Avatar (64, "", true);
-        ContactPhotos.paint (avatar, this.display_name, "");
-        var button = tile_button (avatar);
-        button.tooltip_text = _("Use initials");
-        button.clicked.connect (() => {
-            this.choice = Pick.INITIALS;
-            this.stock_path = "";
-            mark (button);
-        });
-        return button;
+    private Gtk.Widget initials_tile (string photo) {
+        var avatar = new Adw.Avatar (72, "", true);
+        ContactPhotos.paint (avatar, this.display_name, photo);
+        return choice_tile (avatar, photo, photo.length == 0 ? _("Use initials") : _("Initials in another colour"));
     }
 
-    private Gtk.Widget face_tile (string path) {
-        Gdk.Texture texture;
-        try {
-            texture = Gdk.Texture.from_filename (path);
-        } catch (Error e) {
-            return new Gtk.Box (Gtk.Orientation.HORIZONTAL, 0);
-        }
-        var avatar = new Adw.Avatar (64, "", false) {
-            custom_image = texture,
-        };
-        var button = tile_button (avatar);
-        button.tooltip_text = Path.get_basename (path);
-        button.clicked.connect (() => {
-            this.choice = Pick.STOCK;
-            this.stock_path = path;
-            mark (button);
-        });
-        return button;
+    private Gtk.Widget stock_tile (string id) {
+        var photo = ContactPhotos.STOCK_PREFIX + id;
+        var avatar = new Adw.Avatar (72, "", false);
+        avatar.custom_image = ContactPhotos.paintable (avatar, "", photo);
+        return choice_tile (avatar, photo, ContactPhotos.stock_title (id));
     }
 
     private static Gtk.Button tile_button (Gtk.Widget child) {
         var button = new Gtk.Button () {
             child = child,
-            width_request = 96,
-            height_request = 96,
+            width_request = 92,
+            height_request = 92,
             hexpand = false,
             vexpand = false,
             halign = Gtk.Align.CENTER,
@@ -293,59 +379,6 @@ public class Mail.AvatarChooser : Adw.Dialog {
         int width = int.max (1, (int) (src.width * scale + 0.5));
         int height = int.max (1, (int) (src.height * scale + 0.5));
         return src.scale_simple (width, height, Gdk.InterpType.BILINEAR);
-    }
-
-    private static string[] stock_faces () {
-        var found = new GenericArray<string> ();
-        var seen = new HashTable<string, uint8> (str_hash, str_equal);
-        /* Native installs read /usr. The Flatpak ships without host-os, so
-         * /run/host stays empty unless the user grants it with
-         * `flatpak override --filesystem=host-os:ro`. */
-        string[] dirs = {
-            "/usr/share/plasma/avatars",
-            "/run/host/usr/share/plasma/avatars",
-            "/usr/share/plasma/avatars/photos",
-            "/run/host/usr/share/plasma/avatars/photos",
-            "/usr/share/gnome-control-center/pixmaps/faces",
-            "/run/host/usr/share/gnome-control-center/pixmaps/faces",
-            "/usr/share/pixmaps/faces",
-            "/run/host/usr/share/pixmaps/faces",
-        };
-        foreach (var dir in dirs) {
-            var batch = new GenericArray<string> ();
-            collect_images (dir, batch);
-            for (uint i = 0; i < batch.length; i++) {
-                var file_name = Path.get_basename (batch[i]);
-                if (seen.contains (file_name))
-                    continue;
-                seen.set (file_name, 1);
-                found.add (batch[i]);
-            }
-        }
-        string[] paths = new string[found.length];
-        for (uint i = 0; i < found.length; i++)
-            paths[i] = found[i];
-        return paths;
-    }
-
-    private static void collect_images (string dir_path, GenericArray<string> into) {
-        if (!FileUtils.test (dir_path, FileTest.IS_DIR))
-            return;
-        var names = new GenericArray<string> ();
-        try {
-            var dir = Dir.open (dir_path);
-            string? name = null;
-            while ((name = dir.read_name ()) != null) {
-                var lower = name.down ();
-                if (lower.has_suffix (".png") || lower.has_suffix (".jpg") || lower.has_suffix (".jpeg"))
-                    names.add (name);
-            }
-        } catch (Error e) {
-            return;
-        }
-        names.sort ((a, b) => a.collate (b));
-        for (uint i = 0; i < names.length; i++)
-            into.add (Path.build_filename (dir_path, names[i]));
     }
 }
 

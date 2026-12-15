@@ -1,0 +1,7 @@
+<!-- Letter contact avatar, drawn for Letter (same licence as Letter). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f78773"/><stop offset="1" stop-color="#e62d42"/></linearGradient><clipPath id="c"><circle cx="128" cy="128" r="128"/></clipPath></defs><circle cx="128" cy="128" r="128" fill="url(#g)"/><g clip-path="url(#c)">
+<circle cx="66" cy="86" r="40" fill="#b9b4c4"/><circle cx="190" cy="86" r="40" fill="#b9b4c4"/>
+<circle cx="66" cy="86" r="26" fill="#ffc2d1"/><circle cx="190" cy="86" r="26" fill="#ffc2d1"/>
+<ellipse cx="128" cy="154" rx="70" ry="66" fill="#cfcad9"/><ellipse cx="102" cy="146" rx="9" ry="10.3" fill="#2b2b33"/><ellipse cx="154" cy="146" rx="9" ry="10.3" fill="#2b2b33"/><circle cx="105" cy="142" r="3.1" fill="#fff"/><circle cx="157" cy="142" r="3.1" fill="#fff"/>
+<circle cx="128" cy="174" r="9" fill="#ff7a8a"/><path d="M121 184 q3.5 5.6000000000000005 7 0 q3.5 5.6000000000000005 7 0" fill="none" stroke="#2b2b33" stroke-width="4" stroke-linecap="round"/><circle cx="82" cy="178" r="11" fill="#ff8fa3" opacity=".45"/><circle cx="174" cy="178" r="11" fill="#ff8fa3" opacity=".45"/>
+<path d="M86 176 l-40 -8 M86 184 l-40 6 M170 176 l40 -8 M170 184 l40 6" stroke="#8a8596" stroke-width="3" stroke-linecap="round"/></g></svg>

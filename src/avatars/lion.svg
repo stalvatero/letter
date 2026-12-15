@@ -1,0 +1,8 @@
+<!-- Letter contact avatar, drawn for Letter (same licence as Letter). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffa95a"/><stop offset="1" stop-color="#ed5b00"/></linearGradient><clipPath id="c"><circle cx="128" cy="128" r="128"/></clipPath></defs><circle cx="128" cy="128" r="128" fill="url(#g)"/><g clip-path="url(#c)">
+<circle cx="128" cy="140" r="100" fill="#a9561e"/>
+<g fill="#a9561e"><circle cx="40" cy="120" r="26"/><circle cx="216" cy="120" r="26"/><circle cx="60" cy="60" r="26"/><circle cx="196" cy="60" r="26"/><circle cx="128" cy="40" r="26"/><circle cx="50" cy="190" r="26"/><circle cx="206" cy="190" r="26"/></g>
+<circle cx="78" cy="88" r="18" fill="#f2b84b"/><circle cx="178" cy="88" r="18" fill="#f2b84b"/>
+<ellipse cx="128" cy="148" rx="68" ry="64" fill="#f2b84b"/>
+<ellipse cx="128" cy="174" rx="30" ry="22" fill="#fff1d6"/><ellipse cx="102" cy="138" rx="9" ry="10.3" fill="#2b2b33"/><ellipse cx="154" cy="138" rx="9" ry="10.3" fill="#2b2b33"/><circle cx="105" cy="134" r="3.1" fill="#fff"/><circle cx="157" cy="134" r="3.1" fill="#fff"/>
+<path d="M118 160 h20 l-10 10z" fill="#6b3a1e"/><path d="M120 176 q4.0 6.4 8 0 q4.0 6.4 8 0" fill="none" stroke="#2b2b33" stroke-width="4" stroke-linecap="round"/><circle cx="82" cy="168" r="11" fill="#ff8fa3" opacity=".45"/><circle cx="174" cy="168" r="11" fill="#ff8fa3" opacity=".45"/></g></svg>

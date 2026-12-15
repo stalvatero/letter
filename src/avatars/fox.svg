@@ -1,0 +1,7 @@
+<!-- Letter contact avatar, drawn for Letter (same licence as Letter). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8de6b1"/><stop offset="1" stop-color="#29ae74"/></linearGradient><clipPath id="c"><circle cx="128" cy="128" r="128"/></clipPath></defs><circle cx="128" cy="128" r="128" fill="url(#g)"/><g clip-path="url(#c)">
+<path d="M54 128 L66 40 L118 96 Z" fill="#f26b21"/><path d="M202 128 L190 40 L138 96 Z" fill="#f26b21"/>
+<path d="M68 108 L74 62 L104 96 Z" fill="#3a2a24"/><path d="M188 108 L182 62 L152 96 Z" fill="#3a2a24"/>
+<path d="M44 130 Q60 80 128 82 Q196 80 212 130 Q196 196 128 220 Q60 196 44 130Z" fill="#f26b21"/>
+<path d="M44 130 Q90 146 128 220 Q60 196 44 130Z M212 130 Q166 146 128 220 Q196 196 212 130Z" fill="#fff6ee"/><ellipse cx="96" cy="140" rx="8" ry="9.2" fill="#2b2b33"/><ellipse cx="160" cy="140" rx="8" ry="9.2" fill="#2b2b33"/><circle cx="99" cy="136" r="2.8" fill="#fff"/><circle cx="163" cy="136" r="2.8" fill="#fff"/>
+<ellipse cx="128" cy="196" rx="11" ry="8" fill="#2b2b33"/></g></svg>

@@ -4,6 +4,18 @@
     <file preprocess="xml-stripblanks">window.ui</file>
     <file>style.css</file>
     <file alias="icons/app.svg">io.github.stalvatero.Letter.svg</file>
+    <file>avatars/cat.svg</file>
+    <file>avatars/dog.svg</file>
+    <file>avatars/fox.svg</file>
+    <file>avatars/bear.svg</file>
+    <file>avatars/panda.svg</file>
+    <file>avatars/rabbit.svg</file>
+    <file>avatars/owl.svg</file>
+    <file>avatars/penguin.svg</file>
+    <file>avatars/frog.svg</file>
+    <file>avatars/koala.svg</file>
+    <file>avatars/lion.svg</file>
+    <file>avatars/mouse.svg</file>
     <!-- Letter chrome (IconOven stroke). Names omit -symbolic — see Utils.icon(). -->
     <file alias="icons/scalable/actions/letter-application-x-addon-symbolic.svg">letter-application-x-addon-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-avatar-default-symbolic.svg">letter-avatar-default-symbolic.svg</file>
@@ -58,6 +70,7 @@
     <file alias="icons/scalable/actions/letter-help-about-symbolic.svg">letter-help-about-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-id-card-symbolic.svg">letter-id-card-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-tag-symbolic.svg">letter-tag-symbolic.svg</file>
+    <file alias="icons/scalable/actions/letter-edit-copy-symbolic.svg">letter-edit-copy-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-image-x-generic-symbolic.svg">letter-image-x-generic-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-insert-link-symbolic.svg">letter-insert-link-symbolic.svg</file>
     <file alias="icons/scalable/actions/letter-list-add-symbolic.svg">letter-list-add-symbolic.svg</file>
