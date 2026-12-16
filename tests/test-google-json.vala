@@ -96,10 +96,58 @@ void test_cancelled_and_untitled () {
     assert (e.reminder == -1);
 }
 
+void test_event_body () {
+    var f = new Json.Object ();
+    f.set_string_member ("title", "Pranzo");
+    var start = new DateTime.local (2026, 12, 18, 0, 0, 0);
+    f.set_int_member ("start", start.to_unix ());
+    f.set_int_member ("end", start.add_days (2).add_minutes (-1).to_unix ());
+    f.set_boolean_member ("all_day", true);
+    f.set_string_member ("notes", "\x1ehtml:<p>Ciao</p>");
+    f.set_string_member ("notes_plain", "Ciao");
+    f.set_string_member ("kind", "meal");
+    f.set_int_member ("reminder", 15);
+    f.set_string_member ("show_as", "free");
+    f.set_string_member ("attendees", """[{"name":"Ada","email":"ada@example.com","type":"optional","response":""}]""");
+    var b = LetterGoogle.Client.event_body (f, null);
+    assert (b.get_string_member ("summary") == "Pranzo");
+    assert (b.get_string_member ("description") == "Ciao");
+    assert (b.get_object_member ("start").get_string_member ("date") == "2026-12-18");
+    /* Two days: the end date is the day after the last one. */
+    assert (b.get_object_member ("end").get_string_member ("date") == "2026-12-20");
+    assert (b.get_string_member ("transparency") == "transparent");
+    var popup = b.get_object_member ("reminders").get_array_member ("overrides").get_object_element (0);
+    assert (popup.get_int_member ("minutes") == 15);
+    assert (b.get_object_member ("extendedProperties").get_object_member ("private").get_string_member ("letterKind") == "meal");
+    var guest = b.get_array_member ("attendees").get_object_element (0);
+    assert (guest.get_string_member ("email") == "ada@example.com");
+    assert (guest.get_boolean_member ("optional"));
+
+    /* Read back: the kind comes home. */
+    var e = LetterGoogle.Client.event_from_json (parse ("""{
+        "id": "k1", "summary": "Pranzo",
+        "start": {"date": "2026-12-18"}, "end": {"date": "2026-12-19"},
+        "extendedProperties": {"private": {"letterKind": "meal"}}
+    }"""), calendar ());
+    assert (e.kind == "meal");
+
+    /* Stop repeating, timed. */
+    var g = new Json.Object ();
+    g.set_string_member ("recurrence", "");
+    var t = new DateTime.local (2026, 12, 18, 9, 0, 0);
+    g.set_int_member ("start", t.to_unix ());
+    g.set_int_member ("end", t.add_hours (1).to_unix ());
+    g.set_boolean_member ("all_day", false);
+    var c = LetterGoogle.Client.event_body (g, null);
+    assert (c.get_array_member ("recurrence").get_length () == 0);
+    assert (c.get_object_member ("start").get_string_member ("dateTime").has_prefix ("2026-12-18T09:00:00"));
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/google/timed-meeting", test_timed_meeting);
     Test.add_func ("/google/all-day", test_all_day_default_reminder);
     Test.add_func ("/google/cancelled-untitled", test_cancelled_and_untitled);
+    Test.add_func ("/google/event-body", test_event_body);
     return Test.run ();
 }

@@ -187,6 +187,61 @@ void test_rfc2231_continuation () {
     assert (ImapMailBackend.mime_param_rfc2231 ("attachment; filename=\"a.pdf\"", "filename") == null);
 }
 
+/* Outlook's meeting request as Gmail delivers it: the calendar part sits
+ * in the alternative next to the text, base64, plus an .ics copy. */
+void test_meeting_request () {
+    var ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nPRODID:Microsoft Exchange Server 2010\r\nVERSION:2.0\r\n"
+        + "BEGIN:VEVENT\r\nUID:040000008200E00074C5B7101A82E008-example\r\nSUMMARY;LANGUAGE=it-IT:Riunione\r\n"
+        + "DTSTART:20261218T090000Z\r\nDTEND:20261218T100000Z\r\nLOCATION:Sala A\r\n"
+        + "ORGANIZER;CN=Ada:mailto:ada@example.com\r\n"
+        + "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=bob@example.com:mailto:bob@example.com\r\n"
+        + "END:VEVENT\r\nEND:VCALENDAR\r\n";
+    var raw = "From: Ada <ada@example.com>\r\nTo: bob@example.com\r\nSubject: Riunione\r\n"
+        + "Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n"
+        + "--m\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n"
+        + "--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nInformativa\r\n"
+        + "--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Informativa</p>\r\n"
+        + "--a\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n"
+        + "Content-Transfer-Encoding: base64\r\n\r\n"
+        + Base64.encode (ics.data) + "\r\n"
+        + "--a--\r\n"
+        + "--m\r\nContent-Type: application/ics; name=\"invite.ics\"\r\n"
+        + "Content-Disposition: attachment; filename=\"invite.ics\"\r\n"
+        + "Content-Transfer-Encoding: base64\r\n\r\n"
+        + Base64.encode (ics.data) + "\r\n"
+        + "--m--\r\n";
+    var c = ImapMailBackend.content_from_rfc822 ("4", raw);
+    assert (c.invitation != null);
+    assert (c.invitation.summary == "Riunione");
+    assert (c.invitation.uid == "040000008200E00074C5B7101A82E008-example");
+    assert (c.invitation.kind == Mail.InvitationKind.REQUEST);
+    assert (c.attachments.length == 0);
+    assert (c.html.contains ("Informativa"));
+
+
+    /* Answered in Letter's engine: the Google copy and the iTIP reply. */
+    var body = Mail.CalendarStore.google_import_body (c.invitation.ics, "bob@example.com", "accepted", "Europe/Rome");
+    assert (body != null);
+    assert (body.get_string_member ("iCalUID") == "040000008200E00074C5B7101A82E008-example");
+    assert (body.get_object_member ("start").get_string_member ("dateTime") == "2026-12-18T09:00:00Z");
+    assert (body.get_object_member ("organizer").get_string_member ("email") == "ada@example.com");
+    var me = body.get_array_member ("attendees").get_object_element (0);
+    assert (me.get_string_member ("email") == "bob@example.com");
+    assert (me.get_string_member ("responseStatus") == "accepted");
+    assert (Mail.CalendarStore.organizer_of (c.invitation.ics) == "ada@example.com");
+    var reply = Mail.CalendarStore.reply_ics (c.invitation.ics, "bob@example.com", "declined");
+    assert (reply != null && reply.contains ("METHOD:REPLY") && reply.contains ("PARTSTAT=DECLINED"));
+    assert (reply.contains ("UID:040000008200E00074C5B7101A82E008-example"));
+    var mail = LetterSmtp.MimeBuilder.build_imip_reply ("Bob", "bob@example.com", "ada@example.com",
+        "Rifiutato: Riunione", "Bob ha rifiutato questo invito.", reply);
+    var back = ImapMailBackend.content_from_rfc822 ("6", mail);
+    assert (back.invitation != null && back.invitation.kind == Mail.InvitationKind.REPLY);
+
+    var plain = ImapMailBackend.content_from_rfc822 ("5",
+        "From: ada@example.com\r\nSubject: x\r\nContent-Type: text/plain\r\n\r\nciao\r\n");
+    assert (plain.invitation == null);
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/mime/rfc2047", test_rfc2047);
@@ -200,5 +255,6 @@ int main (string[] args) {
     Test.add_func ("/mime/html-with-inline-image", test_html_with_inline_image);
     Test.add_func ("/mime/rfc2231-filename", test_rfc2231_filename);
     Test.add_func ("/mime/rfc2231-continuation", test_rfc2231_continuation);
+    Test.add_func ("/mime/meeting-request", test_meeting_request);
     return Test.run ();
 }

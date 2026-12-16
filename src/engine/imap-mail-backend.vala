@@ -2349,6 +2349,41 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         }
     }
 
+    /**
+     * One message already built, straight through the account's SMTP server
+     * (worker thread). Used for calendar answers: no Sent copy, no outbox.
+     */
+    public static void send_raw_sync (IdentityAccount id_acc, string from_addr,
+                                      GenericArray<string> recipients, string rfc822,
+                                      Cancellable? cancellable = null) throws Error {
+        var host = resolve_smtp_host (id_acc);
+        uint16 port = (uint16) (id_acc.smtp_port > 0 ? id_acc.smtp_port : 465);
+        var user = id_acc.username ?? id_acc.email;
+        string? password = null;
+        string? access = null;
+        if (id_acc.uses_oauth2 ()) {
+            access = IdentityOAuth.ensure_access_token_sync (id_acc);
+        } else {
+            password = IdentitySecrets.lookup_password (id_acc.id);
+            if (password == null || password.length == 0)
+                throw new IOError.NOT_FOUND (_("No password in libsecret for “%s”.").printf (id_acc.email));
+        }
+        var smtp = new LetterSmtp.Client ();
+        try {
+            smtp.connect_host (host, port, port == 587, cancellable);
+            smtp.ehlo (host, cancellable);
+            if (access != null)
+                smtp.auth_xoauth2 (user, access, cancellable);
+            else
+                smtp.auth_login (user, password, cancellable);
+            smtp.send_mail (from_addr, recipients, rfc822, cancellable);
+        } finally {
+            smtp.quit (null);
+            if (password != null)
+                Secret.password_wipe (password);
+        }
+    }
+
     private static string resolve_smtp_host (IdentityAccount acc) {
         if (acc.smtp_host != null && acc.smtp_host.strip ().length > 0)
             return acc.smtp_host.strip ();
@@ -4247,6 +4282,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         var attachments = new GenericArray<Attachment> ();
         var images = new GenericArray<InlineImage> ();
         walk_mime_tree (headers, body, ref plain, ref html, attachments, images, 0);
+        /* A meeting request: the bar with its details and the answers. */
+        var invitation = CalendarStore.parse (find_calendar_part (headers, body, 0));
 
         uint64 inline_token = 0;
         string display_html;
@@ -4261,6 +4298,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             rich = true;
         } else if (plain != null && plain.strip ().length > 0) {
             display_html = MessageContent.text_to_html (plain);
+        } else if (invitation != null) {
+            display_html = MessageContent.text_to_html (invitation.fallback_text ());
         } else {
             display_html = MessageContent.text_to_html (
                 _("This message has no readable content.")
@@ -4285,6 +4324,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             inline_images = images.length > 0 ? images : null,
             has_remote_images = Utils.html_has_remote_images (display_html),
             attachments = attachments,
+            invitation = invitation,
             message_id = header_value (headers, "message-id"),
             in_reply_to = header_value (headers, "in-reply-to"),
             references = header_value (headers, "references"),
@@ -4337,6 +4377,35 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         if (current != null && current == want)
             return value.str;
         return null;
+    }
+
+    /* The first iCalendar part (text/calendar, or an .ics file), decoded;
+     * null when the message carries none. */
+    private static string? find_calendar_part (string headers, string body, int depth) {
+        if (depth > 24)
+            return null;
+        var ct = header_value (headers, "content-type") ?? "text/plain";
+        var mime_type = mime_type_only (ct);
+        if (ct.down ().contains ("multipart/")) {
+            var boundary = mime_param (ct, "boundary");
+            if (boundary == null || boundary.length == 0)
+                return null;
+            var parts = split_mime_parts (body, boundary);
+            for (uint i = 0; i < parts.length; i++) {
+                string ph;
+                string pb;
+                split_headers_body (parts[i], out ph, out pb);
+                var found = find_calendar_part (ph, pb, depth + 1);
+                if (found != null)
+                    return found;
+            }
+            return null;
+        }
+        var filename = (mime_filename (headers, ct) ?? "").down ();
+        if (mime_type != "text/calendar" && mime_type != "application/ics" && !filename.has_suffix (".ics"))
+            return null;
+        var text = decode_part_text (headers, body, ct);
+        return text != null && text.contains ("BEGIN:VCALENDAR") ? text : null;
     }
 
     private static void walk_mime_tree (

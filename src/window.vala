@@ -969,7 +969,7 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             response = "declined";
             break;
         }
-        this.calendar_view.answer_invitation (account, invitation.graph_event_id, invitation.uid, response);
+        this.calendar_view.answer_invitation (account, invitation.graph_event_id, invitation.uid, response, invitation.ics);
         return true;
     }
 

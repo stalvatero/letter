@@ -166,7 +166,7 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     public EventEditor (CalendarView.EventItem? event, CalendarView owner, DateTime? slot = null) {
         this.owner = owner;
-        this.invited = event != null && !event.is_organizer && event.calendar_key.has_prefix ("graph|");
+        this.invited = event != null && !event.is_organizer && remote_key (event.calendar_key);
         this.read_only = event != null && (event.read_only || this.invited);
         this.choices = owner.writable_choices ();
 
@@ -1349,10 +1349,13 @@ internal class Mail.EventEditor : Adw.Dialog {
         this.calendar_section.label = section;
         this.calendar_section.visible = section.length > 0;
         this.calendar_dot.queue_draw ();
-        /* Invitations go through Outlook: Microsoft calendars only. */
+        /* Invitations go through Outlook or Google: server calendars only. */
         if (this.people_section != null)
-            this.people_section.visible = this.calendar_key.has_prefix ("graph|")
+            this.people_section.visible = remote_key (this.calendar_key)
                 && (this.is_organizer || this.attendees.length > 0);
+        /* Google keeps event files in Drive, out of Letter's reach. */
+        if (this.attach_button != null)
+            this.attach_button.visible = !this.calendar_key.has_prefix ("google|");
         sync_save_label ();
     }
 
@@ -1526,7 +1529,9 @@ internal class Mail.EventEditor : Adw.Dialog {
         }
         if (people.length == 0) {
             this.people_summary.label = this.is_organizer
-                ? _("Outlook emails the invitation to everyone you add here.")
+                ? (this.calendar_key.has_prefix ("google|")
+                    ? _("Google emails the invitation to everyone you add here.")
+                    : _("Outlook emails the invitation to everyone you add here."))
                 : "";
             this.people_summary.visible = this.people_summary.label.length > 0;
             return;
@@ -1734,7 +1739,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.save_button.label = _("OK");
             return;
         }
-        var inviting = this.invite_row != null && this.calendar_key.has_prefix ("graph|")
+        var inviting = this.invite_row != null && remote_key (this.calendar_key)
             && this.invite_row.recipients ().length > 0;
         this.save_button.label = inviting ? _("Send") : _("Save");
     }
@@ -1784,7 +1789,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             this.calendar_button.tooltip_text = _("A repeating event stays in its calendar");
         }
         /* Moving a meeting would invite everyone again to a new event. */
-        if (!this.is_new && this.original_key.has_prefix ("graph|") && this.original_attendees.length > 0) {
+        if (!this.is_new && remote_key (this.original_key) && this.original_attendees.length > 0) {
             this.calendar_button.sensitive = false;
             this.calendar_button.tooltip_text = _("A meeting stays in its calendar");
         }
@@ -1826,7 +1831,7 @@ internal class Mail.EventEditor : Adw.Dialog {
             yield collect_notes ();
         this.save_button.sensitive = true;
         this.event_title = text;
-        this.attendees = this.calendar_key.has_prefix ("graph|") ? collect_attendees () : "";
+        this.attendees = remote_key (this.calendar_key) ? collect_attendees () : "";
         this.place = this.place_entry.text.strip ();
         if (this.all_day) {
             /* Stored convention: first day 00:00 to last day 23:59. */
@@ -1854,10 +1859,15 @@ internal class Mail.EventEditor : Adw.Dialog {
 
     private delegate void ScopePicked (string scope);
 
+    /* Microsoft or Google: a calendar on a server, with guests. */
+    private static bool remote_key (string key) {
+        return key.has_prefix ("graph|") || key.has_prefix ("google|");
+    }
+
     /* Occurrence of a series: this one, or all of them? */
     /* Deleting a meeting you organise: Outlook writes to everyone invited. */
     private string cancel_notice () {
-        if (!this.is_organizer || !this.original_key.has_prefix ("graph|") || parse_attendees (this.original_attendees).length == 0)
+        if (!this.is_organizer || !remote_key (this.original_key) || parse_attendees (this.original_attendees).length == 0)
             return "";
         return "\n\n" + _("Everyone invited will get an email saying the event was cancelled.");
     }

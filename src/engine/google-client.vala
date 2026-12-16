@@ -2,9 +2,10 @@
  * Google Calendar API v3 (REST + JSON) for Letter's engine.
  *
  * The access token comes from GNOME Online Accounts: its Google client asks
- * for the calendar scope, and the Calendar API is enabled on it. Read side
- * only for now; events come back as LetterGraph.GraphEvent so the calendar
- * view keeps one event model for every provider.
+ * for the calendar scope, and the Calendar API is enabled on it. Events come
+ * back as LetterGraph.GraphEvent, and changes go out from the same fields
+ * the pending journal keeps for Microsoft, so the calendar view keeps one
+ * event model for every provider.
  *
  * Sync helpers for worker threads, same MainLoop + Soup pattern as Graph.
  */
@@ -21,6 +22,10 @@ public class LetterGoogle.Calendar : LetterGraph.GraphCalendar {
 
 public class LetterGoogle.Client : Object {
     private const string API = "https://www.googleapis.com/calendar/v3";
+    /* Letter's event kind, in the event's private extended properties. */
+    private const string KIND_KEY = "letterKind";
+    /* Same marker the Graph client puts in front of HTML notes. */
+    private const string HTML_NOTES = "\x1ehtml:";
 
     private Soup.Session session;
     private string access_token;
@@ -136,6 +141,13 @@ public class LetterGoogle.Client : Object {
             is_organizer = org.has_member ("self") && org.get_boolean_member ("self");
         }
 
+        var kind = "";
+        if (o.has_member ("extendedProperties") && o.get_member ("extendedProperties").get_node_type () == Json.NodeType.OBJECT) {
+            var props = o.get_object_member ("extendedProperties");
+            if (props.has_member ("private") && props.get_member ("private").get_node_type () == Json.NodeType.OBJECT)
+                kind = text (props.get_object_member ("private"), KIND_KEY);
+        }
+
         string my_response;
         var attendees = attendees_text (o, out my_response);
         var title = text (o, "summary").strip ();
@@ -148,6 +160,7 @@ public class LetterGoogle.Client : Object {
             all_day = all_day,
             location = text (o, "location").strip (),
             notes = plain_text (text (o, "description")),
+            kind = kind,
             reminder = reminder,
             show_as = text (o, "transparency") == "transparent" ? "free" : "busy",
             series_id = text (o, "recurringEventId"),
@@ -262,6 +275,309 @@ public class LetterGoogle.Client : Object {
         return address.length > 0 ? address : name;
     }
 
+    /* ---------- series ---------- */
+
+    /* The first event and rule of a series. The rule stays in Google's
+     * words ("RRULE:…" lines): Mail.Recurrence.from_rrule reads it. */
+    public LetterGraph.GraphSeries? get_series_sync (string calendar_id, string series_id,
+                                                    Cancellable? cancellable = null) throws Error {
+        var o = request_sync ("GET", event_url (calendar_id, series_id), null, cancellable);
+        if (o == null || !o.has_member ("recurrence") || o.get_member ("recurrence").get_node_type () != Json.NodeType.ARRAY)
+            return null;
+        var lines = new StringBuilder ();
+        foreach (var node in o.get_array_member ("recurrence").get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.VALUE)
+                continue;
+            if (lines.len > 0)
+                lines.append_c ('\n');
+            lines.append (node.get_string () ?? "");
+        }
+        bool all_day, end_all_day;
+        var start = clock (o, "start", out all_day);
+        var end = clock (o, "end", out end_all_day);
+        if (start == null || end == null)
+            return null;
+        if (all_day)
+            end = end.add_minutes (-1);
+        return new LetterGraph.GraphSeries () {
+            id = series_id,
+            recurrence = lines.str,
+            start_unix = start.to_unix (),
+            end_unix = end.to_unix (),
+            all_day = all_day,
+            ical_uid = text (o, "iCalUID"),
+        };
+    }
+
+    /* ---------- changes ---------- */
+
+    /**
+     * Creates (event_id null) or updates one event from the pending
+     * journal's fields; returns the event's id. Guests get Google's mail.
+     */
+    public string save_event_sync (string calendar_id, string? event_id, Json.Object fields,
+                                   Cancellable? cancellable = null) throws Error {
+        Json.Object? current = null;
+        /* A rule alone (a series cut short) must match the series' kind of
+         * start; changed guests keep the answers they gave. */
+        var needs_current = event_id != null
+            && ((fields.has_member ("recurrence") && !fields.has_member ("start"))
+                || fields.has_member ("attendees"));
+        if (needs_current)
+            current = request_sync ("GET", event_url (calendar_id, event_id), null, cancellable);
+        var body = event_body (fields, current);
+        var url = event_id == null
+            ? "%s/calendars/%s/events?sendUpdates=all".printf (API, Uri.escape_string (calendar_id, null, false))
+            : event_url (calendar_id, event_id) + "?sendUpdates=all";
+        var saved = request_sync (event_id == null ? "POST" : "PATCH", url, body, cancellable);
+        var id = saved != null ? text (saved, "id") : "";
+        return id.length > 0 ? id : (event_id ?? "");
+    }
+
+    public void delete_event_sync (string calendar_id, string event_id, Cancellable? cancellable = null) throws Error {
+        request_sync ("DELETE", event_url (calendar_id, event_id) + "?sendUpdates=all", null, cancellable);
+    }
+
+    /* The user's answer to an invitation: their own attendee entry changes,
+     * and Google tells the organiser. */
+    public void respond_sync (string calendar_id, string event_id, string response,
+                              Cancellable? cancellable = null, bool notify = true) throws Error {
+        var o = request_sync ("GET", event_url (calendar_id, event_id), null, cancellable);
+        if (o == null || !o.has_member ("attendees") || o.get_member ("attendees").get_node_type () != Json.NodeType.ARRAY)
+            throw new ApiError.HTTP ("Google event has no guests: HTTP 404 ");
+        var list = o.get_array_member ("attendees");
+        var found = false;
+        foreach (var node in list.get_elements ()) {
+            if (node.get_node_type () != Json.NodeType.OBJECT)
+                continue;
+            var a = node.get_object ();
+            if (a.has_member ("self") && a.get_boolean_member ("self")) {
+                a.set_string_member ("responseStatus", google_response (response));
+                found = true;
+            }
+        }
+        if (!found)
+            throw new ApiError.HTTP ("Not invited to this Google event: HTTP 404 ");
+        var body = new Json.Object ();
+        body.set_array_member ("attendees", list);
+        request_sync ("PATCH", event_url (calendar_id, event_id) + (notify ? "?sendUpdates=all" : "?sendUpdates=none"),
+            body, cancellable);
+    }
+
+    /* A mailed invitation put into a calendar as the copy Google keeps for
+     * guests (events.import): created, or updated when the UID is known.
+     * Google mails nobody. Returns the event's id. An invitation from an
+     * unknown sender comes in hidden until it is answered: import it
+     * unanswered, then answer (respond_sync) to show it. */
+    public string import_event_sync (string calendar_id, Json.Object body,
+                                     Cancellable? cancellable = null) throws Error {
+        var url = "%s/calendars/%s/events/import".printf (API, Uri.escape_string (calendar_id, null, false));
+        var saved = request_sync ("POST", url, body, cancellable);
+        return saved != null ? text (saved, "id") : "";
+    }
+
+    /* An invitation mailed to the user, found by its iCalendar UID in the
+     * main calendar. Null when Google has not put it there. */
+    public string? find_event_by_uid_sync (string uid, out string calendar_id,
+                                           Cancellable? cancellable = null) throws Error {
+        calendar_id = "primary";
+        var url = "%s/calendars/primary/events?iCalUID=%s".printf (API, Uri.escape_string (uid, null, false));
+        var obj = request_sync ("GET", url, null, cancellable);
+        if (obj == null)
+            return null;
+        foreach (var node in items (obj)) {
+            var id = text (node.get_object (), "id");
+            if (id.length > 0)
+                return id;
+        }
+        return null;
+    }
+
+    /* Calendar API words for Letter's (Graph's) answers. */
+    private static string google_response (string response) {
+        switch (response) {
+        case "accept":
+        case "accepted":
+            return "accepted";
+        case "decline":
+        case "declined":
+            return "declined";
+        case "tentativelyAccept":
+        case "tentativelyAccepted":
+        case "tentative":
+            return "tentative";
+        default:
+            return "needsAction";
+        }
+    }
+
+    /* The journal's fields (title, start, end, all_day, location, notes,
+     * kind, reminder, show_as, recurrence, attendees) as an event resource. */
+    internal static Json.Object event_body (Json.Object f, Json.Object? current) {
+        var body = new Json.Object ();
+        if (f.has_member ("title"))
+            body.set_string_member ("summary", f.get_string_member ("title"));
+        if (f.has_member ("location"))
+            body.set_string_member ("location", f.get_string_member ("location"));
+        if (f.has_member ("notes_plain"))
+            body.set_string_member ("description", f.get_string_member ("notes_plain"));
+        else if (f.has_member ("notes")) {
+            var notes = f.get_string_member ("notes");
+            body.set_string_member ("description",
+                notes.has_prefix (HTML_NOTES) ? plain_text (notes.substring (HTML_NOTES.length)) : notes);
+        }
+        var all_day = f.has_member ("all_day") && f.get_boolean_member ("all_day");
+        if (f.has_member ("start") && f.has_member ("end")) {
+            var start = new DateTime.from_unix_local (f.get_int_member ("start"));
+            var end = new DateTime.from_unix_local (f.get_int_member ("end"));
+            body.set_object_member ("start", when (start, all_day, false));
+            body.set_object_member ("end", when (end, all_day, true));
+        }
+        if (f.has_member ("kind")) {
+            var props = new Json.Object ();
+            var mine = new Json.Object ();
+            var kind = f.get_string_member ("kind");
+            if (kind.length > 0)
+                mine.set_string_member (KIND_KEY, kind);
+            else
+                mine.set_null_member (KIND_KEY);
+            props.set_object_member ("private", mine);
+            body.set_object_member ("extendedProperties", props);
+        }
+        if (f.has_member ("reminder")) {
+            var minutes = (int) f.get_int_member ("reminder");
+            var reminders = new Json.Object ();
+            reminders.set_boolean_member ("useDefault", false);
+            var overrides = new Json.Array ();
+            if (minutes >= 0) {
+                var popup = new Json.Object ();
+                popup.set_string_member ("method", "popup");
+                popup.set_int_member ("minutes", minutes);
+                overrides.add_object_element (popup);
+            }
+            reminders.set_array_member ("overrides", overrides);
+            body.set_object_member ("reminders", reminders);
+        }
+        if (f.has_member ("show_as"))
+            body.set_string_member ("transparency", f.get_string_member ("show_as") == "free" ? "transparent" : "opaque");
+        if (f.has_member ("recurrence")) {
+            var lines = new Json.Array ();
+            var wire = f.get_string_member ("recurrence");
+            if (wire.length > 0) {
+                var series_all_day = all_day;
+                DateTime? first = null;
+                if (f.has_member ("start"))
+                    first = new DateTime.from_unix_local (f.get_int_member ("start"));
+                else if (current != null) {
+                    first = clock (current, "start", out series_all_day);
+                }
+                Mail.Recurrence? rule = null;
+                try {
+                    var parser = new Json.Parser ();
+                    parser.load_from_data (wire);
+                    rule = Mail.Recurrence.from_graph (parser.get_root ());
+                } catch (Error e) {
+                    rule = null;
+                }
+                if (rule != null && rule.editable && first != null)
+                    lines.add_string_element (rule.to_rrule (first, series_all_day));
+            }
+            body.set_array_member ("recurrence", lines);
+        }
+        if (f.has_member ("attendees"))
+            body.set_array_member ("attendees", attendee_list (f.get_string_member ("attendees"), current));
+        return body;
+    }
+
+    /* All-day: a date, the end one past the last day. Timed: the instant,
+     * labelled with the local zone so a series keeps its wall-clock time. */
+    private static Json.Object when (DateTime t, bool all_day, bool is_end) {
+        var o = new Json.Object ();
+        if (all_day) {
+            var day = is_end ? t.add_minutes (1) : t;
+            o.set_string_member ("date", day.format ("%Y-%m-%d"));
+            /* PATCH from a timed event: clear the other form. */
+            o.set_null_member ("dateTime");
+            return o;
+        }
+        var zone = local_zone ();
+        if (zone.length > 0) {
+            o.set_string_member ("dateTime", t.format ("%Y-%m-%dT%H:%M:%S%:z"));
+            o.set_string_member ("timeZone", zone);
+        } else {
+            o.set_string_member ("dateTime", t.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ"));
+            o.set_string_member ("timeZone", "UTC");
+        }
+        o.set_null_member ("date");
+        return o;
+    }
+
+    /* The IANA name of the local zone, "" when the system does not say. */
+    internal static string local_zone () {
+        var id = new TimeZone.local ().get_identifier ();
+        if (id.index_of_char ('/') > 0 && !id.has_prefix ("/") && !id.has_prefix (":"))
+            return id;
+        try {
+            var target = FileUtils.read_link ("/etc/localtime");
+            var at = target.index_of ("zoneinfo/");
+            if (at >= 0)
+                return target.substring (at + 9);
+        } catch (Error e) {
+        }
+        return "";
+    }
+
+    /* Letter's compact guest list as Google attendees. Guests already on
+     * the event keep their answers. */
+    private static Json.Array attendee_list (string compact, Json.Object? current) {
+        var known = new HashTable<string, string> (str_hash, str_equal);
+        if (current != null && current.has_member ("attendees")
+            && current.get_member ("attendees").get_node_type () == Json.NodeType.ARRAY) {
+            foreach (var node in current.get_array_member ("attendees").get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var a = node.get_object ();
+                known.set (text (a, "email").down (), text (a, "responseStatus"));
+            }
+        }
+        var list = new Json.Array ();
+        if (compact.strip ().length == 0)
+            return list;
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_data (compact);
+            var root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.ARRAY)
+                return list;
+            foreach (var node in root.get_array ().get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var a = node.get_object ();
+                var email = text (a, "email").strip ();
+                if (email.length == 0)
+                    continue;
+                var entry = new Json.Object ();
+                entry.set_string_member ("email", email);
+                var name = text (a, "name").strip ();
+                if (name.length > 0)
+                    entry.set_string_member ("displayName", name);
+                if (text (a, "type") == "optional")
+                    entry.set_boolean_member ("optional", true);
+                var answer = known.get (email.down ());
+                if (answer != null && answer.length > 0)
+                    entry.set_string_member ("responseStatus", answer);
+                list.add_object_element (entry);
+            }
+        } catch (Error e) {
+        }
+        return list;
+    }
+
+    private static string event_url (string calendar_id, string event_id) {
+        return "%s/calendars/%s/events/%s".printf (API,
+            Uri.escape_string (calendar_id, null, false), Uri.escape_string (event_id, null, false));
+    }
+
     /* Descriptions may be HTML: keep the words, one line per paragraph. */
     internal static string plain_text (string raw) {
         if (raw.index_of_char ('<') < 0)
@@ -299,9 +615,24 @@ public class LetterGoogle.Client : Object {
     }
 
     private Json.Object get_json_sync (string url, Cancellable? cancellable) throws Error {
-        var msg = new Soup.Message ("GET", url);
+        var o = request_sync ("GET", url, null, cancellable);
+        if (o == null)
+            throw new ApiError.JSON ("Google response is not a JSON object");
+        return o;
+    }
+
+    /* One call; the answer's JSON object, null for an empty answer (204). */
+    private Json.Object? request_sync (string method, string url, Json.Object? body, Cancellable? cancellable) throws Error {
+        var msg = new Soup.Message (method, url);
         msg.request_headers.append ("Authorization", "Bearer " + this.access_token);
         msg.request_headers.append ("Accept", "application/json");
+        if (body != null) {
+            var node = new Json.Node (Json.NodeType.OBJECT);
+            node.set_object (body);
+            var generator = new Json.Generator ();
+            generator.set_root (node);
+            msg.set_request_body_from_bytes ("application/json", new Bytes (generator.to_data (null).data));
+        }
 
         Bytes? bytes = null;
         Error? err = null;
@@ -316,17 +647,18 @@ public class LetterGoogle.Client : Object {
         });
         loop.run ();
         if (err != null)
-            throw new ApiError.HTTP ("Google GET failed: %s".printf (err.message));
+            throw new ApiError.HTTP ("Google %s failed: %s".printf (method, err.message));
         if (bytes == null)
-            throw new ApiError.HTTP ("Google GET returned an empty body");
+            throw new ApiError.HTTP ("Google %s returned an empty body".printf (method));
         unowned uint8[] data = bytes.get_data ();
         if (msg.status_code < 200 || msg.status_code >= 300) {
             /* Soup bytes are not NUL-terminated: copy at most 300. */
             var cut = new StringBuilder ();
             cut.append_len ((string) data, data.length.clamp (0, 300));
-            var body = cut.str;
-            throw new ApiError.HTTP ("Google HTTP %u: %s".printf (msg.status_code, body.make_valid ()));
+            throw new ApiError.HTTP ("Google HTTP %u: %s".printf (msg.status_code, cut.str.make_valid ()));
         }
+        if (data.length == 0)
+            return null;
         var parser = new Json.Parser ();
         try {
             parser.load_from_data ((string) data, data.length);
@@ -335,7 +667,7 @@ public class LetterGoogle.Client : Object {
         }
         var root = parser.get_root ();
         if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
-            throw new ApiError.JSON ("Google response is not a JSON object");
+            return null;
         return root.get_object ();
     }
 }

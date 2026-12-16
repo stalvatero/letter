@@ -179,7 +179,7 @@ public class Mail.CalendarView : Adw.Bin {
     private Gtk.Calendar mini;
     private Gtk.ListBox calendars_list;
     private Gtk.Box timeline;
-    private Gtk.SearchEntry search;
+    private ContactsSearchField search;
     private Span span = Span.WEEK;
     internal DateTime shown_day;
     /* Microsoft months already read: "account|YYYY-MM" → when (unix).
@@ -288,11 +288,13 @@ public class Mail.CalendarView : Adw.Bin {
         };
         this.title_label.add_css_class ("calendar-range-title");
 
-        this.search = new Gtk.SearchEntry () {
-            placeholder_text = _("Search events"),
-            hexpand = true,
+        this.search = new ContactsSearchField () {
+            placeholder = _("Search events"),
         };
-        this.search.search_changed.connect (rebuild_timeline);
+        this.search.changed.connect (rebuild_timeline);
+        this.search.stopped.connect (() => {
+            this.search_toggle.active = false;
+        });
         this.search_bar = new Gtk.SearchBar () {
             child = this.search,
             key_capture_widget = this,
@@ -311,7 +313,7 @@ public class Mail.CalendarView : Adw.Bin {
             if (this.search_toggle.active)
                 this.search.grab_focus ();
             else if (this.search.text.length > 0)
-                this.search.text = "";
+                this.search.clear ();
         });
 
         var new_icon = new Gtk.Image.from_icon_name (Utils.icon ("calendar-plus-symbolic"));
@@ -2190,10 +2192,11 @@ public class Mail.CalendarView : Adw.Bin {
 
     /* Changes still on their way to Microsoft look a little faded. */
     private void mark_unsynced (Gtk.Widget widget, EventItem event) {
-        if (!event.calendar_key.has_prefix ("graph|") || !is_unsynced (event))
+        if (!is_remote_key (event.calendar_key) || !is_unsynced (event))
             return;
         widget.add_css_class ("calendar-unsynced");
-        widget.tooltip_text = _("Not sent to Microsoft yet");
+        widget.tooltip_text = event.calendar_key.has_prefix ("google|")
+            ? _("Not sent to Google yet") : _("Not sent to Microsoft yet");
     }
 
     /* The event's kind icon in front of its title; the title alone when
@@ -2314,7 +2317,7 @@ public class Mail.CalendarView : Adw.Bin {
     /* The mailbox owner's own calendars (local ones included): shared and
      * colleagues' calendars never make the owner busy. */
     internal bool is_own_calendar (string key) {
-        if (!key.has_prefix ("graph|"))
+        if (!is_remote_key (key))
             return true;
         for (uint i = 0; i < this.remote_calendars.length; i++) {
             if (this.remote_calendars[i].key == key)
@@ -2394,7 +2397,7 @@ public class Mail.CalendarView : Adw.Bin {
         var previous = editor.original_key;
         if (key.has_prefix ("local:")) {
             write_local_event (editor, key);
-            if (previous.has_prefix ("graph|") && previous != key) {
+            if (is_remote_key (previous) && previous != key) {
                 queue_remote_delete (previous, editor.event_id);
                 drop_remote_event (previous, editor.event_id);
             }
@@ -2405,7 +2408,7 @@ public class Mail.CalendarView : Adw.Bin {
             return;
         }
         string account_id, calendar_id;
-        if (!split_graph_key (key, out account_id, out calendar_id))
+        if (!split_remote_key (key, out account_id, out calendar_id))
             return;
         var same = previous == key && editor.event_id.length > 0;
         var id = same ? editor.event_id : PimJournal.new_pending_id ();
@@ -2417,10 +2420,13 @@ public class Mail.CalendarView : Adw.Bin {
         fields.set_string_member ("location", editor.place);
         /* Notes go only when edited (or for a new event). An event moving
          * between Microsoft calendars takes its full body and files along. */
-        var moving_remote = previous.has_prefix ("graph|") && previous != key && editor.event_id.length > 0;
-        if (editor.notes_changed || (!same && !moving_remote))
+        var moving_remote = is_remote_key (previous) && previous != key && editor.event_id.length > 0;
+        /* Google events carry their whole notes in Letter's copy: they go
+         * along as they are. Files stay with Microsoft. */
+        var copy_body = moving_remote && previous.has_prefix ("graph|") && key.has_prefix ("graph|");
+        if (editor.notes_changed || (!same && !copy_body))
             put_notes (fields, editor);
-        if (moving_remote) {
+        if (copy_body) {
             fields.set_string_member ("copy_from", editor.event_id);
             if (editor.removed_file_ids.length > 0)
                 fields.set_string_member ("skip_files", string.joinv (",", editor.removed_file_ids));
@@ -2442,7 +2448,7 @@ public class Mail.CalendarView : Adw.Bin {
         journal ().enqueue_upsert ("calendar", account_id, calendar_id, id, fields);
         if (previous.has_prefix ("local:"))
             remove_local_event (previous, editor.event_id);
-        else if (previous.has_prefix ("graph|") && previous != key && editor.event_id.length > 0) {
+        else if (is_remote_key (previous) && previous != key && editor.event_id.length > 0) {
             queue_remote_delete (previous, editor.event_id);
             drop_remote_event (previous, editor.event_id);
         }
@@ -2488,7 +2494,7 @@ public class Mail.CalendarView : Adw.Bin {
             schedule_flush ();
             return;
         }
-        if (editor.original_key.has_prefix ("graph|")) {
+        if (is_remote_key (editor.original_key)) {
             queue_remote_delete (editor.original_key, editor.event_id);
             drop_remote_event (editor.original_key, editor.event_id);
             rebuild_timeline ();
@@ -2513,13 +2519,13 @@ public class Mail.CalendarView : Adw.Bin {
         if (ident == null)
             return false;
         var kind = (ident.kind ?? "").down ();
-        return kind == "microsoft" || kind == "ms365";
+        return kind == "microsoft" || kind == "ms365" || google_calendar_account (account);
     }
 
     /* By Outlook's event id (meeting mail read through Graph) or else by
      * the iCalendar UID. */
     private EventItem? invited_event (Account account, string event_id, string uid) {
-        var prefix = "graph|%s|".printf (account.source_uid ?? account.uid);
+        var prefix = provider_prefix (account.source_uid ?? account.uid);
         for (uint pass = 0; pass < 2; pass++) {
             for (uint i = 0; i < this.remote_events.length; i++) {
                 var event = this.remote_events[i];
@@ -2556,10 +2562,30 @@ public class Mail.CalendarView : Adw.Bin {
         return event != null ? event.my_response : "";
     }
 
-    /* Answer from the mail: through the journal, like the editor does. */
-    public void answer_invitation (Account account, string event_id, string uid, string response) {
+    /* Answer from the mail: through the journal, like the editor does.
+     * Gmail: the invitation goes into Google Calendar as it was mailed (it
+     * may not be there yet) and Letter mails the answer to the organiser,
+     * as calendar programs do. */
+    public void answer_invitation (Account account, string event_id, string uid, string response, string ics = "") {
         var account_id = account.source_uid ?? account.uid;
         var event = invited_event (account, event_id, uid);
+        var ident = identity_for (account);
+        if (ics.length > 0 && ident != null && google_calendar_account (account)) {
+            string acc = "", calendar_id = "primary";
+            if (event != null)
+                split_remote_key (event.calendar_key, out acc, out calendar_id);
+            var fields = new Json.Object ();
+            fields.set_string_member ("response", response);
+            fields.set_string_member ("ics", ics);
+            fields.set_string_member ("me", (ident.email ?? account.email ?? "").down ());
+            fields.set_string_member ("name", ident.effective_sender_name ());
+            journal ().enqueue_upsert (RESPOND_DOMAIN, account_id, calendar_id, UID_TARGET + uid, fields);
+            if (event != null)
+                apply_answer (event.calendar_key, event.series_id.length > 0 ? event.series_id : event.id, response);
+            else
+                schedule_flush ();
+            return;
+        }
         if (event == null) {
             var fields = new Json.Object ();
             fields.set_string_member ("response", response);
@@ -2569,7 +2595,7 @@ public class Mail.CalendarView : Adw.Bin {
             return;
         }
         string acc, calendar_id;
-        if (!split_graph_key (event.calendar_key, out acc, out calendar_id))
+        if (!split_remote_key (event.calendar_key, out acc, out calendar_id))
             return;
         /* The mail names the series or one occurrence; the editor answers
          * the series. Keep what the mail meant. */
@@ -2598,7 +2624,7 @@ public class Mail.CalendarView : Adw.Bin {
      * answered as a whole. */
     internal void respond_editor (EventEditor editor, string response) {
         string account_id, calendar_id;
-        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+        if (!split_remote_key (editor.original_key, out account_id, out calendar_id))
             return;
         var target = editor.series_id.length > 0 ? editor.series_id : editor.event_id;
         var fields = new Json.Object ();
@@ -2671,7 +2697,7 @@ public class Mail.CalendarView : Adw.Bin {
     /* A Microsoft series Letter can end early: its rule is known and this
      * is not its first event. */
     private static bool can_split_remote (EventEditor editor) {
-        return editor.original_key.has_prefix ("graph|") && editor.original_recurrence != null
+        return is_remote_key (editor.original_key) && editor.original_recurrence != null
             && editor.original_recurrence.editable && editor.series_start > 0
             && !series_head (editor, editor.series_start);
     }
@@ -2716,7 +2742,7 @@ public class Mail.CalendarView : Adw.Bin {
 
     private void split_remote_series (EventEditor editor) {
         string account_id, calendar_id;
-        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+        if (!split_remote_key (editor.original_key, out account_id, out calendar_id))
             return;
         var cut = editor.original_recurrence.copy ();
         cut.until = day_before (editor.occurrence_start);
@@ -2729,8 +2755,9 @@ public class Mail.CalendarView : Adw.Bin {
         fields.set_int_member ("end", editor.ends.to_unix ());
         fields.set_boolean_member ("all_day", editor.all_day);
         fields.set_string_member ("location", editor.place);
-        /* The new series keeps the old one's body and files unless edited. */
-        if (editor.notes_changed)
+        /* The new series keeps the old one's body and files unless edited
+         * (Google's notes are all in Letter's copy already). */
+        if (editor.notes_changed || editor.original_key.has_prefix ("google|"))
             put_notes (fields, editor);
         else
             fields.set_string_member ("copy_from", editor.series_id);
@@ -2770,7 +2797,7 @@ public class Mail.CalendarView : Adw.Bin {
     /* A new rule for the Microsoft series (here: an earlier end). */
     private void enqueue_series_rule (EventEditor editor, Recurrence rule) {
         string account_id, calendar_id;
-        if (!split_graph_key (editor.original_key, out account_id, out calendar_id))
+        if (!split_remote_key (editor.original_key, out account_id, out calendar_id))
             return;
         var fields = new Json.Object ();
         fields.set_boolean_member ("series", true);
@@ -2826,7 +2853,7 @@ public class Mail.CalendarView : Adw.Bin {
             return;
         }
         string account_id, calendar_id;
-        if (!split_graph_key (key, out account_id, out calendar_id))
+        if (!split_remote_key (key, out account_id, out calendar_id))
             return;
         var fields = new Json.Object ();
         fields.set_boolean_member ("series", true);
@@ -2888,7 +2915,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (event_id.length == 0)
             return;
         string account_id, calendar_id;
-        if (!split_graph_key (key, out account_id, out calendar_id))
+        if (!split_remote_key (key, out account_id, out calendar_id))
             return;
         journal ().enqueue_delete ("calendar", account_id, calendar_id, event_id);
     }
@@ -3179,7 +3206,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (PimJournal.is_pending_id (event.id))
             return true;
         string account_id, calendar_id;
-        if (!split_graph_key (event.calendar_key, out account_id, out calendar_id))
+        if (!split_remote_key (event.calendar_key, out account_id, out calendar_id))
             return false;
         return journal ().has_item ("calendar", account_id, event.id)
             || (event.series_id.length > 0 && journal ().has_item ("calendar", account_id, event.series_id));
@@ -3205,6 +3232,7 @@ public class Mail.CalendarView : Adw.Bin {
         this.flushing = true;
         var pending = journal ();
         var refused = new GenericArray<string> ();
+        var refused_google = false;
         /* Series changes: Outlook decides the occurrences, so ask again. */
         var reshaped = false;
         while (this.alive) {
@@ -3255,7 +3283,8 @@ public class Mail.CalendarView : Adw.Bin {
                 op.fields.set_string_member ("skip_files", skip);
             }
             if (err == null) {
-                reshaped = reshaped || op.action == "delete" || op.fields.has_member ("recurrence") || op.fields.has_member ("series");
+                reshaped = reshaped || op.action == "delete" || op.fields.has_member ("recurrence")
+                    || op.fields.has_member ("series") || op.fields.has_member ("ics");
                 pending.done (op);
                 continue;
             }
@@ -3266,13 +3295,15 @@ public class Mail.CalendarView : Adw.Bin {
             }
             if (op.domain == RESPOND_DOMAIN && status == 404) {
                 pending.done (op);
-                (get_root () as Window)?.show_toast (
-                    _("This invitation is not in your Outlook calendar, so the answer was not sent."));
+                (get_root () as Window)?.show_toast (ident.uses_goa ()
+                    ? _("This invitation is not in your Google calendar, so the answer was not sent.")
+                    : _("This invitation is not in your Outlook calendar, so the answer was not sent."));
                 continue;
             }
             if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
                 warning ("Calendar change refused (%u): %s", status, err.message);
                 refused.add (op.fields.has_member ("title") ? op.fields.get_string_member ("title") : "");
+                refused_google = refused_google || ident.uses_goa ();
                 if (op.is_create)
                     drop_remote_event_by_id (op.account_id, op.item_id);
                 pending.done (op);
@@ -3284,7 +3315,11 @@ public class Mail.CalendarView : Adw.Bin {
         this.flushing = false;
         if (refused.length > 0 && this.alive) {
             var window = get_root () as Window;
-            if (refused.length == 1 && refused[0].length > 0)
+            if (refused_google && refused.length == 1 && refused[0].length > 0)
+                window?.show_toast (_("Google refused the change to “%s”; its calendar copy is shown again.").printf (refused[0]));
+            else if (refused_google)
+                window?.show_toast (_("Google refused some calendar changes; its copy is shown again."));
+            else if (refused.length == 1 && refused[0].length > 0)
                 window?.show_toast (_("Microsoft refused the change to “%s”; its calendar copy is shown again.").printf (refused[0]));
             else
                 window?.show_toast (_("Microsoft refused some calendar changes; its copy is shown again."));
@@ -3306,6 +3341,10 @@ public class Mail.CalendarView : Adw.Bin {
 
     /* Runs on a worker thread. */
     private static void push_op (IdentityAccount ident, PimOp op, PushProgress progress) throws Error {
+        if (ident.uses_goa ()) {
+            push_google_op (ident, op, progress);
+            return;
+        }
         var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
         var client = new LetterGraph.Client (token);
         if (op.domain == RESPOND_DOMAIN) {
@@ -3374,6 +3413,85 @@ public class Mail.CalendarView : Adw.Bin {
         send_files (client, saved, f, source, progress);
         if (invite_later)
             client.set_event_attendees_sync (saved, attendees, null);
+    }
+
+    /* Runs on a worker thread. Google keeps no files here: file members
+     * are let go, and the notes travel in the fields. */
+    private static void push_google_op (IdentityAccount ident, PimOp op, PushProgress progress) throws Error {
+        var client = new LetterGoogle.Client (IdentityOAuth.ensure_access_token_sync (ident));
+        if (op.domain == RESPOND_DOMAIN && op.fields.has_member ("ics")) {
+            answer_google_mail (client, ident, op);
+            return;
+        }
+        if (op.domain == RESPOND_DOMAIN) {
+            var calendar_id = op.container_id.length > 0 ? op.container_id : "primary";
+            var target = op.item_id;
+            if (target.has_prefix (UID_TARGET)) {
+                target = client.find_event_by_uid_sync (target.substring (UID_TARGET.length), out calendar_id, null);
+                if (target == null)
+                    throw new IOError.NOT_FOUND ("Invitation not in the calendar: HTTP 404 ");
+            }
+            client.respond_sync (calendar_id, target, op.fields.get_string_member ("response"), null);
+            return;
+        }
+        if (op.action == "delete") {
+            client.delete_event_sync (op.container_id, op.item_id, null);
+            return;
+        }
+        var saved = client.save_event_sync (op.container_id, op.is_create ? null : op.item_id, op.fields, null);
+        foreach (var member in op.fields.get_members ()) {
+            if (member.has_prefix (FILE_MEMBER) || member.has_prefix (DROP_MEMBER))
+                progress.sent += member;
+        }
+        if (op.is_create)
+            progress.created = saved;
+    }
+
+    /* A Gmail invitation answered from the mail (worker thread): the event
+     * goes into the calendar with the answer, then the organiser gets the
+     * iTIP reply. A failed mail retries both; the calendar step repeats
+     * harmlessly. */
+    private static void answer_google_mail (LetterGoogle.Client client, IdentityAccount ident, PimOp op) throws Error {
+        var f = op.fields;
+        var ics = f.get_string_member ("ics");
+        var response = f.get_string_member ("response");
+        var me = f.has_member ("me") ? f.get_string_member ("me") : (ident.email ?? "");
+        /* Unanswered first: Google hides an invitation from an unknown
+         * sender until the answer changes, and the change shows it. */
+        var body = CalendarStore.google_import_body (ics, me, "", LetterGoogle.Client.local_zone ());
+        if (body == null)
+            throw new IOError.INVALID_ARGUMENT ("Unreadable invitation: HTTP 400 ");
+        var calendar_id = op.container_id.length > 0 ? op.container_id : "primary";
+        var event_id = client.import_event_sync (calendar_id, body, null);
+        if (event_id.length > 0)
+            client.respond_sync (calendar_id, event_id, response, null, false);
+
+        var organizer = CalendarStore.organizer_of (ics);
+        var reply = CalendarStore.reply_ics (ics, me, response);
+        if (organizer.length == 0 || organizer == me || reply == null)
+            return;
+        var summary = body.get_string_member ("summary");
+        var name = f.has_member ("name") ? f.get_string_member ("name") : "";
+        var who = name.length > 0 ? name : me;
+        string subject, plain;
+        switch (response) {
+        case "accepted":
+            subject = _("Accepted: %s").printf (summary);
+            plain = _("%s has accepted this invitation.").printf (who);
+            break;
+        case "tentativelyAccepted":
+            subject = _("Tentative: %s").printf (summary);
+            plain = _("%s might attend.").printf (who);
+            break;
+        default:
+            subject = _("Declined: %s").printf (summary);
+            plain = _("%s has declined this invitation.").printf (who);
+            break;
+        }
+        var rfc822 = LetterSmtp.MimeBuilder.build_imip_reply (name, me, organizer, subject, plain, reply);
+        var recipients = new GenericArray<string> ();
+        recipients.add (organizer);
+        ImapMailBackend.send_raw_sync (ident, me, recipients, rfc822, null);
     }
 
     /* Op members for an event's files: "file:<key>" to add, "drop:<id>" to remove. */
@@ -3449,7 +3567,7 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void rekey_remote_event (string account_id, string old_id, string new_id) {
-        var prefix = "graph|%s|".printf (account_id);
+        var prefix = provider_prefix (account_id);
         /* A refresh during the create may already have brought the server
          * copy: then the placeholder just goes. */
         for (uint i = 0; i < this.remote_events.length; i++) {
@@ -3469,7 +3587,7 @@ public class Mail.CalendarView : Adw.Bin {
     }
 
     private void drop_remote_event_by_id (string account_id, string id) {
-        var prefix = "graph|%s|".printf (account_id);
+        var prefix = provider_prefix (account_id);
         for (uint i = 0; i < this.remote_events.length; i++) {
             if (this.remote_events[i].id == id && this.remote_events[i].calendar_key.has_prefix (prefix)) {
                 this.remote_events.remove_index (i);
@@ -3485,7 +3603,7 @@ public class Mail.CalendarView : Adw.Bin {
         var pending = journal ();
         for (uint i = 0; i < pending.length; i++) {
             var op = pending.get_op (i);
-            var prefix = "graph|%s|".printf (op.account_id);
+            var prefix = provider_prefix (op.account_id);
             if (op.domain == RESPOND_DOMAIN) {
                 for (uint e = 0; e < events.length; e++) {
                     if ((events[e].id == op.item_id || events[e].series_id == op.item_id)
@@ -4074,6 +4192,16 @@ public class Mail.CalendarView : Adw.Bin {
         return split_graph_key (key, out account_id, out calendar_id);
     }
 
+    /* Calendar key prefix of an account's calendars. */
+    private string provider_prefix (string account_id) {
+        for (uint i = 0; i < this.accounts.length; i++) {
+            var account = this.accounts[i];
+            if ((account.source_uid ?? account.uid) == account_id)
+                return "%s|%s|".printf (account.backend_name == "letter-graph" ? "graph" : "google", account_id);
+        }
+        return "graph|%s|".printf (account_id);
+    }
+
     private static bool is_remote_key (string key) {
         return key.has_prefix ("graph|") || key.has_prefix ("google|");
     }
@@ -4135,7 +4263,7 @@ public class Mail.CalendarView : Adw.Bin {
                 var box = mailboxes[i];
                 if (box.provider == "google") {
                     read_google_range (box, start_iso, end_iso, remote_cals, remote_hits,
-                        hit_accounts, fetched_ids);
+                        series_hits, hit_accounts, fetched_ids);
                     continue;
                 }
                 try {
@@ -4242,11 +4370,16 @@ public class Mail.CalendarView : Adw.Bin {
                     item.ical_uid = series.ical_uid;
                 item.series_start = series.start_unix;
                 item.series_end = series.end_unix;
-                try {
-                    var parser = new Json.Parser ();
-                    parser.load_from_data (series.recurrence);
-                    item.recurrence = Recurrence.from_graph (parser.get_root ());
-                } catch (Error e) {
+                if (series.recurrence.has_prefix ("RRULE:") || series.recurrence.has_prefix ("EXDATE")
+                    || series.recurrence.has_prefix ("RDATE")) {
+                    item.recurrence = Recurrence.from_rrule (series.recurrence);
+                } else {
+                    try {
+                        var parser = new Json.Parser ();
+                        parser.load_from_data (series.recurrence);
+                        item.recurrence = Recurrence.from_graph (parser.get_root ());
+                    } catch (Error e) {
+                    }
                 }
             }
         }
@@ -4305,14 +4438,15 @@ public class Mail.CalendarView : Adw.Bin {
         }
     }
 
-    /* One Google account, on the worker thread: calendars and the events of
-     * [start_iso, end_iso). Read only until Letter writes to Google. */
+    /* One Google account, on the worker thread: calendars, the events of
+     * [start_iso, end_iso) and the series they belong to. */
     private static void read_google_range (
         RemoteMailbox box,
         string start_iso,
         string end_iso,
         GenericArray<RemoteCalendar> remote_cals,
         GenericArray<LetterGraph.GraphEvent> remote_hits,
+        GenericArray<LetterGraph.GraphSeries> series_hits,
         GenericArray<string> hit_accounts,
         GenericArray<string> fetched_ids
     ) {
@@ -4330,14 +4464,31 @@ public class Mail.CalendarView : Adw.Bin {
                     name = cal.name,
                     section = box.name,
                     color = cal.color,
-                    can_edit = false,
+                    can_edit = cal.can_edit,
                     is_default = cal.is_default,
                     own = cal.owner_address.length == 0,
                 });
+                var first_hit = remote_hits.length;
                 try {
                     client.list_events_sync (cal, start_iso, end_iso, remote_hits, null);
                 } catch (Error e) {
                     warning ("Google calendar “%s”: %s", cal.name, e.message);
+                }
+                /* The rule and first event of each series seen. */
+                var wanted = new GenericArray<string> ();
+                for (uint h = first_hit; h < remote_hits.length; h++) {
+                    var series = remote_hits[h].series_id;
+                    if (series.length > 0 && !wanted.find_with_equal_func (series, str_equal))
+                        wanted.add (series);
+                }
+                for (uint w = 0; w < wanted.length; w++) {
+                    try {
+                        var series = client.get_series_sync (cal.id, wanted[w], null);
+                        if (series != null)
+                            series_hits.add (series);
+                    } catch (Error e) {
+                        debug ("Google series: %s", e.message);
+                    }
                 }
                 while (hit_accounts.length < remote_hits.length)
                     hit_accounts.add (box.id);

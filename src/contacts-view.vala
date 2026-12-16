@@ -2,6 +2,7 @@
  * Contacts workspace. The account rail stays; this replaces the mail panes.
  * Microsoft 365 books come from Graph (Contacts.Read). A local book lives on disk.
  */
+/* The search field of the mail list, for Contacts and Calendar. */
 public class Mail.ContactsSearchField : Gtk.Box {
     public signal void changed ();
     public signal void stopped ();
@@ -11,6 +12,11 @@ public class Mail.ContactsSearchField : Gtk.Box {
 
     public string text {
         get { return this.input.text; }
+    }
+
+    public string placeholder {
+        get { return this.input.placeholder_text; }
+        set { this.input.placeholder_text = value; }
     }
 
     construct {
@@ -90,6 +96,10 @@ public class Mail.ContactsView : Adw.Bin {
         public string tag = "";
         public bool local;
         public bool gal;
+        /* A Google address book (CardDAV); folder_id is its server path. */
+        public bool google;
+        /* Pictures the last Google read carried (contact id → image). */
+        public HashTable<string, Bytes>? google_photos;
         /* A server read is under way. */
         public bool refreshing;
         /* Pictures are being read from Outlook. */
@@ -219,6 +229,8 @@ public class Mail.ContactsView : Adw.Bin {
     private class RemotePhoto : Object {
         public int64 at;
         public string name = "";
+        /* Google sends pictures inside the vCard: their checksum. */
+        public string hash = "";
     }
     private HashTable<string, FieldBag> custom_fields = new HashTable<string, FieldBag> (str_hash, str_equal);
 
@@ -244,7 +256,7 @@ public class Mail.ContactsView : Adw.Bin {
 
         var empty_status = new Adw.StatusPage () {
             title = _("No address books yet"),
-            description = _("Microsoft 365 accounts show their contacts here."),
+            description = _("Microsoft 365 and Gmail accounts show their contacts here."),
             icon_name = Utils.icon ("x-office-address-book-symbolic"),
         };
         /* The empty page keeps a bar so window buttons and the main menu
@@ -550,7 +562,7 @@ public class Mail.ContactsView : Adw.Bin {
         this.accounts = new GenericArray<Account> ();
         for (uint i = 0; i < next.length; i++) {
             var account = next[i];
-            if (account.backend_name == "letter-graph" && account.enabled)
+            if (account.enabled && (account.backend_name == "letter-graph" || google_account (account)))
                 this.accounts.add (account);
         }
         rebuild_sidebar ();
@@ -933,6 +945,10 @@ public class Mail.ContactsView : Adw.Bin {
         var ident = identity_for (account);
         if (ident == null)
             return;
+        if (google_account (account)) {
+            yield load_google_books (account, ident, generation);
+            return;
+        }
 
         GenericArray<LetterGraph.ContactFolder>? folders = null;
         Error? err = null;
@@ -979,6 +995,52 @@ public class Mail.ContactsView : Adw.Bin {
         });
     }
 
+    /* Google: the account's CardDAV books, My Contacts first. Read only
+     * for now. When the list cannot be read, My Contacts is still offered
+     * so a cached copy shows. */
+    private async void load_google_books (Account account, IdentityAccount ident, uint generation) {
+        var email = (ident.email ?? "").length > 0 ? ident.email : (account.email ?? "");
+        GenericArray<LetterGoogle.ContactBook>? found = null;
+        Error? err = null;
+        SourceFunc resume = load_google_books.callback;
+        new Thread<void*> ("letter-google-books", () => {
+            try {
+                var token = IdentityOAuth.ensure_access_token_sync (ident);
+                found = new LetterGoogle.Contacts (token).list_books_sync (email, null);
+            } catch (Error e) {
+                err = e;
+            }
+            Idle.add (() => {
+                resume ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+        if (!this.alive || generation != this.books_generation)
+            return;
+        if (err != null)
+            warning ("Google address books “%s”: %s", email, err.message);
+        if (found == null || found.length == 0) {
+            found = new GenericArray<LetterGoogle.ContactBook> ();
+            found.add (new LetterGoogle.ContactBook () {
+                href = "/carddav/v1/principals/%s/lists/default/".printf (Uri.escape_string (email, "@", false)),
+                is_default = true,
+            });
+        }
+        for (uint i = 0; i < found.length; i++) {
+            var name = found[i].name;
+            if (found[i].is_default || name.length == 0)
+                name = _("Contacts");
+            add_book_row (new BookRef () {
+                account = account,
+                folder_id = found[i].href,
+                google = true,
+                name = name,
+            });
+        }
+    }
+
     private BookRef book_from_local (LocalBook local) {
         return new BookRef () {
             local = true,
@@ -1016,7 +1078,7 @@ public class Mail.ContactsView : Adw.Bin {
         if (star_icon != null)
             star_icon.pixel_size = 14;
         star.clicked.connect (() => set_preferred (book));
-        book.star = book.gal ? null : star;
+        book.star = read_only (book) ? null : star;
         paint_star (book);
         var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8) {
             margin_top = 4,
@@ -1026,7 +1088,7 @@ public class Mail.ContactsView : Adw.Bin {
         };
         box.append (icon);
         box.append (label);
-        if (!book.gal)
+        if (!read_only (book))
             box.append (star);
         var row = new Gtk.ListBoxRow () {
             child = box,
@@ -1161,11 +1223,22 @@ public class Mail.ContactsView : Adw.Bin {
             return null;
         var folder_id = book.folder_id;
         var gal = book.gal;
+        var google = book.google;
+        var photos = new HashTable<string, Bytes> (str_hash, str_equal);
         GenericArray<LetterGraph.BookContact>? parsed = null;
         Error? err = null;
         SourceFunc resume = read_book.callback;
         new Thread<void*> ("letter-contacts", () => {
             try {
+                if (google) {
+                    var google_token = IdentityOAuth.ensure_access_token_sync (ident);
+                    parsed = new LetterGoogle.Contacts (google_token).list_contacts_sync (folder_id, photos, null);
+                    Idle.add (() => {
+                        resume ();
+                        return Source.REMOVE;
+                    });
+                    return null;
+                }
                 var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
                 var client = new LetterGraph.Client (token);
                 parsed = gal
@@ -1195,6 +1268,8 @@ public class Mail.ContactsView : Adw.Bin {
             }
             return null;
         }
+        if (google && parsed != null)
+            book.google_photos = photos;
         return parsed ?? new GenericArray<LetterGraph.BookContact> ();
     }
 
@@ -1202,6 +1277,8 @@ public class Mail.ContactsView : Adw.Bin {
      * fields). */
     private void settle_people (BookRef book, GenericArray<LetterGraph.BookContact> people) {
         overlay_pending (book, people);
+        for (uint i = 0; i < people.length && book.google; i++)
+            apply_kept_tags (people[i]);
         for (uint i = 0; i < people.length; i++) {
             apply_known_photo (people[i]);
             apply_known_fields (people[i]);
@@ -1272,6 +1349,7 @@ public class Mail.ContactsView : Adw.Bin {
                 this.remote_photos.set (id, new RemotePhoto () {
                     at = item.has_member ("at") ? item.get_int_member ("at") : 0,
                     name = json_string (item, "name"),
+                    hash = json_string (item, "hash"),
                 });
             }
         } catch (Error e) {
@@ -1285,6 +1363,8 @@ public class Mail.ContactsView : Adw.Bin {
             var o = new Json.Object ();
             o.set_int_member ("at", item.at);
             o.set_string_member ("name", item.name);
+            if (item.hash.length > 0)
+                o.set_string_member ("hash", item.hash);
             root.set_object_member (id, o);
         });
         write_json (remote_photos_path (), root);
@@ -1295,6 +1375,10 @@ public class Mail.ContactsView : Adw.Bin {
     private async void sync_photos (BookRef book) {
         if (book.gal || book.local || book.account == null || book.people == null || book.photo_sync)
             return;
+        if (book.google) {
+            apply_google_photos (book);
+            return;
+        }
         var ident = identity_for (book.account);
         if (ident == null)
             return;
@@ -1365,6 +1449,46 @@ public class Mail.ContactsView : Adw.Bin {
         present_people ();
     }
 
+    /* Google's pictures came with the vCards: store the new or changed
+     * ones, forget the ones taken away. A picture chosen in Letter wins. */
+    private void apply_google_photos (BookRef book) {
+        var got = book.google_photos;
+        if (got == null)
+            return;
+        book.google_photos = null;
+        load_remote_photos ();
+        var now = get_real_time () / 1000000;
+        var changed = false;
+        for (uint i = 0; i < book.people.length; i++) {
+            var id = book.people[i].id;
+            if (id.length == 0)
+                continue;
+            var known = this.remote_photos.get (id);
+            var bytes = got.get (id);
+            var hash = bytes != null ? Checksum.compute_for_bytes (ChecksumType.SHA1, bytes) : "";
+            if (known == null && bytes == null)
+                continue;
+            if (known != null && known.hash == hash && (bytes == null || known.name.length > 0))
+                continue;
+            var old_name = known != null ? known.name : "";
+            var name = bytes != null ? (store_remote_photo (bytes) ?? "") : "";
+            if (old_name.length > 0 && old_name != name) {
+                var path = ContactPhotos.file_for (old_name);
+                if (path != null)
+                    FileUtils.unlink (path);
+            }
+            this.remote_photos.set (id, new RemotePhoto () { at = now, name = name, hash = hash });
+            if (name != old_name && set_photo_everywhere (id, old_name, name))
+                changed = true;
+        }
+        save_remote_photos ();
+        if (!changed)
+            return;
+        save_photos ();
+        save_favorites ();
+        present_people ();
+    }
+
     /* Square, at most 256 px: what an avatar needs. */
     private static string? store_remote_photo (Bytes bytes) {
         try {
@@ -1426,6 +1550,8 @@ public class Mail.ContactsView : Adw.Bin {
         if (book.local || book.account == null || book.favorites || book.category)
             return "";
         var account_id = book.account.source_uid ?? book.account.uid;
+        if (book.google)
+            return "google:" + account_id + ":" + book.folder_id;
         return book.gal ? "gal:" + account_id : "graph:" + account_id + ":" + book.folder_id;
     }
 
@@ -1781,7 +1907,8 @@ public class Mail.ContactsView : Adw.Bin {
         paint_actions (line, false);
         if (seed.account != null && is_unsynced (seed.account, person)) {
             name_box.add_css_class ("calendar-unsynced");
-            name_box.tooltip_text = _("Not sent to Microsoft yet");
+            name_box.tooltip_text = google_account (seed.account)
+                ? _("Not sent to Google yet") : _("Not sent to Microsoft yet");
         }
         return line;
     }
@@ -1928,11 +2055,16 @@ public class Mail.ContactsView : Adw.Bin {
             paint_all_actions ();
     }
 
-    private void open_card (LetterGraph.BookContact? person, ContactLine? line) {
+    /* A new contact goes to `into` when given (a book's menu), else to the
+     * preferred book. */
+    private void open_card (LetterGraph.BookContact? person, ContactLine? line, BookRef? into = null) {
         BookRef? book = null;
-        if (person != null && line != null && line.book != null)
-            book = line.book;
-        else if (person == null) {
+        if (person != null && line != null && (line.book != null || stored_book (line) != null))
+            book = stored_book (line) ?? line.book;
+        else if (person == null && into != null && is_stored_book (into)) {
+            book = into;
+            select_book (book);
+        } else if (person == null) {
             book = find_preferred ();
             if (book == null || !is_stored_book (book)) {
                 if (this.active_book != null && is_stored_book (this.active_book))
@@ -1944,7 +2076,7 @@ public class Mail.ContactsView : Adw.Bin {
                 select_book (book);
         } else if (this.active_book != null && is_stored_book (this.active_book))
             book = this.active_book;
-        if (book != null && book.gal && person != null) {
+        if (book != null && read_only (book) && person != null) {
             var directory = new ContactCard (
                 person,
                 new GenericArray<ContactDestination> (),
@@ -2122,7 +2254,9 @@ public class Mail.ContactsView : Adw.Bin {
             saved.id = original.id;
         else
             saved.id = PimJournal.new_pending_id ();
-        queue_contact_upsert (account_id, folder_id, saved);
+        queue_contact_upsert (account_id, folder_id, saved, photo_to_send (saved, original));
+        if (google_account (account))
+            remember_tags (saved);
         apply_saved (account, folder_id, saved, original);
         remember_photo (saved);
         remember_custom_fields (saved);
@@ -2140,12 +2274,15 @@ public class Mail.ContactsView : Adw.Bin {
         schedule_flush ();
     }
 
-    private void queue_contact_upsert (string account_id, string folder_id, LetterGraph.BookContact person) {
+    private void queue_contact_upsert (string account_id, string folder_id, LetterGraph.BookContact person,
+                                       string upload = "") {
         var body = contact_to_json (person);
-        /* Photos stay in Letter; the journal only carries what Graph gets. */
+        /* The picture travels apart, and only when it is a new photo. */
         body.remove_member ("photo");
         var fields = new Json.Object ();
         fields.set_object_member ("contact", body);
+        if (upload.length > 0)
+            fields.set_string_member (PHOTO_UPLOAD, upload);
         journal ().enqueue_upsert ("contact", account_id, folder_id, person.id, fields);
     }
 
@@ -2192,6 +2329,7 @@ public class Mail.ContactsView : Adw.Bin {
         this.flushing = true;
         var pending = journal ();
         var refused = 0;
+        var refused_google = false;
         var changed = false;
         while (this.alive) {
             var op = pending.next_due (get_monotonic_time ());
@@ -2206,9 +2344,18 @@ public class Mail.ContactsView : Adw.Bin {
             pending.begin (op);
             LetterGraph.BookContact? created = null;
             Error? err = null;
+            var google = google_account (account);
             SourceFunc resume = flush_pending.callback;
             new Thread<void*> ("letter-contact-push", () => {
                 try {
+                    if (google) {
+                        created = push_google_contact (ident, op);
+                        Idle.add (() => {
+                            resume ();
+                            return Source.REMOVE;
+                        });
+                        return null;
+                    }
                     var token = IdentityOAuth.ensure_microsoft_graph_access_sync (ident);
                     var client = new LetterGraph.Client (token);
                     if (op.action == "delete") {
@@ -2217,6 +2364,17 @@ public class Mail.ContactsView : Adw.Bin {
                         var person = contact_from_json (op.fields.get_object_member ("contact"));
                         person.id = op.is_create ? "" : op.item_id;
                         created = client.save_book_contact_sync (op.container_id, person, null);
+                        /* The picture goes after the card. Best effort: a
+                         * refused picture never sends the contact twice. */
+                        var upload = upload_jpeg (op);
+                        var target = op.is_create ? (created != null ? created.id : "") : op.item_id;
+                        if (upload != null && target.length > 0) {
+                            try {
+                                client.set_contact_photo_sync (target, upload, "image/jpeg", null);
+                            } catch (Error e) {
+                                warning ("Contact picture to Outlook: %s", e.message);
+                            }
+                        }
                     }
                 } catch (Error e) {
                     err = e;
@@ -2248,6 +2406,7 @@ public class Mail.ContactsView : Adw.Bin {
             if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
                 warning ("Contact change refused (%u): %s", status, err.message);
                 refused++;
+                refused_google = refused_google || google;
                 if (op.is_create)
                     drop_person_everywhere (op.account_id, op.item_id);
                 pending.done (op);
@@ -2261,11 +2420,74 @@ public class Mail.ContactsView : Adw.Bin {
         if (!this.alive)
             return;
         if (refused > 0)
-            toast (_("Microsoft refused some contact changes; reopen the address book to see its copy."));
+            toast (refused_google
+                ? _("Google refused some contact changes; reopen the address book to see its copy.")
+                : _("Microsoft refused some contact changes; reopen the address book to see its copy."));
         if (changed) {
             save_people_cache ();
             present_people ();
         }
+    }
+
+    /* Op member naming a picture (in contact-avatars) to send. */
+    private const string PHOTO_UPLOAD = "photo_upload";
+
+    /* A photo the user chose (a picture file, not drawn initials or one
+     * of Letter's avatars) that the server does not have yet. */
+    private static string photo_to_send (LetterGraph.BookContact saved, LetterGraph.BookContact? original) {
+        var photo = saved.photo;
+        if (photo.length == 0 || photo.has_prefix (ContactPhotos.INITIALS_PREFIX)
+            || photo.has_prefix (ContactPhotos.STOCK_PREFIX))
+            return "";
+        if (original != null && original.photo == photo)
+            return "";
+        return ContactPhotos.file_for (photo) != null ? photo : "";
+    }
+
+    /* The op's picture as a JPEG of at most 512 px (worker thread); null
+     * when there is none or it cannot be read. */
+    private static Bytes? upload_jpeg (PimOp op) {
+        if (!op.fields.has_member (PHOTO_UPLOAD))
+            return null;
+        var path = ContactPhotos.file_for (op.fields.get_string_member (PHOTO_UPLOAD));
+        if (path == null)
+            return null;
+        try {
+            var pixbuf = new Gdk.Pixbuf.from_file (path);
+            var side = int.max (pixbuf.width, pixbuf.height);
+            if (side > 512)
+                pixbuf = pixbuf.scale_simple (pixbuf.width * 512 / side, pixbuf.height * 512 / side,
+                    Gdk.InterpType.BILINEAR);
+            /* JPEG has no transparency: flatten on white. */
+            if (pixbuf.has_alpha)
+                pixbuf = pixbuf.composite_color_simple (pixbuf.width, pixbuf.height,
+                    Gdk.InterpType.BILINEAR, 255, 256, 0xffffff, 0xffffff);
+            uint8[] data;
+            pixbuf.save_to_buffer (out data, "jpeg", "quality", "90");
+            return new Bytes.take ((owned) data);
+        } catch (Error e) {
+            warning ("Contact picture: %s", e.message);
+            return null;
+        }
+    }
+
+    /* Runs on a worker thread. A Google change names its book (the
+     * CardDAV collection); a new contact comes back with its id. */
+    private static LetterGraph.BookContact? push_google_contact (IdentityAccount ident, PimOp op) throws Error {
+        if (op.container_id.length == 0)
+            throw new IOError.INVALID_ARGUMENT ("Google contact without its address book: HTTP 400 ");
+        var client = new LetterGoogle.Contacts (IdentityOAuth.ensure_access_token_sync (ident));
+        if (op.action == "delete") {
+            client.delete_contact_sync (op.container_id, op.item_id, null);
+            return null;
+        }
+        var person = contact_from_json (op.fields.get_object_member ("contact"));
+        if (!op.is_create) {
+            client.update_contact_sync (op.container_id, op.item_id, person, upload_jpeg (op), null);
+            return null;
+        }
+        person.id = client.create_contact_sync (op.container_id, person, upload_jpeg (op), null);
+        return person;
     }
 
     private static uint http_status (string message) {
@@ -2285,6 +2507,12 @@ public class Mail.ContactsView : Adw.Bin {
 
     /* The server gave a contact made in Letter its real id. */
     private void rekey_person (string account_id, string old_id, string new_id) {
+        var tags = kept_tags ().get (old_id);
+        if (tags != null) {
+            kept_tags ().remove (old_id);
+            kept_tags ().set (new_id, tags);
+            save_kept_tags ();
+        }
         for (uint i = 0; i < this.books.length; i++) {
             var book = this.books[i];
             if (!book_of_account (book, account_id) || book.people == null)
@@ -2428,7 +2656,7 @@ public class Mail.ContactsView : Adw.Bin {
             child = box,
             has_arrow = false,
         };
-        if (!book.gal) {
+        if (!read_only (book)) {
             var prefer = menu_button (_("Set as preferred"));
             prefer.clicked.connect (() => {
                 pop.popdown ();
@@ -2436,16 +2664,21 @@ public class Mail.ContactsView : Adw.Bin {
             });
             box.append (prefer);
         }
-        if (book.local) {
+        if (is_stored_book (book) && (book.local || book.account != null)) {
             var add = menu_button (_("New contact"));
             add.clicked.connect (() => {
                 pop.popdown ();
-                var row = book_row (book);
-                if (row != null)
-                    this.books_list.select_row (row);
-                open_card (null, null);
+                open_card (null, null, book);
             });
             box.append (add);
+            var import = menu_button (_("Import…"));
+            import.clicked.connect (() => {
+                pop.popdown ();
+                import_into.begin (book);
+            });
+            box.append (import);
+        }
+        if (book.local) {
             var rename = menu_button (_("Rename"));
             rename.clicked.connect (() => {
                 pop.popdown ();
@@ -2548,16 +2781,21 @@ public class Mail.ContactsView : Adw.Bin {
         place_popover (pop, row, x, y);
     }
 
-    private static bool editable_lines (GenericArray<ContactLine> lines) {
+    private bool editable_lines (GenericArray<ContactLine> lines) {
         for (uint i = 0; i < lines.length; i++) {
-            if (lines[i].book == null || !lines[i].book.gal)
+            if (!directory_line (lines[i]))
                 return true;
         }
         return false;
     }
 
-    private static bool directory_line (ContactLine line) {
-        return line.book != null && line.book.gal;
+    /* A contact Letter only shows: from the directory, also when it is
+     * listed under Favorites or a category. */
+    private bool directory_line (ContactLine line) {
+        if (line.book != null && read_only (line.book))
+            return true;
+        var book = stored_book (line);
+        return book != null && read_only (book);
     }
 
     private bool row_is_selected (Gtk.ListBoxRow row) {
@@ -3002,6 +3240,119 @@ public class Mail.ContactsView : Adw.Bin {
         );
     }
 
+    /* ---------- import ---------- */
+
+    private async void import_into (BookRef book) {
+        var parent = get_root () as Gtk.Window;
+        var filters = new ListStore (typeof (Gtk.FileFilter));
+        var any = new Gtk.FileFilter () { name = _("vCard or CSV") };
+        any.add_pattern ("*.vcf");
+        any.add_pattern ("*.vcard");
+        any.add_pattern ("*.csv");
+        any.add_pattern ("*.txt");
+        any.add_mime_type ("text/vcard");
+        any.add_mime_type ("text/x-vcard");
+        any.add_mime_type ("text/csv");
+        filters.append (any);
+        var dialog = new Gtk.FileDialog () {
+            title = _("Import contacts"),
+            initial_folder = Utils.download_folder (),
+            filters = filters,
+            default_filter = any,
+        };
+        File file;
+        uint8[] data;
+        try {
+            file = yield dialog.open (parent, null);
+            yield file.load_contents_async (null, out data, null);
+        } catch (Error e) {
+            if (!(e is Gtk.DialogError.DISMISSED) && !(e is IOError.CANCELLED))
+                toast (_("Could not read the file"));
+            return;
+        }
+        if (!this.alive)
+            return;
+        if (!book.local && book.people == null)
+            yield fetch_people (book);
+        var text = ContactImport.decode (data);
+        var name = file.get_basename () ?? "";
+        var into = destination_title (book);
+        ContactImportDialog sheet;
+        if (ContactImport.looks_like_vcard (text)) {
+            var cards = ContactImport.from_vcards (text);
+            if (cards.length == 0) {
+                toast (_("No contacts found in the file"));
+                return;
+            }
+            sheet = new ContactImportDialog.for_vcards (name, into, cards);
+        } else {
+            var rows = ContactImport.parse_csv (text);
+            if (rows.length == 0) {
+                toast (_("No contacts found in the file"));
+                return;
+            }
+            sheet = new ContactImportDialog.for_csv (name, into, rows);
+        }
+        sheet.import_requested.connect ((contacts, skip_known) => {
+            add_imported (book, contacts, skip_known);
+        });
+        sheet.present (get_root () as Gtk.Widget);
+    }
+
+    private void add_imported (BookRef book, GenericArray<ImportedContact> contacts, bool skip_known) {
+        if (book.local) {
+            var local = find_local (book.local_id);
+            if (local != null)
+                book.people = local.people;
+        }
+        if (book.people == null)
+            book.people = new GenericArray<LetterGraph.BookContact> ();
+        var account_id = book.account != null ? (book.account.source_uid ?? book.account.uid) : "";
+        uint added = 0, skipped = 0;
+        for (uint i = 0; i < contacts.length; i++) {
+            var person = copy_contact (contacts[i].person);
+            if (skip_known && ContactImport.already_in (person, book.people)) {
+                skipped++;
+                continue;
+            }
+            person.photo = "";
+            if (contacts[i].photo != null) {
+                try {
+                    var stream = new MemoryInputStream.from_bytes (contacts[i].photo);
+                    person.photo = ContactPhotos.store (new Gdk.Pixbuf.from_stream (stream)) ?? "";
+                } catch (Error e) {
+                }
+            }
+            if (book.local) {
+                person.id = Uuid.string_random ();
+            } else {
+                person.id = PimJournal.new_pending_id ();
+                queue_contact_upsert (account_id, book.folder_id, person, person.photo);
+                if (google_account (book.account))
+                    remember_tags (person);
+                remember_custom_fields (person);
+            }
+            book.people.add (person);
+            remember_photo (person);
+            added++;
+        }
+        book.people.sort_with_data ((a, b) => a.name.collate (b.name));
+        save_photos ();
+        if (book.local)
+            save_local_books ();
+        else
+            save_people_cache ();
+        refresh_category_rows ();
+        select_book (book);
+        present_people ();
+        if (!book.local && added > 0)
+            schedule_flush ();
+        var message = ngettext ("Imported %u contact", "Imported %u contacts", added).printf (added);
+        if (skipped > 0)
+            message += " · " + ngettext ("%u already there", "%u already there", skipped).printf (skipped);
+        toast (message);
+    }
+
     private async void export_book (BookRef book) {
         if (book.people == null) {
             var ok = yield fetch_people (book);
@@ -3091,7 +3442,7 @@ public class Mail.ContactsView : Adw.Bin {
         refresh_category_rows ();
         present_people ();
         if (denied)
-            toast (_("Microsoft still shares this address book for reading."));
+            toast (_("This address book can only be read."));
         else if (skipped)
             toast (_("The organization directory is read-only."));
     }
@@ -3134,6 +3485,8 @@ public class Mail.ContactsView : Adw.Bin {
     private async bool save_graph_person (Account account, LetterGraph.BookContact person) {
         if (person.id.length == 0)
             return false;
+        if (google_account (account))
+            remember_tags (person);
         queue_contact_upsert (account.source_uid ?? account.uid, folder_of (account, person.id), person);
         save_people_cache ();
         schedule_flush ();
@@ -3207,14 +3560,15 @@ public class Mail.ContactsView : Adw.Bin {
         refresh_category_rows ();
         present_people ();
         if (denied)
-            toast (_("Microsoft still shares this address book for reading."));
+            toast (_("This address book can only be read."));
         else if (skipped)
             toast (_("The organization directory is read-only."));
         return true;
     }
 
     private async bool delete_graph_person (Account account, string id) {
-        journal ().enqueue_delete ("contact", account.source_uid ?? account.uid, "", id);
+        /* Google needs the book; Microsoft finds the contact by id alone. */
+        journal ().enqueue_delete ("contact", account.source_uid ?? account.uid, folder_of (account, id), id);
         schedule_flush ();
         return true;
     }
@@ -3610,7 +3964,7 @@ public class Mail.ContactsView : Adw.Bin {
         if (this.preferred_key.length == 0)
             return null;
         for (uint i = 0; i < this.books.length; i++) {
-            if (this.books[i].gal)
+            if (read_only (this.books[i]))
                 continue;
             if (book_key (this.books[i]) == this.preferred_key)
                 return this.books[i];
@@ -3619,7 +3973,7 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     private void set_preferred (BookRef book) {
-        if (book.gal)
+        if (read_only (book))
             return;
         var key = book_key (book);
         if (key.length == 0 || key == this.preferred_key)
@@ -3644,7 +3998,21 @@ public class Mail.ContactsView : Adw.Bin {
     }
 
     private static bool is_stored_book (BookRef book) {
-        return !book.favorites && !book.category && !book.gal;
+        return !book.favorites && !book.category && !read_only (book);
+    }
+
+    /* The organization directory: shown, never changed. */
+    private static bool read_only (BookRef book) {
+        return book.gal;
+    }
+
+    /* Gmail signed in through Online Accounts: its token carries the
+     * CardDAV scope. */
+    private static bool google_account (Account account) {
+        if (account.kind != AccountKind.GOOGLE || account.backend_name != "letter-imap")
+            return false;
+        var ident = identity_for (account);
+        return ident != null && ident.uses_goa ();
     }
 
     private BookRef? first_stored_book () {
@@ -3662,7 +4030,8 @@ public class Mail.ContactsView : Adw.Bin {
             return "local:" + book.local_id;
         if (book.account == null)
             return "";
-        return "graph:" + (book.account.source_uid ?? book.account.uid) + ":" + book.folder_id;
+        var prefix = book.google ? "google:" : "graph:";
+        return prefix + (book.account.source_uid ?? book.account.uid) + ":" + book.folder_id;
     }
 
     private void remember_photo (LetterGraph.BookContact person) {
@@ -3751,6 +4120,77 @@ public class Mail.ContactsView : Adw.Bin {
         var root = new Json.Object ();
         root.set_array_member ("items", items);
         write_json (photos_path (), root);
+    }
+
+    /* ---------- Google categories ---------- */
+
+    /* Google's CardDAV drops CATEGORIES: a Google contact's categories are
+     * kept here, as Letter keeps pictures and extra fields. */
+    private HashTable<string, GenericArray<string>>? google_tags;
+
+    private static string tags_path () {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", "contact-categories-google.json");
+    }
+
+    private HashTable<string, GenericArray<string>> kept_tags () {
+        if (this.google_tags != null)
+            return this.google_tags;
+        this.google_tags = new HashTable<string, GenericArray<string>> (str_hash, str_equal);
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_file (tags_path ());
+            var root = parser.get_root ();
+            if (root != null && root.get_node_type () == Json.NodeType.OBJECT) {
+                var o = root.get_object ();
+                foreach (var id in o.get_members ()) {
+                    var list = new GenericArray<string> ();
+                    if (o.get_member (id).get_node_type () != Json.NodeType.ARRAY)
+                        continue;
+                    foreach (var node in o.get_array_member (id).get_elements ()) {
+                        if (node.get_node_type () == Json.NodeType.VALUE)
+                            list.add (node.get_string () ?? "");
+                    }
+                    if (list.length > 0)
+                        this.google_tags.set (id, list);
+                }
+            }
+        } catch (Error e) {
+            /* None yet. */
+        }
+        return this.google_tags;
+    }
+
+    private void save_kept_tags () {
+        var root = new Json.Object ();
+        kept_tags ().foreach ((id, list) => {
+            var array = new Json.Array ();
+            for (uint i = 0; i < list.length; i++)
+                array.add_string_element (list[i]);
+            root.set_array_member (id, array);
+        });
+        write_json (tags_path (), root);
+    }
+
+    private void remember_tags (LetterGraph.BookContact person) {
+        if (person.id.length == 0)
+            return;
+        if (person.categories.length == 0) {
+            kept_tags ().remove (person.id);
+        } else {
+            var list = new GenericArray<string> ();
+            for (uint i = 0; i < person.categories.length; i++)
+                list.add (person.categories[i]);
+            kept_tags ().set (person.id, list);
+        }
+        save_kept_tags ();
+    }
+
+    private void apply_kept_tags (LetterGraph.BookContact person) {
+        var list = kept_tags ().get (person.id);
+        if (list == null)
+            return;
+        for (uint i = 0; i < list.length; i++)
+            person.add_category (list[i]);
     }
 
     private static string fields_path () {

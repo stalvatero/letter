@@ -427,6 +427,189 @@ public class Mail.CalendarStore : Object {
         return null;
     }
 
+    /* ---------- answers without Evolution (Letter's engine) ---------- */
+
+    private static ICal.ParameterPartstat partstat_from_word (string response) {
+        switch (response) {
+        case "accepted":
+            return ICal.ParameterPartstat.ACCEPTED;
+        case "tentativelyAccepted":
+            return ICal.ParameterPartstat.TENTATIVE;
+        default:
+            return ICal.ParameterPartstat.DECLINED;
+        }
+    }
+
+    /* METHOD:REPLY for the organiser: the event as it was sent, with the
+     * one attendee who answers. Null when the request cannot be read. */
+    public static string? reply_ics (string request_ics, string attendee_email, string response) {
+        var vcal = parse_vcalendar (request_ics);
+        if (vcal == null)
+            return null;
+        var reply = make_reply (vcal, attendee_email, partstat_from_word (response));
+        var vevent = find_vevent (reply);
+        if (vevent == null)
+            return null;
+        var me = attendee_email.down ();
+        var prop = vevent.get_first_property (ICal.PropertyKind.ATTENDEE_PROPERTY);
+        while (prop != null) {
+            var next = vevent.get_next_property (ICal.PropertyKind.ATTENDEE_PROPERTY);
+            if (mailto_email (prop.get_attendee ()) != me)
+                vevent.remove_property (prop);
+            prop = next;
+        }
+        /* Bulky parts the organiser already has. */
+        foreach (var kind in new ICal.PropertyKind[] {
+                ICal.PropertyKind.DESCRIPTION_PROPERTY, ICal.PropertyKind.ATTACH_PROPERTY }) {
+            var drop = vevent.get_first_property (kind);
+            while (drop != null) {
+                var next = vevent.get_next_property (kind);
+                vevent.remove_property (drop);
+                drop = next;
+            }
+        }
+        return reply.as_ical_string ();
+    }
+
+    /* The organiser of a request, "" when it names none. */
+    public static string organizer_of (string request_ics) {
+        var vcal = parse_vcalendar (request_ics);
+        var vevent = vcal != null ? find_vevent (vcal) : null;
+        if (vevent == null)
+            return "";
+        var prop = vevent.get_first_property (ICal.PropertyKind.ORGANIZER_PROPERTY);
+        return prop != null ? mailto_email (prop.get_organizer ()) : "";
+    }
+
+    /**
+     * A mailed request as a Google Calendar event resource (events.import),
+     * with the user's answer on their own attendee entry. Null when the
+     * request has no readable event.
+     */
+    public static Json.Object? google_import_body (string request_ics, string attendee_email,
+                                                   string response, string zone) {
+        var vcal = parse_vcalendar (request_ics);
+        var vevent = vcal != null ? find_vevent (vcal) : null;
+        if (vevent == null)
+            return null;
+        var uid = vevent.get_uid () ?? "";
+        var start = vevent.get_dtstart ();
+        if (uid.length == 0 || start == null || start.is_null_time () || !start.is_valid_time ())
+            return null;
+        var end = vevent.get_dtend ();
+        if (end == null || end.is_null_time () || !end.is_valid_time ())
+            end = start;
+
+        var body = new Json.Object ();
+        body.set_string_member ("iCalUID", uid);
+        body.set_string_member ("summary", vevent.get_summary () ?? _("Meeting"));
+        var location = vevent.get_location ();
+        if (location != null && location.strip ().length > 0)
+            body.set_string_member ("location", location.strip ());
+        var description = vevent.get_description ();
+        if (description != null && description.strip ().length > 0)
+            body.set_string_member ("description", description.strip ());
+        body.set_int_member ("sequence", vevent.get_sequence ());
+        body.set_object_member ("start", google_time (vcal, start, zone, false));
+        body.set_object_member ("end", google_time (vcal, end, zone, start.is_date () && end == start));
+
+        var organizer_prop = vevent.get_first_property (ICal.PropertyKind.ORGANIZER_PROPERTY);
+        if (organizer_prop != null) {
+            var organizer = new Json.Object ();
+            organizer.set_string_member ("email", mailto_email (organizer_prop.get_organizer ()));
+            var cn = organizer_prop.get_first_parameter (ICal.ParameterKind.CN_PARAMETER);
+            if (cn != null && (cn.get_cn () ?? "").length > 0)
+                organizer.set_string_member ("displayName", cn.get_cn ());
+            body.set_object_member ("organizer", organizer);
+        }
+
+        var me = attendee_email.down ();
+        var attendees = new Json.Array ();
+        var listed = false;
+        var prop = vevent.get_first_property (ICal.PropertyKind.ATTENDEE_PROPERTY);
+        while (prop != null) {
+            var email = mailto_email (prop.get_attendee ());
+            if (email.length > 0) {
+                var a = new Json.Object ();
+                a.set_string_member ("email", email);
+                var cn = prop.get_first_parameter (ICal.ParameterKind.CN_PARAMETER);
+                if (cn != null && (cn.get_cn () ?? "").length > 0 && cn.get_cn ().down () != email)
+                    a.set_string_member ("displayName", cn.get_cn ());
+                var role = prop.get_first_parameter (ICal.ParameterKind.ROLE_PARAMETER);
+                if (role != null && role.get_role () == ICal.ParameterRole.OPTPARTICIPANT)
+                    a.set_boolean_member ("optional", true);
+                if (email == me) {
+                    a.set_string_member ("responseStatus", google_word (response));
+                    listed = true;
+                } else {
+                    var stat = prop.get_first_parameter (ICal.ParameterKind.PARTSTAT_PARAMETER);
+                    a.set_string_member ("responseStatus", stat != null ? google_partstat (stat.get_partstat ()) : "needsAction");
+                }
+                attendees.add_object_element (a);
+            }
+            prop = vevent.get_next_property (ICal.PropertyKind.ATTENDEE_PROPERTY);
+        }
+        if (!listed && me.length > 0) {
+            var a = new Json.Object ();
+            a.set_string_member ("email", me);
+            a.set_string_member ("responseStatus", google_word (response));
+            attendees.add_object_element (a);
+        }
+        body.set_array_member ("attendees", attendees);
+
+        var rule = vevent.get_first_property (ICal.PropertyKind.RRULE_PROPERTY);
+        if (rule != null) {
+            var lines = new Json.Array ();
+            var text = rule.as_ical_string ().strip ();
+            lines.add_string_element (text.replace ("\r\n ", "").replace ("\n ", ""));
+            body.set_array_member ("recurrence", lines);
+        }
+        return body;
+    }
+
+    /* All-day: a date. Timed: the instant in UTC, labelled with the local
+     * zone (Outlook names its zones its own way). */
+    private static Json.Object google_time (ICal.Component vcal, ICal.Time time, string zone, bool next_day) {
+        var o = new Json.Object ();
+        if (time.is_date ()) {
+            var day = new DateTime.local (time.get_year (), time.get_month (), time.get_day (), 12, 0, 0);
+            if (next_day)
+                day = day.add_days (1);
+            o.set_string_member ("date", day.format ("%Y-%m-%d"));
+            return o;
+        }
+        var local = to_local_datetime (vcal, time) ?? new DateTime.now_local ();
+        o.set_string_member ("dateTime", local.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ"));
+        o.set_string_member ("timeZone", zone.length > 0 ? zone : "UTC");
+        return o;
+    }
+
+    private static string google_word (string response) {
+        switch (response) {
+        case "":
+            return "needsAction";
+        case "accepted":
+            return "accepted";
+        case "tentativelyAccepted":
+            return "tentative";
+        default:
+            return "declined";
+        }
+    }
+
+    private static string google_partstat (ICal.ParameterPartstat partstat) {
+        switch (partstat) {
+        case ICal.ParameterPartstat.ACCEPTED:
+            return "accepted";
+        case ICal.ParameterPartstat.TENTATIVE:
+            return "tentative";
+        case ICal.ParameterPartstat.DECLINED:
+            return "declined";
+        default:
+            return "needsAction";
+        }
+    }
+
     private static ICal.Component make_reply (
         ICal.Component vcal,
         string attendee_email,

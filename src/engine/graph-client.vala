@@ -1561,6 +1561,39 @@ public class LetterGraph.Client : Object {
         request_json_sync ("DELETE", url, null, cancellable);
     }
 
+    /** A contact's picture (Contacts.ReadWrite): the image as it is. */
+    public void set_contact_photo_sync (
+        string contact_id,
+        Bytes image,
+        string mime,
+        Cancellable? cancellable = null
+    ) throws GLib.Error {
+        var url = "https://graph.microsoft.com/v1.0/me/contacts/%s/photo/$value".printf (
+            Uri.escape_string (contact_id, null, false));
+        var msg = new Soup.Message ("PUT", url);
+        msg.request_headers.append ("Authorization", "Bearer " + this.access_token);
+        msg.set_request_body_from_bytes (mime, image);
+        Bytes? bytes = null;
+        Error? err = null;
+        var loop = new MainLoop ();
+        this.session.send_and_read_async.begin (msg, Priority.DEFAULT, cancellable, (obj, res) => {
+            try {
+                bytes = this.session.send_and_read_async.end (res);
+            } catch (Error e) {
+                err = e;
+            }
+            loop.quit ();
+        });
+        loop.run ();
+        if (err != null)
+            throw new ApiError.HTTP ("Graph photo PUT failed: %s".printf (err.message));
+        if (msg.status_code < 200 || msg.status_code >= 300) {
+            var detail = bytes != null ? bytes_to_utf8 (bytes.get_data ()) : "";
+            throw new ApiError.HTTP ("Graph photo PUT HTTP %u: %s".printf (msg.status_code,
+                detail.length > 300 ? detail.substring (0, 300) : detail));
+        }
+    }
+
     /**
      * Contact pictures, twenty per $batch call. The table holds an answer
      * for each contact Outlook settled: the picture bytes, or empty bytes

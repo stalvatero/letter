@@ -79,10 +79,39 @@ void test_graph () {
     expect (Mail.Recurrence.equal (Mail.Recurrence.from_json (keep), weekly), "storage round trip");
 }
 
+void test_rrule () {
+    var monday = new DateTime.local (2026, 12, 14, 9, 30, 0);
+    var weekly = new Mail.Recurrence.choice ("biweekly");
+    assert (weekly.to_rrule (monday, false) == "RRULE:FREQ=WEEKLY;BYDAY=MO;INTERVAL=2");
+    var work = new Mail.Recurrence.choice ("weekdays");
+    work.until = "2027-01-31";
+    assert (work.to_rrule (monday, true) == "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20270131");
+    var timed = work.to_rrule (monday, false);
+    assert (timed.has_prefix ("RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20270131T") || timed.has_prefix ("RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20270201T"));
+    assert (new Mail.Recurrence.choice ("monthly").to_rrule (monday, false) == "RRULE:FREQ=MONTHLY;BYMONTHDAY=14");
+
+    /* Back: every rule Letter writes reads as the same choice. */
+    foreach (var choice in Mail.Recurrence.CHOICES) {
+        var rule = new Mail.Recurrence.choice (choice);
+        rule.until = "2027-03-01";
+        var back = Mail.Recurrence.from_rrule (rule.to_rrule (monday, false));
+        assert (back != null && back.choice_id () == choice);
+        assert (back.until == "2027-03-01");
+        back = Mail.Recurrence.from_rrule ("EXDATE;TZID=Europe/Rome:20261221T093000\n" + rule.to_rrule (monday, true));
+        assert (back != null && back.choice_id () == choice && back.until == "2027-03-01");
+    }
+    var counted = Mail.Recurrence.from_rrule ("RRULE:FREQ=DAILY;COUNT=5");
+    assert (counted != null && counted.choice_id () == "custom");
+    var two_days = Mail.Recurrence.from_rrule ("RRULE:FREQ=WEEKLY;BYDAY=TU,TH");
+    assert (two_days != null && two_days.choice_id () == "custom");
+    assert (Mail.Recurrence.from_rrule ("EXDATE:20261221") == null);
+}
+
 int main (string[] args) {
     Intl.setlocale (LocaleCategory.ALL, "C");
     Test.init (ref args);
     Test.add_func ("/recurrence/occurrences", test_occurrences);
     Test.add_func ("/recurrence/graph", test_graph);
+    Test.add_func ("/recurrence/rrule", test_rrule);
     return Test.run ();
 }

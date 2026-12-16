@@ -4447,8 +4447,8 @@ msgstr "Il calendario arriverà in questa stessa finestra. Prima sistemiamo i co
 msgid "No address books yet"
 msgstr "Nessuna rubrica"
 
-msgid "Microsoft 365 accounts show their contacts here."
-msgstr "Gli account Microsoft 365 mostrano qui i loro contatti."
+msgid "Microsoft 365 and Gmail accounts show their contacts here."
+msgstr "Gli account Microsoft 365 e Gmail mostrano qui i loro contatti."
 
 msgid "Loading contacts…"
 msgstr "Caricamento dei contatti…"
@@ -4512,8 +4512,8 @@ msgstr "Scegli prima una rubrica"
 msgid "Could not save the contact"
 msgstr "Impossibile salvare il contatto"
 
-msgid "Microsoft still shares this address book for reading."
-msgstr "Microsoft condivide ancora questa rubrica solo in lettura."
+msgid "This address book can only be read."
+msgstr "Questa rubrica è solo in lettura."
 
 msgid "CSV"
 msgstr "CSV"
@@ -4841,6 +4841,9 @@ msgstr "Pranzo o cena"
 
 msgid "Birthday"
 msgstr "Compleanno"
+
+msgid "Website"
+msgstr "Sito web"
 
 msgid "Health"
 msgstr "Salute"
@@ -5416,3 +5419,133 @@ msgstr "«%s» non è più in Account online. Aggiungilo di nuovo lì, oppure ri
 
 msgid "“%s” is not linked to an Online Accounts account."
 msgstr "«%s» non è collegato a un account di Account online."
+
+msgid "Not sent to Google yet"
+msgstr "Non ancora inviato a Google"
+
+msgid "Google refused the change to “%s”; its calendar copy is shown again."
+msgstr "Google ha rifiutato la modifica a «%s»: viene mostrata di nuovo la sua versione."
+
+msgid "Google refused some calendar changes; its copy is shown again."
+msgstr "Google ha rifiutato alcune modifiche al calendario: viene mostrata di nuovo la sua versione."
+
+msgid "This invitation is not in your Google calendar, so the answer was not sent."
+msgstr "Questo invito non è nel tuo calendario Google: la risposta non è stata inviata."
+
+msgid "Accepted: %s"
+msgstr "Accettato: %s"
+
+msgid "Tentative: %s"
+msgstr "Provvisorio: %s"
+
+msgid "Declined: %s"
+msgstr "Rifiutato: %s"
+
+msgid "%s has accepted this invitation."
+msgstr "%s ha accettato questo invito."
+
+msgid "%s might attend."
+msgstr "%s potrebbe partecipare."
+
+msgid "%s has declined this invitation."
+msgstr "%s ha rifiutato questo invito."
+
+msgid "Google refused some contact changes; reopen the address book to see its copy."
+msgstr "Google ha rifiutato alcune modifiche ai contatti: riapri la rubrica per vedere la sua versione."
+
+msgid "Google emails the invitation to everyone you add here."
+msgstr "Google invia l'invito per email a chi aggiungi qui."
+
+msgid "Full name"
+msgstr "Nome completo"
+
+msgid "Address (whole)"
+msgstr "Indirizzo (intero)"
+
+msgid "Street"
+msgstr "Via"
+
+msgid "City"
+msgstr "Città"
+
+msgid "Province or state"
+msgstr "Provincia o stato"
+
+msgid "Postal code"
+msgstr "CAP"
+
+msgid "Country"
+msgstr "Paese"
+
+msgid "Do not import"
+msgstr "Non importare"
+
+msgid "Import contacts"
+msgstr "Importa contatti"
+
+msgid "Into %s"
+msgstr "In %s"
+
+msgid "Skip contacts already in the address book"
+msgstr "Salta i contatti già presenti nella rubrica"
+
+msgid "Same email address, or same name and phone"
+msgstr "Stesso indirizzo email, oppure stesso nome e telefono"
+
+msgid "First row holds the column names"
+msgstr "La prima riga contiene i nomi delle colonne"
+
+msgid "Columns"
+msgstr "Colonne"
+
+msgid "Choose the Letter field for each column of the file. Columns set to “Do not import” are left out."
+msgstr "Scegli il campo di Letter per ogni colonna del file. Le colonne impostate su «Non importare» vengono escluse."
+
+msgid "Import"
+msgstr "Importa"
+
+msgid "Column %d"
+msgstr "Colonna %d"
+
+msgid "(empty)"
+msgstr "(vuota)"
+
+msgid "No contacts to import with these columns."
+msgstr "Nessun contatto da importare con queste colonne."
+
+msgid "Import…"
+msgstr "Importa…"
+
+msgid "vCard or CSV"
+msgstr "vCard o CSV"
+
+msgid "Could not read the file"
+msgstr "Impossibile leggere il file"
+
+msgid "No contacts found in the file"
+msgstr "Nessun contatto trovato nel file"
+
+msgid "%u contact will be imported."
+msgid_plural "%u contacts will be imported."
+msgstr[0] "Verrà importato %u contatto."
+msgstr[1] "Verranno importati %u contatti."
+
+msgid "%d more field"
+msgid_plural "%d more fields"
+msgstr[0] "%d altro campo"
+msgstr[1] "altri %d campi"
+
+msgid "… and %u more"
+msgid_plural "… and %u more"
+msgstr[0] "… e un altro"
+msgstr[1] "… e altri %u"
+
+msgid "Imported %u contact"
+msgid_plural "Imported %u contacts"
+msgstr[0] "Importato %u contatto"
+msgstr[1] "Importati %u contatti"
+
+msgid "%u already there"
+msgid_plural "%u already there"
+msgstr[0] "%u già presente"
+msgstr[1] "%u già presenti"

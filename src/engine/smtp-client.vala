@@ -360,6 +360,39 @@ public class LetterSmtp.MimeBuilder : Object {
      * breaks the reader never sees); everything else stays 8bit as before. */
     private const int MAX_LINE_OCTETS = 998;
 
+    /* An iTIP answer (RFC 6047): a short text for people, and the
+     * text/calendar part calendars act on. */
+    public static string build_imip_reply (
+        string from_name,
+        string from_addr,
+        string organizer,
+        string subject,
+        string plain,
+        string ics
+    ) {
+        var sb = new StringBuilder ();
+        var to = new GenericArray<string> ();
+        to.add (organizer);
+        sb.append ("From: %s\r\n".printf (format_mailbox (from_name, from_addr)));
+        sb.append ("To: %s\r\n".printf (join_addrs (to)));
+        sb.append ("Subject: %s\r\n".printf (encode_header (subject)));
+        sb.append ("Date: %s\r\n".printf (new DateTime.now_local ().format ("%a, %d %b %Y %H:%M:%S %z")));
+        sb.append ("Message-ID: <%s@%s>\r\n".printf (Uuid.string_random (), domain_of (from_addr) ?? "localhost"));
+        sb.append ("MIME-Version: 1.0\r\n");
+        var boundary = "letter-alt-%s".printf (Uuid.string_random ());
+        sb.append ("Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n".printf (boundary));
+        sb.append ("--%s\r\n".printf (boundary));
+        append_text_part (sb, "text/plain", plain);
+        sb.append ("\r\n--%s\r\n".printf (boundary));
+        sb.append ("Content-Type: text/calendar; charset=UTF-8; method=REPLY\r\n");
+        sb.append ("Content-Transfer-Encoding: base64\r\n\r\n");
+        var encoded = Base64.encode (ics.data);
+        for (int i = 0; i < encoded.length; i += 76)
+            sb.append ("%s\r\n".printf (encoded.substring (i, int.min (76, encoded.length - i))));
+        sb.append ("--%s--\r\n".printf (boundary));
+        return sb.str;
+    }
+
     private static void append_text_part (StringBuilder sb, string mime_type, string text) {
         sb.append ("Content-Type: %s; charset=UTF-8\r\n".printf (mime_type));
         if (!has_long_line (text)) {

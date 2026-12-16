@@ -283,4 +283,134 @@ public class Mail.Recurrence : Object {
             rule.custom_label = _("Custom repeat (set in Outlook)");
         return rule;
     }
+
+    /* ---------- iCalendar RRULE (Google) ---------- */
+
+    private const string[] BYDAY = { "MO", "TU", "WE", "TH", "FR", "SA", "SU" };
+
+    /* "RRULE:…" for a series whose first event starts at start. An all-day
+     * series ends on a date, a timed one at the end of its last day (UTC). */
+    public string to_rrule (DateTime start, bool all_day) {
+        var step = this.interval < 1 ? 1 : this.interval;
+        var rule = new StringBuilder ("RRULE:");
+        switch (this.freq) {
+        case "weekdays":
+            rule.append ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
+            break;
+        case "weekly":
+            rule.append ("FREQ=WEEKLY;BYDAY=%s".printf (BYDAY[start.get_day_of_week () - 1]));
+            break;
+        case "monthly":
+            rule.append ("FREQ=MONTHLY;BYMONTHDAY=%d".printf (start.get_day_of_month ()));
+            break;
+        case "yearly":
+            rule.append ("FREQ=YEARLY");
+            break;
+        default:
+            rule.append ("FREQ=DAILY");
+            break;
+        }
+        if (step > 1 && this.freq != "weekdays")
+            rule.append (";INTERVAL=%d".printf (step));
+        int year = 0, month = 0, day = 0;
+        if (this.until.length == 10
+            && int.try_parse (this.until.substring (0, 4), out year, null, 10)
+            && int.try_parse (this.until.substring (5, 2), out month, null, 10)
+            && int.try_parse (this.until.substring (8, 2), out day, null, 10)) {
+            if (all_day) {
+                rule.append (";UNTIL=%04d%02d%02d".printf (year, month, day));
+            } else {
+                var last = new DateTime.local (year, month, day, 23, 59, 59);
+                rule.append (";UNTIL=" + last.to_utc ().format ("%Y%m%dT%H%M%SZ"));
+            }
+        }
+        return rule.str;
+    }
+
+    /* Google's recurrence lines. Rules Letter does not edit are "custom". */
+    public static Recurrence? from_rrule (string lines) {
+        string? found = null;
+        foreach (var line in lines.split ("\n")) {
+            if (line.strip ().up ().has_prefix ("RRULE:")) {
+                found = line.strip ().substring (6);
+                break;
+            }
+        }
+        if (found == null)
+            return null;
+        var rule = new Recurrence ();
+        var freq = "";
+        string[] days = {};
+        var other = false;
+        foreach (var part in found.split (";")) {
+            var eq = part.index_of_char ('=');
+            if (eq <= 0)
+                continue;
+            var key = part.substring (0, eq).up ();
+            var value = part.substring (eq + 1).up ();
+            switch (key) {
+            case "FREQ":
+                freq = value;
+                break;
+            case "INTERVAL":
+                int step = 1;
+                if (int.try_parse (value, out step, null, 10) && step > 0)
+                    rule.interval = step;
+                break;
+            case "BYDAY":
+                days = value.split (",");
+                break;
+            case "UNTIL":
+                if (value.length >= 8) {
+                    int year = 0, month = 0, day = 0;
+                    if (int.try_parse (value.substring (0, 4), out year, null, 10)
+                        && int.try_parse (value.substring (4, 2), out month, null, 10)
+                        && int.try_parse (value.substring (6, 2), out day, null, 10)) {
+                        var last = new DateTime.local (year, month, day, 12, 0, 0);
+                        /* A UTC end time names the local day it falls on. */
+                        if (value.length >= 15 && value.has_suffix ("Z")) {
+                            int hour = 0, minute = 0;
+                            int.try_parse (value.substring (9, 2), out hour, null, 10);
+                            int.try_parse (value.substring (11, 2), out minute, null, 10);
+                            last = new DateTime.utc (year, month, day, hour, minute, 0).to_local ();
+                        }
+                        rule.until = last.format ("%Y-%m-%d");
+                    }
+                }
+                break;
+            case "BYMONTHDAY":
+            case "BYMONTH":
+            case "WKST":
+                break;
+            default:
+                other = true;
+                break;
+            }
+        }
+        switch (freq) {
+        case "DAILY":
+            rule.freq = "daily";
+            break;
+        case "WEEKLY":
+            if (days.length == 5 && rule.interval == 1 && !("SA" in days) && !("SU" in days))
+                rule.freq = "weekdays";
+            else if (days.length <= 1)
+                rule.freq = "weekly";
+            else
+                rule.freq = "custom";
+            break;
+        case "MONTHLY":
+            rule.freq = days.length == 0 ? "monthly" : "custom";
+            break;
+        case "YEARLY":
+            rule.freq = "yearly";
+            break;
+        default:
+            rule.freq = "custom";
+            break;
+        }
+        if (other)
+            rule.freq = "custom";
+        return rule;
+    }
 }
