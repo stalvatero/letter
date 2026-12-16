@@ -438,18 +438,35 @@ namespace Mail.Utils {
         if (open_online_accounts_panel ())
             return;
 
-        string[] cmd;
-        if (account_id != null && account_id.length > 0)
-            cmd = { "gnome-control-center", "online-accounts", account_id };
-        else
-            cmd = { "gnome-control-center", "online-accounts" };
-        if (spawn_host_or_local (cmd))
-            return;
-
-        if (spawn_host_or_local ({ "gnome-online-accounts-gtk" }))
-            return;
-
-        warning ("Could not open GNOME Settings → Online Accounts");
+        /* One host shell picks the app that is really there: starting
+         * flatpak-spawn always succeeds, so trying one command after the
+         * other from here never reached the fallback. GNOME Settings only
+         * runs in a GNOME session; elsewhere the standalone app comes first. */
+        var settings = "command -v gnome-control-center >/dev/null 2>&1 && exec gnome-control-center online-accounts $1; ";
+        var standalone = "command -v gnome-online-accounts-gtk >/dev/null 2>&1 && exec gnome-online-accounts-gtk; ";
+        var script = (is_gnome_session () ? settings + standalone : standalone + settings) + "exit 127";
+        string[] argv = {};
+        if (running_in_flatpak ()) {
+            argv += "flatpak-spawn";
+            argv += "--host";
+        }
+        argv += "sh";
+        argv += "-c";
+        argv += script;
+        argv += "sh";
+        argv += account_id ?? "";
+        try {
+            Pid pid;
+            Process.spawn_async (null, argv, null,
+                SpawnFlags.SEARCH_PATH | SpawnFlags.DO_NOT_REAP_CHILD, null, out pid);
+            ChildWatch.add (pid, (p, status) => {
+                if (!Process.if_exited (status) || Process.exit_status (status) != 0)
+                    warning ("Online Accounts did not open (wait status %d)", status);
+                Process.close_pid (p);
+            });
+        } catch (Error e) {
+            warning ("Could not open Online Accounts: %s", e.message);
+        }
     }
 
     private static bool open_online_accounts_panel () {

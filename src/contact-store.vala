@@ -126,6 +126,9 @@ public class Mail.ContactStore : Object {
                         } catch (Error e) {
                             warning ("Graph contacts index “%s”: %s", acc.email, e.message);
                         }
+                        /* Personal accounts have no organization directory. */
+                        if (IdentityOAuth.microsoft_personal (acc))
+                            continue;
                         try {
                             var token = IdentityOAuth.ensure_microsoft_graph_access_sync (acc);
                             var client = new LetterGraph.Client (token);

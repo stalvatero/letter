@@ -32,6 +32,9 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     private GenericArray<Adw.PreferencesGroup> google_groups = new GenericArray<Adw.PreferencesGroup> ();
     private Goa.Client? goa_client;
     private bool goa_watching;
+    /* Waiting on the Online Accounts window (the user picks Google there). */
+    private bool goa_window;
+    private bool google_auto_tried;
     private bool waiting_for_goa;
     private Cancellable google_cancel = new Cancellable ();
 
@@ -131,8 +134,8 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             };
             goa_list.add_css_class ("boxed-list");
             var goa = new Adw.ActionRow () {
-                title = _("Or open GNOME Online Accounts"),
-                subtitle = _("Add mail in Settings — Calendar and Contacts stay shared on GNOME"),
+                title = _("Or open Online Accounts"),
+                subtitle = _("The accounts of this system, shared with its calendar and contacts"),
                 activatable = true,
             };
             goa.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
@@ -301,6 +304,20 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             add_google_goa_group (accounts, catalog);
         else
             add_google_install_group ();
+
+        /* Nothing in Online Accounts to reuse: open Google's sign-in at
+         * once, so "Google" is one click. Once per visit of the page. */
+        if (goa && !this.google_auto_tried && !this.waiting_for_goa) {
+            this.google_auto_tried = true;
+            var unused = false;
+            for (uint i = 0; i < accounts.length; i++) {
+                var existing = catalog?.find_by_email (accounts[i].email);
+                if (existing == null || !existing.uses_goa ())
+                    unused = true;
+            }
+            if (!unused)
+                sign_in_goa_google.begin ();
+        }
         add_google_app_password_group (goa);
 
         if (IdentityOAuth.google_client_id () != null
@@ -373,9 +390,11 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
 
         var add = new Adw.ActionRow () {
             title = accounts.length > 0 ? _("Another Google account") : _("Sign in with Google"),
-            subtitle = this.waiting_for_goa
+            subtitle = !this.waiting_for_goa
+                ? _("Signs in to Google with your browser through Online Accounts. Letter adds the account as soon as you are signed in.")
+                : this.goa_window
                 ? _("In the window that opened, choose <b>Google</b> and sign in. Letter is waiting for the account…")
-                : _("Opens Online Accounts: choose <b>Google</b> there. Letter adds the account as soon as you are signed in."),
+                : _("Finish signing in to Google. Letter is waiting for the account…"),
             use_markup = true,
             activatable = true,
         };
@@ -385,12 +404,55 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             add.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
         }
         add.activated.connect (() => {
-            this.waiting_for_goa = true;
-            IdentityGoa.open_add_account ();
-            refresh_google_page.begin ();
+            if (!this.waiting_for_goa)
+                sign_in_goa_google.begin ();
         });
         group.add (add);
         add_google_group (group);
+    }
+
+    /* GOA's Google sign-in straight away; the Online Accounts window with
+     * every provider only when this host cannot do that. */
+    private async void sign_in_goa_google () {
+        this.waiting_for_goa = true;
+        this.goa_window = false;
+        yield refresh_google_page ();
+        string detail;
+        var result = yield IdentityGoa.add_provider_account ("google", out detail);
+        if (this.google_cancel.is_cancelled ())
+            return;
+        switch (result) {
+        case IdentityGoa.AddResult.ADDED:
+            /* The account_added signal attaches it; read again in case the
+             * signal came first. */
+            yield refresh_google_page ();
+            return;
+        case IdentityGoa.AddResult.UNAVAILABLE:
+            this.goa_window = true;
+            IdentityGoa.open_add_account ();
+            yield refresh_google_page ();
+            return;
+        case IdentityGoa.AddResult.EXISTS:
+            this.waiting_for_goa = false;
+            yield refresh_google_page ();
+            show_goa_notice (_("This Google account is already in Online Accounts. Choose it in the list above."));
+            return;
+        case IdentityGoa.AddResult.FAILED:
+            this.waiting_for_goa = false;
+            yield refresh_google_page ();
+            show_goa_notice (detail.length > 0 ? detail : _("Online Accounts could not add the Google account."));
+            return;
+        default:
+            this.waiting_for_goa = false;
+            yield refresh_google_page ();
+            return;
+        }
+    }
+
+    private void show_goa_notice (string text) {
+        var alert = new Adw.AlertDialog (_("Google account not added"), text);
+        alert.add_response ("ok", _("OK"));
+        alert.present (this);
     }
 
     private void add_google_install_group () {
@@ -735,7 +797,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
                     profile.display_name ?? profile.email
                 );
                 if (IdentityOAuth.microsoft_mail_uses_graph ())
-                    acc.graph_scope_stamp = IdentityOAuth.MICROSOFT_GRAPH_SCOPE;
+                    acc.graph_scope_stamp = IdentityOAuth.graph_scope_for_token (profile.tokens.access_token);
             }
             catalog.save ();
             IdentitySecrets.store_oauth_tokens (

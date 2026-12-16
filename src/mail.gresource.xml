@@ -2,6 +2,7 @@
 <gresources>
   <gresource prefix="/io/github/stalvatero/Letter">
     <file preprocess="xml-stripblanks">window.ui</file>
+    <file>goa-add-account.py</file>
     <file>style.css</file>
     <file alias="icons/app.svg">io.github.stalvatero.Letter.svg</file>
     <file>avatars/cat.svg</file>

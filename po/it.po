@@ -5549,3 +5549,36 @@ msgid "%u already there"
 msgid_plural "%u already there"
 msgstr[0] "%u già presente"
 msgstr[1] "%u già presenti"
+
+msgid "Open Online Accounts"
+msgstr "Apri Account online"
+
+msgid "Manage the accounts of this system"
+msgstr "Gestisci gli account di questo sistema"
+
+msgid "Open this account in Online Accounts"
+msgstr "Apri questo account in Account online"
+
+msgid "Or open Online Accounts"
+msgstr "Oppure apri Account online"
+
+msgid "The accounts of this system, shared with its calendar and contacts"
+msgstr "Gli account di questo sistema, condivisi con il suo calendario e i suoi contatti"
+
+msgid "Signs in to Google with your browser through Online Accounts. Letter adds the account as soon as you are signed in."
+msgstr "Accedi a Google con il browser tramite Account online. Letter aggiunge l’account appena hai effettuato l’accesso."
+
+msgid "Finish signing in to Google. Letter is waiting for the account…"
+msgstr "Completa l’accesso a Google. Letter è in attesa dell’account…"
+
+msgid "This Google account is already in Online Accounts. Choose it in the list above."
+msgstr "Questo account Google è già in Account online. Sceglilo nell’elenco qui sopra."
+
+msgid "Online Accounts could not add the Google account."
+msgstr "Account online non è riuscito ad aggiungere l’account Google."
+
+msgid "Google account not added"
+msgstr "Account Google non aggiunto"
+
+msgid "Read and write your calendars"
+msgstr "Leggere e modificare i tuoi calendari"

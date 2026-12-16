@@ -299,6 +299,12 @@ public class Mail.CalendarView : Adw.Bin {
             child = this.search,
             key_capture_widget = this,
         };
+        this.search_bar.connect_entry (this.search.editable);
+        /* Typing anywhere opens the bar: the toggle follows. */
+        this.search_bar.notify["search-mode-enabled"].connect (() => {
+            if (this.search_toggle.active != this.search_bar.search_mode_enabled)
+                this.search_toggle.active = this.search_bar.search_mode_enabled;
+        });
         this.search_toggle = new Gtk.ToggleButton () {
             icon_name = Utils.icon ("system-search-symbolic"),
             tooltip_text = _("Search events"),

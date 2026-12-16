@@ -417,8 +417,8 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
                 active = goa_on,
             };
             var settings_row = new Adw.ActionRow () {
-                title = _("Open GNOME Online Accounts"),
-                subtitle = _("Manage system accounts in Settings"),
+                title = _("Open Online Accounts"),
+                subtitle = _("Manage the accounts of this system"),
                 activatable = goa_on,
                 sensitive = goa_on,
             };
@@ -1101,7 +1101,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             } else {
                 var edit = new Gtk.Button.with_label (_("Edit")) {
                     valign = Gtk.Align.CENTER,
-                    tooltip_text = _("Open this account in GNOME Settings"),
+                    tooltip_text = _("Open this account in Online Accounts"),
                 };
                 edit.add_css_class ("flat");
                 edit.clicked.connect (() => {

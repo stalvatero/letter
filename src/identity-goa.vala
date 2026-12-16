@@ -188,38 +188,85 @@ public class Mail.IdentityGoa : Object {
         );
     }
 
-    /* One host shell picks the app, so nothing depends on a separate
-     * “is it installed?” probe from inside the sandbox. */
-    private const string ADD_ACCOUNT_SCRIPT =
-        "if command -v gnome-online-accounts-gtk >/dev/null 2>&1; then exec gnome-online-accounts-gtk; "
-        + "elif command -v gnome-control-center >/dev/null 2>&1; then exec gnome-control-center online-accounts; "
-        + "else exit 127; fi";
+    /** The Online Accounts window (GNOME Settings or the standalone app). */
+    public static void open_add_account () {
+        Utils.open_online_accounts ();
+    }
+
+    public enum AddResult {
+        ADDED,
+        DISMISSED,
+        EXISTS,
+        FAILED,
+        /* This host cannot open the provider directly: use the window. */
+        UNAVAILABLE,
+    }
 
     /**
-     * Open the place where the user adds a Google account: GNOME Settings on
-     * GNOME, the standalone Online Accounts app elsewhere (Cinnamon, KDE …).
+     * Sign in to one provider ("google") straight away: GOA's own sign-in
+     * dialog, without the list of providers. A small script on the host
+     * (resource goa-add-account.py) calls the host's GOA backend, so the
+     * account, its tokens and its keyring entry are GOA's as usual.
      */
-    public static void open_add_account () {
-        if (Utils.is_gnome_session ()) {
-            Utils.open_online_accounts ();
-            return;
-        }
-        string[] argv;
-        if (Utils.running_in_flatpak ())
-            argv = { "flatpak-spawn", "--host", "sh", "-c", ADD_ACCOUNT_SCRIPT };
-        else
-            argv = { "sh", "-c", ADD_ACCOUNT_SCRIPT };
+    private static bool adding;
+
+    public static async AddResult add_provider_account (string provider, out string message) {
+        message = "";
+        if (Environment.get_variable ("LETTER_GOA_WINDOW") == "1")
+            return AddResult.UNAVAILABLE;
+        /* One sign-in dialog at a time. */
+        if (adding)
+            return AddResult.DISMISSED;
+        adding = true;
+        var result = yield run_add_script (provider, out message);
+        adding = false;
+        return result;
+    }
+
+    private static async AddResult run_add_script (string provider, out string message) {
+        message = "";
+        string script;
         try {
-            Pid pid;
-            Process.spawn_async (null, argv, null,
-                SpawnFlags.SEARCH_PATH | SpawnFlags.DO_NOT_REAP_CHILD, null, out pid);
-            ChildWatch.add (pid, (p, status) => {
-                if (!Process.if_exited (status) || Process.exit_status (status) != 0)
-                    warning ("Online Accounts app did not start (wait status %d)", status);
-                Process.close_pid (p);
-            });
+            var bytes = resources_lookup_data ("/io/github/stalvatero/Letter/goa-add-account.py",
+                                               ResourceLookupFlags.NONE);
+            script = (string) bytes.get_data ();
         } catch (Error e) {
-            warning ("Could not open Online Accounts: %s", e.message);
+            return AddResult.UNAVAILABLE;
+        }
+        string[] argv = {};
+        if (Utils.running_in_flatpak ()) {
+            argv += "flatpak-spawn";
+            argv += "--host";
+        }
+        argv += "python3";
+        argv += "-I";
+        argv += "-c";
+        argv += script;
+        argv += provider;
+        try {
+            var process = new Subprocess.newv (argv, SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_PIPE);
+            string? out_text, err_text;
+            yield process.communicate_utf8_async (null, null, out out_text, out err_text);
+            if (!process.get_if_exited ())
+                return AddResult.UNAVAILABLE;
+            switch (process.get_exit_status ()) {
+            case 0:
+                return AddResult.ADDED;
+            case 3:
+                return AddResult.DISMISSED;
+            case 5:
+                return AddResult.EXISTS;
+            case 6:
+                message = (err_text ?? "").strip ();
+                return AddResult.FAILED;
+            default:
+                /* 4, or python3 missing (127): the window still works. */
+                debug ("GOA direct add unavailable: %s", (err_text ?? "").strip ());
+                return AddResult.UNAVAILABLE;
+            }
+        } catch (Error e) {
+            debug ("GOA direct add: %s", e.message);
+            return AddResult.UNAVAILABLE;
         }
     }
 

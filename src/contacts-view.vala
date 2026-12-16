@@ -75,6 +75,11 @@ public class Mail.ContactsSearchField : Gtk.Box {
         append (this.clear_button);
     }
 
+    /* For Gtk.SearchBar.connect_entry: typed keys land in the field. */
+    public Gtk.Editable editable {
+        get { return this.input; }
+    }
+
     public new void grab_focus () {
         this.input.grab_focus ();
     }
@@ -310,6 +315,12 @@ public class Mail.ContactsView : Adw.Bin {
             child = this.search_field,
             key_capture_widget = this,
         };
+        this.search_bar.connect_entry (this.search_field.editable);
+        /* Typing anywhere opens the bar: the toggle follows. */
+        this.search_bar.notify["search-mode-enabled"].connect (() => {
+            if (this.search_toggle.active != this.search_bar.search_mode_enabled)
+                this.search_toggle.active = this.search_bar.search_mode_enabled;
+        });
         this.search_toggle = new Gtk.ToggleButton () {
             icon_name = Utils.icon ("system-search-symbolic"),
             tooltip_text = _("Search contacts"),
@@ -987,12 +998,13 @@ public class Mail.ContactsView : Adw.Bin {
                 });
             }
         }
-        add_book_row (new BookRef () {
-            account = account,
-            folder_id = "gal",
-            gal = true,
-            name = _("Global Address List"),
-        });
+        if (!IdentityOAuth.microsoft_personal (ident))
+            add_book_row (new BookRef () {
+                account = account,
+                folder_id = "gal",
+                gal = true,
+                name = _("Global Address List"),
+            });
     }
 
     /* Google: the account's CardDAV books, My Contacts first. Read only

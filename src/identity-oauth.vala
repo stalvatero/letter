@@ -55,6 +55,20 @@ public class Mail.IdentityOAuth : Object {
         + "User.Read Mail.ReadWrite Mail.Send "
         + "Contacts.Read Contacts.ReadWrite People.Read User.ReadBasic.All "
         + "Calendars.ReadWrite.Shared";
+    /**
+     * Personal Microsoft accounts (Hotmail, Outlook.com) get no *.Shared and
+     * no directory scopes: Microsoft drops them without a word, so the
+     * calendars were refused. They ask for Calendars.ReadWrite instead.
+     * Work accounts keep MICROSOFT_GRAPH_SCOPE, the set IT consented to.
+     */
+    public const string MICROSOFT_GRAPH_SCOPE_PERSONAL =
+        "offline_access openid email profile "
+        + "User.Read Mail.ReadWrite Mail.Send "
+        + "Contacts.Read Contacts.ReadWrite People.Read "
+        + "Calendars.ReadWrite";
+    /* The tenant of every personal Microsoft account. */
+    private const string MICROSOFT_CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
     /** Fixed loopback — register this exact URI on the Letter Azure app. */
     public const uint16 MICROSOFT_REDIRECT_PORT = 8743;
     public const string MICROSOFT_REDIRECT_URI =
@@ -218,15 +232,17 @@ public class Mail.IdentityOAuth : Object {
      */
     public async IdentityOAuthProfile sign_in_microsoft_reconsent (
         string? login_hint = null,
-        Cancellable? cancellable = null
+        Cancellable? cancellable = null,
+        string? scope_override = null
     ) throws Error {
-        return yield sign_in_microsoft_with_prompt (false, cancellable, login_hint);
+        return yield sign_in_microsoft_with_prompt (false, cancellable, login_hint, scope_override);
     }
 
     private async IdentityOAuthProfile sign_in_microsoft_with_prompt (
         bool force_consent,
         Cancellable? cancellable,
-        string? login_hint = null
+        string? login_hint = null,
+        string? scope_override = null
     ) throws Error {
         var client_id = microsoft_client_id ();
         if (client_id == null) {
@@ -235,7 +251,7 @@ public class Mail.IdentityOAuth : Object {
             );
         }
         var tenant = microsoft_tenant ();
-        var scope = microsoft_mail_uses_graph () ? MICROSOFT_GRAPH_SCOPE : MICROSOFT_SCOPE;
+        var scope = scope_override ?? (microsoft_mail_uses_graph () ? MICROSOFT_GRAPH_SCOPE : MICROSOFT_SCOPE);
         var tokens = yield authorize_pkce (
             "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize".printf (tenant),
             "https://login.microsoftonline.com/%s/oauth2/v2.0/token".printf (tenant),
@@ -251,6 +267,30 @@ public class Mail.IdentityOAuth : Object {
         remember_oauth_client ("microsoft", client_id);
         /* Resource-specific access tokens cannot call Graph /me — use OIDC id_token. */
         var profile = profile_from_microsoft_id_token (tokens.id_token);
+        /* A personal account: ask again for the scopes Microsoft gives such
+         * accounts (calendar). The browser is already signed in, so this is
+         * one consent page. */
+        if (scope == MICROSOFT_GRAPH_SCOPE && personal_id_token (tokens.id_token)) {
+            tokens = yield authorize_pkce (
+                "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize".printf (tenant),
+                "https://login.microsoftonline.com/%s/oauth2/v2.0/token".printf (tenant),
+                client_id,
+                microsoft_client_secret (),
+                MICROSOFT_GRAPH_SCOPE_PERSONAL,
+                false,
+                MICROSOFT_REDIRECT_PORT,
+                cancellable,
+                force_consent,
+                profile.email
+            );
+            var again = profile_from_microsoft_id_token (tokens.id_token);
+            if (IdentityCatalog.normalize_account_email (again.email ?? "")
+                != IdentityCatalog.normalize_account_email (profile.email ?? ""))
+                throw new IdentityOAuthError.TOKEN (
+                    _("Signed in as “%s”, but this Letter account is “%s”.")
+                        .printf (again.email ?? "", profile.email ?? ""));
+            profile = again;
+        }
         profile.tokens = tokens;
         return profile;
     }
@@ -295,6 +335,8 @@ public class Mail.IdentityOAuth : Object {
             return _("Read global address list");
         case "Calendars.ReadWrite.Shared":
             return _("Read and write your calendars and those shared with you");
+        case "Calendars.ReadWrite":
+            return _("Read and write your calendars");
         case "User.Read":
             return _("Read user profile");
         case "Mail.ReadWrite":
@@ -326,6 +368,10 @@ public class Mail.IdentityOAuth : Object {
         }
 
         var missing = new GenericArray<string> ();
+        if (graph_scope_for (account) == MICROSOFT_GRAPH_SCOPE_PERSONAL) {
+            missing.add ("Calendars.ReadWrite");
+            return missing;
+        }
         if (access == null || !access_token_is_jwt (access)) {
             foreach (var s in microsoft_graph_upgrade_delegated_scopes ())
                 missing.add (s);
@@ -370,7 +416,7 @@ public class Mail.IdentityOAuth : Object {
             return true;
 
         var stamp = account.graph_scope_stamp ?? "";
-        if (stamp == MICROSOFT_GRAPH_SCOPE)
+        if (stamp == graph_scope_for (account))
             return false;
 
         /* Work JWT already has every required scp — quiet stamp, no dialog. */
@@ -420,7 +466,8 @@ public class Mail.IdentityOAuth : Object {
         }
 
         var oauth = new IdentityOAuth ();
-        var profile = yield oauth.sign_in_microsoft_reconsent (account.email, cancellable);
+        var wanted = graph_scope_for (account);
+        var profile = yield oauth.sign_in_microsoft_reconsent (account.email, cancellable, wanted);
         var signed = IdentityCatalog.normalize_account_email (profile.email ?? "");
         var expect = IdentityCatalog.normalize_account_email (account.email ?? "");
         if (signed.length == 0 || expect.length == 0 || signed != expect) {
@@ -449,8 +496,8 @@ public class Mail.IdentityOAuth : Object {
             );
         }
 
-        IdentityCatalog.set_graph_scope_stamp (account.id, MICROSOFT_GRAPH_SCOPE);
-        account.graph_scope_stamp = MICROSOFT_GRAPH_SCOPE;
+        IdentityCatalog.set_graph_scope_stamp (account.id, wanted);
+        account.graph_scope_stamp = wanted;
         message (
             "Microsoft Graph re-consent OK for %s (stamp updated, same account id)",
             account.email
@@ -462,6 +509,9 @@ public class Mail.IdentityOAuth : Object {
      * the new access token covers required delegated scopes (work JWT).
      */
     private static bool try_silent_graph_scope_upgrade (IdentityAccount account) {
+        /* A personal account needs its consent page for new scopes. */
+        if (graph_scope_for (account) == MICROSOFT_GRAPH_SCOPE_PERSONAL)
+            return false;
         try {
             IdentityOAuthTokens? graph = null;
             try {
@@ -498,6 +548,53 @@ public class Mail.IdentityOAuth : Object {
             debug ("Silent Graph scope upgrade failed: %s", e.message);
             return false;
         }
+    }
+
+    private static bool personal_id_token (string? id_token) {
+        if (id_token == null || id_token.length == 0)
+            return false;
+        return (jwt_string_claim (id_token, "tid") ?? "") == MICROSOFT_CONSUMER_TENANT;
+    }
+
+    /**
+     * Graph scopes for this account. Personal accounts are known by their
+     * stamp, or by their access token: Microsoft gives them opaque tokens,
+     * work accounts JWTs.
+     */
+    public static string graph_scope_for (IdentityAccount account) {
+        if ((account.graph_scope_stamp ?? "") == MICROSOFT_GRAPH_SCOPE_PERSONAL)
+            return MICROSOFT_GRAPH_SCOPE_PERSONAL;
+        string? access = null;
+        try {
+            var graph = IdentitySecrets.lookup_oauth_tokens (graph_secret_id (account.id));
+            if (graph != null && graph.access_token != null && graph.access_token.length > 0)
+                access = graph.access_token;
+            if (access == null) {
+                var primary = IdentitySecrets.lookup_oauth_tokens (account.id);
+                if (primary != null && primary.access_token != null && primary.access_token.length > 0)
+                    access = primary.access_token;
+            }
+        } catch (Error e) {
+        }
+        return graph_scope_for_token (access);
+    }
+
+    /* What a refresh asks for: the scopes already granted, so a personal
+     * account still waiting for its calendar consent keeps its mail. */
+    private static string consented_graph_scope (IdentityAccount account) {
+        return (account.graph_scope_stamp ?? "") == MICROSOFT_GRAPH_SCOPE_PERSONAL
+            ? MICROSOFT_GRAPH_SCOPE_PERSONAL : MICROSOFT_GRAPH_SCOPE;
+    }
+
+    /** Hotmail / Outlook.com: no organization directory, no shared scopes. */
+    public static bool microsoft_personal (IdentityAccount account) {
+        return graph_scope_for (account) == MICROSOFT_GRAPH_SCOPE_PERSONAL;
+    }
+
+    public static string graph_scope_for_token (string? access_token) {
+        if (access_token != null && access_token.length > 0 && !access_token_is_jwt (access_token))
+            return MICROSOFT_GRAPH_SCOPE_PERSONAL;
+        return MICROSOFT_GRAPH_SCOPE;
     }
 
     private static bool access_token_is_jwt (string access_token) {
@@ -621,7 +718,7 @@ public class Mail.IdentityOAuth : Object {
         };
 
         try {
-            return refresh_access_token_sync (account, seed, MICROSOFT_GRAPH_SCOPE);
+            return refresh_access_token_sync (account, seed, consented_graph_scope (account));
         } catch (Error e) {
             var msg = (e.message ?? "").down ();
             if (msg.contains ("interaction_required")
@@ -675,7 +772,8 @@ public class Mail.IdentityOAuth : Object {
         var oauth = new IdentityOAuth ();
         IdentityOAuthTokens refreshed;
         var kind = (account.kind ?? "").down ();
-        var graph_refresh = force_scope != null && force_scope == MICROSOFT_GRAPH_SCOPE;
+        var graph_refresh = force_scope != null
+            && (force_scope == MICROSOFT_GRAPH_SCOPE || force_scope == MICROSOFT_GRAPH_SCOPE_PERSONAL);
         if (kind == "google") {
             var client_id = google_client_id ();
             if (client_id == null)
