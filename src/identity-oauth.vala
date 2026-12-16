@@ -564,6 +564,8 @@ public class Mail.IdentityOAuth : Object {
      * Microsoft IMAP/SMTP path — outlook.office.com resource.
      */
     public static string ensure_access_token_sync (IdentityAccount account) throws Error {
+        if (account.uses_goa ())
+            return IdentityGoa.access_token_sync (account);
         var stored = IdentitySecrets.lookup_oauth_tokens (account.id);
         if (stored == null || stored.access_token == null || stored.access_token.length == 0) {
             throw new IdentityOAuthError.TOKEN (
@@ -641,6 +643,10 @@ public class Mail.IdentityOAuth : Object {
 
     /** Ignore expires_at and refresh (XOAUTH2 rejected a still-cached access token). */
     public static string force_refresh_access_token_sync (IdentityAccount account) throws Error {
+        if (account.uses_goa ()) {
+            IdentityGoa.ensure_credentials_sync (account);
+            return IdentityGoa.access_token_sync (account);
+        }
         var stored = IdentitySecrets.lookup_oauth_tokens (account.id);
         if (stored == null || stored.refresh_token == null || stored.refresh_token.length == 0) {
             throw new IdentityOAuthError.TOKEN (

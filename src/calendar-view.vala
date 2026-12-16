@@ -1,6 +1,7 @@
 /**
  * Calendar workspace. Local calendars live on disk. Remote calendars belong
- * to Letter accounts (Microsoft Graph) and are cached on disk.
+ * to Letter accounts (Microsoft Graph; Google through Online Accounts, read
+ * only for now) and are cached on disk.
  */
 public class Mail.CalendarView : Adw.Bin {
     private const int HOUR_PX = 64;
@@ -52,6 +53,8 @@ public class Mail.CalendarView : Adw.Bin {
         public string id = "";
         public string name = "";
         public IdentityAccount identity;
+        /* "graph" or "google": also the calendar key prefix. */
+        public string provider = "graph";
     }
 
     private class AgendaMark : Object {
@@ -519,7 +522,9 @@ public class Mail.CalendarView : Adw.Bin {
         this.accounts = new GenericArray<Account> ();
         for (uint i = 0; i < next.length; i++) {
             var account = next[i];
-            if (account.backend_name == "letter-graph" && account.enabled)
+            if (!account.enabled)
+                continue;
+            if (account.backend_name == "letter-graph" || google_calendar_account (account))
                 this.accounts.add (account);
         }
         if (this.opened)
@@ -4044,6 +4049,35 @@ public class Mail.CalendarView : Adw.Bin {
         return null;
     }
 
+    /* Gmail signed in through Online Accounts: its token carries the
+     * calendar scope. Letter's own Google client does not ask for it. */
+    private static bool google_calendar_account (Account account) {
+        if (account.kind != AccountKind.GOOGLE || account.backend_name != "letter-imap")
+            return false;
+        var ident = identity_for (account);
+        return ident != null && ident.uses_goa ();
+    }
+
+    /* "graph|account|calendar" or "google|account|calendar". */
+    private static bool split_remote_key (string key, out string account_id, out string calendar_id) {
+        if (key.has_prefix ("google|")) {
+            account_id = "";
+            calendar_id = "";
+            var rest = key.substring (7);
+            var bar = rest.index_of_char ('|');
+            if (bar <= 0)
+                return false;
+            account_id = rest.substring (0, bar);
+            calendar_id = rest.substring (bar + 1);
+            return calendar_id.length > 0;
+        }
+        return split_graph_key (key, out account_id, out calendar_id);
+    }
+
+    private static bool is_remote_key (string key) {
+        return key.has_prefix ("graph|") || key.has_prefix ("google|");
+    }
+
     private static bool split_graph_key (string key, out string account_id, out string calendar_id) {
         account_id = "";
         calendar_id = "";
@@ -4079,8 +4113,12 @@ public class Mail.CalendarView : Adw.Bin {
                 id = account.source_uid ?? account.uid,
                 name = account.email ?? account.display_name,
                 identity = ident,
+                provider = account.backend_name == "letter-graph" ? "graph" : "google",
             });
         }
+        var providers = new HashTable<string, string> (str_hash, str_equal);
+        for (uint i = 0; i < mailboxes.length; i++)
+            providers.set (mailboxes[i].id, mailboxes[i].provider);
         var start_iso = from.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
         var end_iso = to.to_utc ().format ("%Y-%m-%dT%H:%M:%SZ");
         var remote_cals = new GenericArray<RemoteCalendar> ();
@@ -4095,6 +4133,11 @@ public class Mail.CalendarView : Adw.Bin {
         new Thread<void*> ("letter-calendar", () => {
             for (uint i = 0; i < mailboxes.length; i++) {
                 var box = mailboxes[i];
+                if (box.provider == "google") {
+                    read_google_range (box, start_iso, end_iso, remote_cals, remote_hits,
+                        hit_accounts, fetched_ids);
+                    continue;
+                }
                 try {
                     var token = IdentityOAuth.ensure_microsoft_graph_access_sync (box.identity);
                     var client = new LetterGraph.Client (token);
@@ -4166,7 +4209,8 @@ public class Mail.CalendarView : Adw.Bin {
         var remote = new GenericArray<EventItem> ();
         for (uint i = 0; i < remote_hits.length; i++) {
             var hit = remote_hits[i];
-            var calendar = keys.get ("graph|%s|%s".printf (hit_accounts[i], hit.calendar_id));
+            var calendar = keys.get ("%s|%s|%s".printf (
+                providers.get (hit_accounts[i]) ?? "graph", hit_accounts[i], hit.calendar_id));
             if (calendar == null)
                 continue;
             remote.add (new EventItem () {
@@ -4220,7 +4264,7 @@ public class Mail.CalendarView : Adw.Bin {
         for (uint i = 0; i < this.remote_events.length; i++) {
             var prior = this.remote_events[i];
             string account_id, calendar_id;
-            if (!split_graph_key (prior.calendar_key, out account_id, out calendar_id))
+            if (!split_remote_key (prior.calendar_key, out account_id, out calendar_id))
                 continue;
             if (!still.contains (account_id))
                 continue;
@@ -4258,6 +4302,48 @@ public class Mail.CalendarView : Adw.Bin {
             this.told_graph_denied = true;
             var window = get_root () as Window;
             window?.show_toast (_("Microsoft has not granted calendar access yet. Sign in again after the permission is added in Azure."));
+        }
+    }
+
+    /* One Google account, on the worker thread: calendars and the events of
+     * [start_iso, end_iso). Read only until Letter writes to Google. */
+    private static void read_google_range (
+        RemoteMailbox box,
+        string start_iso,
+        string end_iso,
+        GenericArray<RemoteCalendar> remote_cals,
+        GenericArray<LetterGraph.GraphEvent> remote_hits,
+        GenericArray<string> hit_accounts,
+        GenericArray<string> fetched_ids
+    ) {
+        try {
+            var token = IdentityOAuth.ensure_access_token_sync (box.identity);
+            var client = new LetterGoogle.Client (token);
+            var cals = client.list_calendars_sync (null);
+            fetched_ids.add (box.id);
+            for (uint c = 0; c < cals.length; c++) {
+                var cal = cals[c];
+                remote_cals.add (new RemoteCalendar () {
+                    key = "google|%s|%s".printf (box.id, cal.id),
+                    account_id = box.id,
+                    calendar_id = cal.id,
+                    name = cal.name,
+                    section = box.name,
+                    color = cal.color,
+                    can_edit = false,
+                    is_default = cal.is_default,
+                    own = cal.owner_address.length == 0,
+                });
+                try {
+                    client.list_events_sync (cal, start_iso, end_iso, remote_hits, null);
+                } catch (Error e) {
+                    warning ("Google calendar “%s”: %s", cal.name, e.message);
+                }
+                while (hit_accounts.length < remote_hits.length)
+                    hit_accounts.add (box.id);
+            }
+        } catch (Error e) {
+            warning ("Google calendars “%s”: %s", box.name, e.message);
         }
     }
 
@@ -4502,7 +4588,7 @@ public class Mail.CalendarView : Adw.Bin {
                 foreach (var node in root.get_array_member ("calendars").get_elements ()) {
                     var o = node.get_object ();
                     var key = json_string (o, "key");
-                    if (!key.has_prefix ("graph|"))
+                    if (!is_remote_key (key))
                         continue;
                     this.remote_calendars.add (new RemoteCalendar () {
                         key = key,
@@ -4526,7 +4612,7 @@ public class Mail.CalendarView : Adw.Bin {
                 foreach (var node in root.get_array_member ("events").get_elements ()) {
                     var o = node.get_object ();
                     var key = json_string (o, "calendar_key");
-                    if (!key.has_prefix ("graph|") || !o.has_member ("start") || !o.has_member ("end"))
+                    if (!is_remote_key (key) || !o.has_member ("start") || !o.has_member ("end"))
                         continue;
                     var item = new EventItem () {
                         id = json_string (o, "id"),

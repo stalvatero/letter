@@ -156,6 +156,7 @@ install_data(
     'icons/hicolor/symbolic/actions/letter-id-card-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-tag-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-edit-copy-symbolic.svg',
+    'icons/hicolor/symbolic/actions/letter-external-link-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-image-x-generic-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-insert-link-symbolic.svg',
     'icons/hicolor/symbolic/actions/letter-list-add-symbolic.svg',

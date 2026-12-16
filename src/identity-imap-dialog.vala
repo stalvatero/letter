@@ -1,8 +1,11 @@
 /**
- * In-app Letter Identity wizard — add mail without GNOME Online Accounts.
+ * In-app Letter Identity wizard.
  *
- * Google / Microsoft → native OAuth (not yet); IMAP password only for
- * providers that expose real IMAP LOGIN (Fastmail, mailbox.org, ISP, …).
+ * Google → one page that picks the way in by itself: an account already in
+ * GNOME Online Accounts, signing in there (Letter attaches the new account
+ * when it shows up), or an app password where Online Accounts is missing.
+ * Microsoft → native OAuth. IMAP password for providers with real IMAP LOGIN
+ * (Fastmail, mailbox.org, ISP, …).
  */
 public class Mail.IdentityImapDialog : Adw.Dialog {
     public signal void account_added (string account_id);
@@ -24,9 +27,25 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     private bool name_touched;
     private bool user_touched;
 
+    /* Google page */
+    private Adw.PreferencesPage google_page;
+    private GenericArray<Adw.PreferencesGroup> google_groups = new GenericArray<Adw.PreferencesGroup> ();
+    private Goa.Client? goa_client;
+    private bool goa_watching;
+    private bool waiting_for_goa;
+    private Cancellable google_cancel = new Cancellable ();
+
+    /* Gmail app password page */
+    private Adw.Banner app_error_banner;
+    private Adw.EntryRow app_email_row;
+    private Adw.PasswordEntryRow app_password_row;
+    private Adw.EntryRow app_name_row;
+    private Gtk.Button app_add_button;
+
     public IdentityImapDialog () {
-        Object (title: _("Add Mail Account"), content_width: 460, content_height: 520);
+        Object (title: _("Add Mail Account"), content_width: 460, content_height: 560);
         build_ui ();
+        this.closed.connect (() => this.google_cancel.cancel ());
     }
 
     private void build_ui () {
@@ -58,11 +77,11 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
 
         var google = new Adw.ActionRow () {
             title = _("Google"),
-            subtitle = _("Gmail — Sign in with Google"),
+            subtitle = _("Gmail and Google Workspace"),
             activatable = true,
         };
         google.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
-        google.activated.connect (() => start_oauth.begin ("google"));
+        google.activated.connect (open_google_page);
 
         var microsoft = new Adw.ActionRow () {
             title = _("Microsoft"),
@@ -88,7 +107,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         box.append (list);
 
         var hint = new Gtk.Label (
-            _("Google and Microsoft open your browser to sign in. IMAP is for hosts with a normal password (or app password).")
+            _("Microsoft opens your browser to sign in. IMAP is for hosts with a normal password (or app password).")
         ) {
             wrap = true,
             justify = Gtk.Justification.CENTER,
@@ -226,6 +245,423 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         return new Adw.NavigationPage (toolbar, _("IMAP Account")) {
             tag = "imap",
         };
+    }
+
+    /* ---- Google ------------------------------------------------------- */
+
+    private void open_google_page () {
+        if (this.nav.find_page ("google") == null) {
+            var header = new Adw.HeaderBar ();
+            this.google_page = new Adw.PreferencesPage ();
+            var toolbar = new Adw.ToolbarView () {
+                content = this.google_page,
+            };
+            toolbar.add_top_bar (header);
+            this.nav.push (new Adw.NavigationPage (toolbar, _("Google")) {
+                tag = "google",
+            });
+        } else {
+            this.nav.push_by_tag ("google");
+        }
+        refresh_google_page.begin ();
+    }
+
+    private async void refresh_google_page () {
+        var goa = IdentityGoa.available ();
+        var accounts = yield IdentityGoa.list_google (this.google_cancel);
+        if (this.google_cancel.is_cancelled ())
+            return;
+        if (goa)
+            yield watch_goa ();
+
+        IdentityCatalog? catalog = null;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            warning ("Identity catalog: %s", e.message);
+        }
+
+        /* Signed in from this page: attach the first new account at once. */
+        if (this.waiting_for_goa) {
+            for (uint i = 0; i < accounts.length; i++) {
+                var existing = catalog?.find_by_email (accounts[i].email);
+                if (existing == null || !existing.uses_goa ()) {
+                    this.waiting_for_goa = false;
+                    use_goa_account (accounts[i]);
+                    return;
+                }
+            }
+        }
+
+        for (uint i = 0; i < this.google_groups.length; i++)
+            this.google_page.remove (this.google_groups[i]);
+        this.google_groups.remove_range (0, this.google_groups.length);
+
+        if (goa)
+            add_google_goa_group (accounts, catalog);
+        else
+            add_google_install_group ();
+        add_google_app_password_group (goa);
+
+        if (IdentityOAuth.google_client_id () != null
+            && IdentityOAuth.google_client_secret () != null) {
+            var dev = new Adw.PreferencesGroup () {
+                title = _("Letter OAuth client"),
+                description = _("Only for testing: signs in with the Google OAuth client set in the environment."),
+            };
+            var row = new Adw.ActionRow () {
+                title = _("Sign in with Google"),
+                activatable = true,
+            };
+            row.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
+            row.activated.connect (() => start_oauth.begin ("google"));
+            dev.add (row);
+            add_google_group (dev);
+        }
+    }
+
+    private void add_google_group (Adw.PreferencesGroup group) {
+        this.google_page.add (group);
+        this.google_groups.add (group);
+    }
+
+    private async void watch_goa () {
+        if (this.goa_watching)
+            return;
+        this.goa_watching = true;
+        try {
+            this.goa_client = yield new Goa.Client (this.google_cancel);
+            this.goa_client.account_added.connect (() => refresh_google_page.begin ());
+            this.goa_client.account_changed.connect (() => refresh_google_page.begin ());
+            this.goa_client.account_removed.connect (() => refresh_google_page.begin ());
+        } catch (Error e) {
+            debug ("GOA watch: %s", e.message);
+        }
+    }
+
+    private void add_google_goa_group (GenericArray<IdentityGoa.GoogleAccount> accounts,
+                                       IdentityCatalog? catalog) {
+        var group = new Adw.PreferencesGroup () {
+            title = _("Online Accounts"),
+            description = _("Recommended. You sign in to Google once in Online Accounts; Letter syncs the mail with its own engine."),
+        };
+        for (uint i = 0; i < accounts.length; i++) {
+            var found = accounts[i];
+            var row = new Adw.ActionRow () {
+                title = found.email,
+                subtitle = found.display_name != found.email ? found.display_name : "",
+                title_lines = 1,
+                use_markup = false,
+            };
+            var existing = catalog?.find_by_email (found.email);
+            if (existing != null && existing.uses_goa ()) {
+                var done = new Gtk.Label (_("Already in Letter")) {
+                    valign = Gtk.Align.CENTER,
+                };
+                done.add_css_class ("dim-label");
+                row.add_suffix (done);
+            } else {
+                var use = new Gtk.Button.with_label (_("Use")) {
+                    valign = Gtk.Align.CENTER,
+                };
+                use.add_css_class ("suggested-action");
+                use.clicked.connect (() => use_goa_account (found));
+                row.add_suffix (use);
+            }
+            group.add (row);
+        }
+
+        var add = new Adw.ActionRow () {
+            title = accounts.length > 0 ? _("Another Google account") : _("Sign in with Google"),
+            subtitle = this.waiting_for_goa
+                ? _("In the window that opened, choose <b>Google</b> and sign in. Letter is waiting for the account…")
+                : _("Opens Online Accounts: choose <b>Google</b> there. Letter adds the account as soon as you are signed in."),
+            use_markup = true,
+            activatable = true,
+        };
+        if (this.waiting_for_goa) {
+            add.add_suffix (new Adw.Spinner ());
+        } else {
+            add.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
+        }
+        add.activated.connect (() => {
+            this.waiting_for_goa = true;
+            IdentityGoa.open_add_account ();
+            refresh_google_page.begin ();
+        });
+        group.add (add);
+        add_google_group (group);
+    }
+
+    private void add_google_install_group () {
+        var group = new Adw.PreferencesGroup () {
+            title = _("Online Accounts"),
+            description = _("Recommended: one Google sign-in for mail, and later calendar and contacts too. Online Accounts is not installed on this system yet — install it once, then come back here."),
+        };
+        var command = IdentityGoa.install_command ();
+        if (command != null) {
+            var row = new Adw.ActionRow () {
+                title = _("Install with this command in a terminal"),
+                subtitle = command,
+                subtitle_selectable = true,
+            };
+            row.add_css_class ("property");
+            var copy = new Gtk.Button.from_icon_name (Utils.icon ("letter-edit-copy-symbolic")) {
+                valign = Gtk.Align.CENTER,
+                tooltip_text = _("Copy"),
+            };
+            copy.add_css_class ("flat");
+            copy.clicked.connect (() => {
+                copy.get_clipboard ().set_text (command);
+                copy.tooltip_text = _("Copied");
+            });
+            row.add_suffix (copy);
+            group.add (row);
+        } else {
+            group.add (new Adw.ActionRow () {
+                title = _("Install “gnome-online-accounts-gtk”"),
+                subtitle = _("Look for it in your distribution’s software centre or package manager."),
+            });
+        }
+        var again = new Adw.ButtonRow () {
+            title = _("Check Again"),
+        };
+        again.activated.connect (() => {
+            IdentityGoa.reload_bus_services ();
+            refresh_google_page.begin ((obj, res) => {
+                refresh_google_page.end (res);
+                if (!IdentityGoa.available ())
+                    hint_relogin ();
+            });
+        });
+        group.add (again);
+        add_google_group (group);
+    }
+
+    /* Still missing after “Check again”: the session bus may need a new login. */
+    private void hint_relogin () {
+        for (uint i = 0; i < this.google_groups.length; i++) {
+            var g = this.google_groups[i];
+            if (g.title == _("Online Accounts")) {
+                g.description = _("Online Accounts was not found yet. If you just installed it, log out and back in, then try again.");
+                return;
+            }
+        }
+    }
+
+    private void add_google_app_password_group (bool goa) {
+        var group = new Adw.PreferencesGroup () {
+            title = _("App password"),
+            description = goa
+                ? _("Without Online Accounts: mail only, with a password you create in your Google account.")
+                : _("Works right away: mail only, with a password you create in your Google account."),
+        };
+        var row = new Adw.ActionRow () {
+            title = _("Use an app password"),
+            subtitle = _("Three short steps"),
+            activatable = true,
+        };
+        row.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
+        row.activated.connect (open_app_password_page);
+        group.add (row);
+        add_google_group (group);
+    }
+
+    private void use_goa_account (IdentityGoa.GoogleAccount found) {
+        try {
+            var catalog = IdentityCatalog.load ();
+            var acc = catalog.add_goa_google (found.email, found.display_name, found.goa_id);
+            catalog.save ();
+            account_added (acc.id);
+            close ();
+        } catch (Error e) {
+            var err = new Adw.AlertDialog (_("Could not add the account"), e.message);
+            err.add_response ("ok", _("OK"));
+            err.present (this);
+        }
+    }
+
+    /* ---- Gmail app password -------------------------------------------- */
+
+    private void open_app_password_page () {
+        if (this.nav.find_page ("gmail-app-password") == null)
+            this.nav.push (build_app_password_page ());
+        else
+            this.nav.push_by_tag ("gmail-app-password");
+    }
+
+    private Adw.NavigationPage build_app_password_page () {
+        var header = new Adw.HeaderBar ();
+        this.app_add_button = new Gtk.Button.with_label (_("Add")) {
+            sensitive = false,
+        };
+        this.app_add_button.add_css_class ("suggested-action");
+        this.app_add_button.clicked.connect (() => save_app_password.begin ());
+        header.pack_end (this.app_add_button);
+
+        this.app_error_banner = new Adw.Banner ("") {
+            revealed = false,
+        };
+
+        var page = new Adw.PreferencesPage () {
+            description = _("This connects Gmail mail only. Calendar and contacts need Online Accounts."),
+        };
+
+        var step1 = new Adw.PreferencesGroup () {
+            title = _("1. Turn on 2-Step Verification"),
+            description = _("Google offers app passwords only when 2-Step Verification is on. Skip this step if it already is."),
+        };
+        step1.add (link_row (_("2-Step Verification"), "https://myaccount.google.com/signinoptions/twosv"));
+        page.add (step1);
+
+        var step2 = new Adw.PreferencesGroup () {
+            title = _("2. Create an app password"),
+            description = _("Call it “Letter”. Google shows a password of 16 letters: copy it."),
+        };
+        step2.add (link_row (_("App passwords"), "https://myaccount.google.com/apppasswords"));
+        page.add (step2);
+
+        var step3 = new Adw.PreferencesGroup () {
+            title = _("3. Add the account"),
+            description = _("Paste the app password here — not your Google password."),
+        };
+        this.app_email_row = new Adw.EntryRow () {
+            title = _("Gmail address"),
+            input_purpose = Gtk.InputPurpose.EMAIL,
+        };
+        this.app_password_row = new Adw.PasswordEntryRow () {
+            title = _("App password"),
+        };
+        this.app_name_row = new Adw.EntryRow () {
+            title = _("Your name"),
+        };
+        this.app_email_row.changed.connect (update_app_add_sensitive);
+        this.app_password_row.changed.connect (update_app_add_sensitive);
+        this.app_password_row.entry_activated.connect (() => {
+            if (this.app_add_button.sensitive)
+                save_app_password.begin ();
+        });
+        step3.add (this.app_email_row);
+        step3.add (this.app_password_row);
+        step3.add (this.app_name_row);
+        page.add (step3);
+
+        var toolbar = new Adw.ToolbarView () {
+            content = page,
+        };
+        toolbar.add_top_bar (header);
+        toolbar.add_top_bar (this.app_error_banner);
+        return new Adw.NavigationPage (toolbar, _("App Password")) {
+            tag = "gmail-app-password",
+        };
+    }
+
+    private Adw.ActionRow link_row (string title, string uri) {
+        var row = new Adw.ActionRow () {
+            title = title,
+            subtitle = _("Opens in your browser"),
+            activatable = true,
+        };
+        row.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("letter-external-link-symbolic")));
+        row.activated.connect (() => {
+            var parent = get_root () as Gtk.Window;
+            new Gtk.UriLauncher (uri).launch.begin (parent, null);
+        });
+        return row;
+    }
+
+    /* Google shows the password in four groups of four. */
+    private static string app_password_text (string raw) {
+        var b = new StringBuilder ();
+        foreach (unowned string part in raw.split_set (" \t\n"))
+            b.append (part);
+        return b.str;
+    }
+
+    private void update_app_add_sensitive () {
+        if (this.app_error_banner != null)
+            this.app_error_banner.revealed = false;
+        var email = this.app_email_row.text.strip ();
+        this.app_add_button.sensitive = !this.busy
+            && email.index_of_char ('@') > 0
+            && app_password_text (this.app_password_row.text).length > 0;
+    }
+
+    private void show_app_error (string message) {
+        this.app_error_banner.title = message;
+        this.app_error_banner.revealed = true;
+    }
+
+    private async void save_app_password () {
+        if (this.busy)
+            return;
+        var email = this.app_email_row.text.strip ();
+        var password = app_password_text (this.app_password_row.text);
+        var name = this.app_name_row.text.strip ();
+        if (name.length == 0)
+            name = email;
+
+        this.busy = true;
+        update_app_add_sensitive ();
+        this.app_add_button.label = _("Checking…");
+
+        Error? verify_error = null;
+        var pass_copy = password;
+        SourceFunc resume = save_app_password.callback;
+        new Thread<void*> ("letter-gmail-verify", () => {
+            try {
+                IdentityMailVerify.verify_password (
+                    email, pass_copy, "imap.gmail.com", 993, "smtp.gmail.com", 465
+                );
+            } catch (Error e) {
+                verify_error = e;
+            }
+            Idle.add (() => {
+                resume ();
+                return Source.REMOVE;
+            });
+            return null;
+        });
+        yield;
+
+        if (verify_error != null) {
+            this.busy = false;
+            this.app_add_button.label = _("Add");
+            update_app_add_sensitive ();
+            show_app_error (explain_gmail (verify_error));
+            Secret.password_wipe (password);
+            return;
+        }
+
+        try {
+            var catalog = IdentityCatalog.load ();
+            var acc = catalog.add_gmail_app_password (email, name);
+            catalog.save ();
+            IdentitySecrets.store_password (
+                acc.id,
+                _("Letter mail: %s").printf (email),
+                password
+            );
+            Secret.password_wipe (password);
+            account_added (acc.id);
+            close ();
+        } catch (Error e) {
+            this.busy = false;
+            this.app_add_button.label = _("Add");
+            update_app_add_sensitive ();
+            show_app_error (e.message);
+            Secret.password_wipe (password);
+        }
+    }
+
+    private static string explain_gmail (Error e) {
+        var up = (e.message ?? "").up ();
+        if (up.contains ("AUTHENTICATIONFAILED") || up.contains ("INVALID CREDENTIALS")
+            || up.contains ("APPLICATION-SPECIFIC") || up.contains ("BADCREDENTIALS")
+            || up.contains ("535") || up.contains ("LOGIN FAILED")) {
+            return _("Google refused the password. Paste the 16-letter app password, not your Google password, and check that 2-Step Verification is on.");
+        }
+        return IdentityMailVerify.explain (e);
     }
 
     private async void start_oauth (string provider) {

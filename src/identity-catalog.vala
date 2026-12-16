@@ -7,8 +7,13 @@
 public class Mail.IdentityAccount : Object {
     public string id { get; set; }
     public string kind { get; set; default = "imap"; }
-    /** "password" (IMAP LOGIN) or "oauth2" (XOAUTH2). */
+    /**
+     * "password" (IMAP LOGIN), "oauth2" (XOAUTH2 with Letter's own client)
+     * or "goa" (XOAUTH2 with a token from GNOME Online Accounts).
+     */
     public string auth_method { get; set; default = "password"; }
+    /** GOA account id when auth_method is "goa". */
+    public string? goa_id { get; set; }
     /**
      * Local label in the account rail / Preferences — not the From: header.
      * e.g. “Gmail personale”.
@@ -35,8 +40,15 @@ public class Mail.IdentityAccount : Object {
      */
     public string? graph_scope_stamp { get; set; }
 
+    /** Signs in with XOAUTH2 — Letter's own OAuth or a GOA token. */
     public bool uses_oauth2 () {
-        return (this.auth_method ?? "password").down () == "oauth2";
+        var m = (this.auth_method ?? "password").down ();
+        return m == "oauth2" || m == "goa";
+    }
+
+    /** The access token comes from GNOME Online Accounts. */
+    public bool uses_goa () {
+        return (this.auth_method ?? "password").down () == "goa";
     }
 
     /** From: display name for outgoing mail. */
@@ -151,6 +163,7 @@ public class Mail.IdentityCatalog : Object {
                 enabled = !o.has_member ("enabled") || o.get_boolean_member ("enabled"),
                 graph_scope_stamp = o.has_member ("graph_scope_stamp")
                     ? o.get_string_member ("graph_scope_stamp") : null,
+                goa_id = o.has_member ("goa_id") ? o.get_string_member ("goa_id") : null,
             };
             catalog.accounts.add (acc);
         }
@@ -210,6 +223,10 @@ public class Mail.IdentityCatalog : Object {
             if (a.graph_scope_stamp != null && a.graph_scope_stamp.length > 0) {
                 builder.set_member_name ("graph_scope_stamp");
                 builder.add_string_value (a.graph_scope_stamp);
+            }
+            if (a.goa_id != null && a.goa_id.length > 0) {
+                builder.set_member_name ("goa_id");
+                builder.add_string_value (a.goa_id);
             }
             builder.end_object ();
         }
@@ -294,6 +311,53 @@ public class Mail.IdentityCatalog : Object {
             enabled = true,
         };
         this.accounts.add (acc);
+        return acc;
+    }
+
+    public IdentityAccount? find_by_email (string email) {
+        var want = email.down ();
+        for (uint i = 0; i < this.accounts.length; i++) {
+            var a = this.accounts[i];
+            if (a.email != null && a.email.down () == want)
+                return a;
+        }
+        return null;
+    }
+
+    /**
+     * Gmail through GNOME Online Accounts: GOA signs in, Letter's engine
+     * syncs. An existing Google row for the address switches over in place.
+     */
+    public IdentityAccount add_goa_google (string email, string display_name, string goa_id) {
+        var existing = find_by_email (email);
+        if (existing != null && (existing.kind ?? "").down () == "google") {
+            existing.auth_method = "goa";
+            existing.goa_id = goa_id;
+            existing.username = email;
+            existing.enabled = true;
+            return existing;
+        }
+        var acc = add_oauth_google (email, display_name);
+        acc.auth_method = "goa";
+        acc.goa_id = goa_id;
+        return acc;
+    }
+
+    /** Gmail with an app password (IMAP LOGIN) — mail only. */
+    public IdentityAccount add_gmail_app_password (string email, string display_name) {
+        var existing = find_by_email (email);
+        IdentityAccount acc;
+        if (existing != null && (existing.kind ?? "").down () == "google") {
+            acc = existing;
+            acc.display_name = display_name;
+            acc.sender_name = display_name;
+        } else {
+            acc = add_oauth_google (email, display_name);
+        }
+        acc.auth_method = "password";
+        acc.goa_id = null;
+        acc.username = email;
+        acc.enabled = true;
         return acc;
     }
 

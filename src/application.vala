@@ -270,8 +270,90 @@ public class Mail.Application : Adw.Application {
 
     private void finish_account_load () {
         queue_goa_accounts_prompt ();
+        offer_goa_google_engine.begin ();
         /* Drop Sent-harvested addresses that already live in rubriche. */
         this.contacts.refresh_book_email_index.begin ();
+    }
+
+    /**
+     * Google accounts that GOA syncs through Evolution: ask once whether
+     * Letter's engine should take over their mail. GOA keeps the sign-in,
+     * calendar and contacts. Asked again only for accounts added later.
+     */
+    private async void offer_goa_google_engine () {
+        if (!this.settings.get_boolean ("goa-accounts-prompted") || !this.accounts.using_goa)
+            return;
+        var found = yield IdentityGoa.list_google ();
+        if (found.length == 0)
+            return;
+
+        IdentityCatalog catalog;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            warning ("GOA engine offer: %s", e.message);
+            return;
+        }
+        var offered = this.settings.get_strv ("goa-engine-offered");
+        var pending = new GenericArray<IdentityGoa.GoogleAccount> ();
+        string[] now_offered = offered;
+        for (uint i = 0; i < found.length; i++) {
+            var acc = found[i];
+            if (acc.goa_id in offered)
+                continue;
+            if (catalog.find_by_email (acc.email) != null)
+                continue;
+            pending.add (acc);
+            now_offered += acc.goa_id;
+        }
+        if (pending.length == 0)
+            return;
+
+        Gtk.Window? parent = get_active_window ();
+        if (parent == null)
+            parent = main_window ();
+        if (parent == null)
+            return;
+        this.settings.set_strv ("goa-engine-offered", now_offered);
+
+        var addresses = new StringBuilder ();
+        for (uint i = 0; i < pending.length; i++)
+            addresses.append ("\n• %s".printf (pending[i].email));
+        var dialog = new Adw.AlertDialog (
+            ngettext ("Use Letter’s engine for this Google account?",
+                      "Use Letter’s engine for these Google accounts?", pending.length),
+            _("Mail from Online Accounts currently goes through the GNOME/Evolution stack:%s\n\nLetter’s own engine syncs it faster and with smoother local search. You stay signed in through Online Accounts, and calendar and contacts do not change.")
+                .printf (addresses.str)
+        );
+        dialog.add_response ("later", _("Not Now"));
+        dialog.add_response ("letter", _("Use Letter’s Engine"));
+        dialog.set_response_appearance ("letter", Adw.ResponseAppearance.SUGGESTED);
+        dialog.default_response = "letter";
+        dialog.close_response = "later";
+        var response = yield dialog.choose (parent, null);
+        if (response != "letter")
+            return;
+
+        try {
+            catalog = IdentityCatalog.load ();
+            for (uint i = 0; i < pending.length; i++)
+                catalog.add_goa_google (pending[i].email, pending[i].display_name, pending[i].goa_id);
+            catalog.save ();
+        } catch (Error e) {
+            warning ("GOA engine switch: %s", e.message);
+            show_mail_toast (_("Could not switch the account to Letter’s engine"));
+            return;
+        }
+        foreach (var window in get_windows ()) {
+            var mail = window as Window;
+            mail?.release_mail_backend ();
+        }
+        this.accounts.reload_identity ();
+        foreach (var window in get_windows ()) {
+            var mail = window as Window;
+            mail?.on_accounts_changed_public ();
+        }
+        show_mail_toast (_("Mail now uses Letter’s engine"));
     }
 
     private async void maybe_reenable_goa_for_existing_mail () {

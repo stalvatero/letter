@@ -103,7 +103,10 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
             var kind = (this.account.kind ?? "").down ();
             string conn_title;
             string conn_subtitle;
-            if (kind == "google") {
+            if (kind == "google" && this.account.uses_goa ()) {
+                conn_title = _("Google");
+                conn_subtitle = _("Signed in through Online Accounts. Letter syncs the mail with its own engine; sign-in and permissions stay in Online Accounts.");
+            } else if (kind == "google") {
                 conn_title = _("Google");
                 conn_subtitle = _("Signed in with Google (OAuth2). Mail uses IMAP with XOAUTH2 — host and ports are fixed by Google.");
             } else if (kind == "microsoft" || kind == "ms365") {
@@ -121,6 +124,13 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
                 title = conn_title,
                 subtitle = conn_subtitle,
             };
+            if (this.account.uses_goa ()) {
+                var open = new Gtk.Button.with_label (_("Online Accounts")) {
+                    valign = Gtk.Align.CENTER,
+                };
+                open.clicked.connect (() => IdentityGoa.open_add_account ());
+                row.add_suffix (open);
+            }
             connection.add (row);
             page.add (connection);
         } else {

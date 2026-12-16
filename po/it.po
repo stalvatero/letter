@@ -5257,3 +5257,162 @@ msgstr "Topo"
 
 msgid "Initials in another colour"
 msgstr "Iniziali in un altro colore"
+
+msgid "1. Turn on 2-Step Verification"
+msgstr "1. Attiva la verifica in due passaggi"
+
+msgid "2. Create an app password"
+msgstr "2. Crea una password per le app"
+
+msgid "2-Step Verification"
+msgstr "Verifica in due passaggi"
+
+msgid "3. Add the account"
+msgstr "3. Aggiungi l’account"
+
+msgid "Already in Letter"
+msgstr "Già in Letter"
+
+msgid "Another Google account"
+msgstr "Un altro account Google"
+
+msgid "App password"
+msgstr "Password per le app"
+
+msgid "App Password"
+msgstr "Password per le app"
+
+msgid "App passwords"
+msgstr "Password per le app"
+
+msgid "Call it “Letter”. Google shows a password of 16 letters: copy it."
+msgstr "Chiamala «Letter». Google mostra una password di 16 lettere: copiala."
+
+msgid "Check Again"
+msgstr "Controlla di nuovo"
+
+msgid "Copied"
+msgstr "Copiato"
+
+msgid "Could not add the account"
+msgstr "Impossibile aggiungere l’account"
+
+msgid "Could not switch the account to Letter’s engine"
+msgstr "Impossibile passare l’account al motore di Letter"
+
+msgid "Gmail address"
+msgstr "Indirizzo Gmail"
+
+msgid "Gmail and Google Workspace"
+msgstr "Gmail e Google Workspace"
+
+msgid "Google offers app passwords only when 2-Step Verification is on. Skip this step if it already is."
+msgstr "Google offre le password per le app solo con la verifica in due passaggi attiva. Salta questo passo se lo è già."
+
+msgid "Google refused the password. Paste the 16-letter app password, not your Google password, and check that 2-Step Verification is on."
+msgstr "Google ha rifiutato la password. Incolla la password per le app di 16 lettere, non la password del tuo account Google, e controlla che la verifica in due passaggi sia attiva."
+
+msgid "Install “gnome-online-accounts-gtk”"
+msgstr "Installa «gnome-online-accounts-gtk»"
+
+msgid "Install with this command in a terminal"
+msgstr "Installalo con questo comando in un terminale"
+
+msgid "Letter OAuth client"
+msgstr "Client OAuth di Letter"
+
+msgid "Look for it in your distribution’s software centre or package manager."
+msgstr "Cercalo nel centro software o nel gestore pacchetti della tua distribuzione."
+
+msgid ""
+"Mail from Online Accounts currently goes through the GNOME/Evolution stack:"
+"%s\n"
+"\n"
+"Letter’s own engine syncs it faster and with smoother local search. You stay "
+"signed in through Online Accounts, and calendar and contacts do not change."
+msgstr ""
+"La posta di Account online oggi passa da GNOME/Evolution:%s\n"
+"\n"
+"Il motore di Letter la sincronizza più velocemente e con una ricerca locale "
+"più fluida. L’accesso resta in Account online, e calendario e contatti non "
+"cambiano."
+
+msgid "Mail now uses Letter’s engine"
+msgstr "La posta ora usa il motore di Letter"
+
+msgid "Microsoft opens your browser to sign in. IMAP is for hosts with a normal password (or app password)."
+msgstr "Per Microsoft l’accesso si apre nel browser. IMAP è per i server con una password normale (o una password per le app)."
+
+msgid "Use Letter’s engine for this Google account?"
+msgid_plural "Use Letter’s engine for these Google accounts?"
+msgstr[0] "Usare il motore di Letter per questo account Google?"
+msgstr[1] "Usare il motore di Letter per questi account Google?"
+
+msgid "Not Now"
+msgstr "Non ora"
+
+msgid "Online Accounts was not found yet. If you just installed it, log out and back in, then try again."
+msgstr "Account online non è stato ancora trovato. Se l’hai appena installato, esci dalla sessione e rientra, poi riprova."
+
+msgid "Only for testing: signs in with the Google OAuth client set in the environment."
+msgstr "Solo per i test: accede con il client OAuth Google impostato nell’ambiente."
+
+msgid "Opens in your browser"
+msgstr "Si apre nel browser"
+
+msgid "Opens Online Accounts: choose <b>Google</b> there. Letter adds the account as soon as you are signed in."
+msgstr "Apre Account online: lì scegli <b>Google</b>. Letter aggiunge l’account appena hai effettuato l’accesso."
+
+msgid "Paste the app password here — not your Google password."
+msgstr "Incolla qui la password per le app, non la password del tuo account Google."
+
+msgid "Recommended: one Google sign-in for mail, and later calendar and contacts too. Online Accounts is not installed on this system yet — install it once, then come back here."
+msgstr "Consigliato: un solo accesso a Google per la posta e, in seguito, anche per calendario e contatti. Account online non è ancora installato su questo sistema: installalo una volta, poi torna qui."
+
+msgid "Recommended. You sign in to Google once in Online Accounts; Letter syncs the mail with its own engine."
+msgstr "Consigliato. Accedi a Google una volta in Account online; Letter sincronizza la posta con il proprio motore."
+
+msgid "Signed in through Online Accounts. Letter syncs the mail with its own engine; sign-in and permissions stay in Online Accounts."
+msgstr "Accesso tramite Account online. Letter sincronizza la posta con il proprio motore; accesso e permessi restano in Account online."
+
+msgid "This connects Gmail mail only. Calendar and contacts need Online Accounts."
+msgstr "Così si collega solo la posta Gmail. Per calendario e contatti serve Account online."
+
+msgid "Three short steps"
+msgstr "Tre brevi passaggi"
+
+msgid "Use"
+msgstr "Usa"
+
+msgid "Use an app password"
+msgstr "Usa una password per le app"
+
+msgid "Use Letter’s Engine"
+msgstr "Usa il motore di Letter"
+
+msgid "In the window that opened, choose <b>Google</b> and sign in. Letter is waiting for the account…"
+msgstr "Nella finestra che si è aperta scegli <b>Google</b> e accedi. Letter è in attesa dell’account…"
+
+msgid "Without Online Accounts: mail only, with a password you create in your Google account."
+msgstr "Senza Account online: solo la posta, con una password che crei nel tuo account Google."
+
+msgid "Works right away: mail only, with a password you create in your Google account."
+msgstr "Funziona subito: solo la posta, con una password che crei nel tuo account Google."
+
+msgid "Mail is turned off for “%s” in Online Accounts. Turn it back on there to keep receiving mail in Letter."
+msgstr "La posta di «%s» è disattivata in Account online. Riattivala lì per continuare a ricevere la posta in Letter."
+
+msgid "Online Accounts could not sign in to “%s”: %s"
+msgstr "Account online non è riuscito ad accedere a «%s»: %s"
+
+msgid "Online Accounts is not running on this system, so Letter cannot sign in to “%s”."
+msgstr "Account online non è attivo su questo sistema, quindi Letter non può accedere a «%s»."
+
+msgid "Online Accounts needs you to sign in to “%s” again. Open Online Accounts and sign in; Letter picks it up by itself."
+msgstr "Account online chiede di accedere di nuovo a «%s». Apri Account online ed effettua l’accesso: Letter se ne accorge da solo."
+
+msgid "“%s” is no longer in Online Accounts. Add it there again, or remove it from Letter."
+msgstr "«%s» non è più in Account online. Aggiungilo di nuovo lì, oppure rimuovilo da Letter."
+
+msgid "“%s” is not linked to an Online Accounts account."
+msgstr "«%s» non è collegato a un account di Account online."
