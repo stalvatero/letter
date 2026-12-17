@@ -113,7 +113,7 @@ install_packages() {
         evolution-data-server gnome-online-accounts \
         webkitgtk-6.0 gnutls gsound gettext appstream desktop-file-utils
       try_packages pacman -S --needed --noconfirm \
-        evolution-ews sushi hunspell hunspell-en_us
+        sushi hunspell hunspell-en_us
       ;;
     zypper)
       # openSUSE Tumbleweed / Leap 16+: webkitgtk4-devel provides webkitgtk-6.0.pc;
@@ -125,7 +125,7 @@ install_packages() {
         webkitgtk4-devel libgnutls-devel gsound-devel libical-devel \
         gettext-tools AppStream desktop-file-utils
       try_packages zypper --non-interactive install --no-recommends \
-        evolution-ews sushi hunspell hunspell-en
+        sushi hunspell hunspell-en
       ;;
     dnf)
       # Fedora splits libraries from headers: *-devel is required to compile.
@@ -134,7 +134,7 @@ install_packages() {
         gtk4-devel libadwaita-devel gdk-pixbuf2-devel \
         evolution-data-server-devel gnome-online-accounts-devel \
         webkitgtk6.0-devel gnutls-devel gsound-devel gettext appstream desktop-file-utils
-      try_packages dnf install -y evolution-ews sushi hunspell hunspell-en
+      try_packages dnf install -y sushi hunspell hunspell-en
       ;;
     apt)
       sudo_run apt-get update
@@ -147,7 +147,7 @@ install_packages() {
         libebook1.2-dev libecal2.0-dev libical-dev \
         libgoa-1.0-dev libwebkitgtk-6.0-dev libgnutls28-dev libgsound-dev \
         gettext appstream desktop-file-utils
-      try_packages apt-get install -y evolution-ews gnome-sushi hunspell hunspell-en-us
+      try_packages apt-get install -y gnome-sushi hunspell hunspell-en-us
       ;;
     *)
       die "unsupported package manager. Install Meson, Vala, GTK 4, libadwaita, Evolution Data Server, GNOME Online Accounts, WebKitGTK 6, and gsound, then rerun."

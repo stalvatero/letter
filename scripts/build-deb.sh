@@ -135,7 +135,7 @@ EOF
 shlibs_depends="$(sed -n 's/^shlibs:Depends=//p' "$shlib_work/substvars")"
 
 # Soft runtime helpers (same idea as install.sh optional packages).
-recommends="evolution-ews, gnome-sushi | sushi, hunspell"
+recommends="gnome-sushi | sushi, hunspell"
 
 size_kb="$(du -sk "$stage_dir" --exclude=DEBIAN | awk '{print $1}')"
 

@@ -97,28 +97,7 @@ Letter is built for the **GNOME desktop**. A normal GNOME 50 install already has
 
 You must add at least one email account in **Settings → Online Accounts**. IMAP/SMTP are added there too, not inside Letter application. Without Online Accounts, there is nothing to show.
 
-For a Microsoft 365 mailbox, install `evolution-ews` on the system as well. Online Accounts can sign you in without it, but Evolution Data Server only publishes the mail source when that package is present. Letter then waits and shows the account as not ready. The Flatpak carries its own copy of the same library, and that is the one Letter uses to download mail. IMAP does not need this package.
-
-```
-Arch Linux
-sudo pacman -S evolution-ews
-
-Debian / Ubuntu
-sudo apt install evolution-ews
-
-Fedora
-sudo dnf install evolution-ews
-```
-
-`evolution-ews` also installs the Evolution application, which Calendar and Contacts use for the same Microsoft account. You do not need to run Evolution for Letter. Leave it closed so only Letter downloads messages. To hide it from the app grid:
-
-```sh
-mkdir -p ~/.local/share/applications && cp /usr/share/applications/org.gnome.Evolution.desktop ~/.local/share/applications/ && echo "NoDisplay=true" >> ~/.local/share/applications/org.gnome.Evolution.desktop
-
-update-desktop-database ~/.local/share/applications
-```
-
-Tip: Use the **Microsoft 365** (Graph) account type, not classic Exchange Web Services. Microsoft starts blocking EWS on Exchange Online on 1 October 2026.
+Microsoft 365 needs no extra package: Letter's own engine reads the mailbox through Microsoft Graph. Exchange (EWS) accounts are not supported; for Exchange Online add the account as **Microsoft 365** instead.
 
 For the full experience, **Hunspell** and **Sushi** are recommended. Hunspell (package name `hunspell` and `hunspell-en_us` or `hunspell-it` or `hunspell-YOUR_LANG`) spell-checks while you compose, so install it with a dictionary for your language. Sushi (package name `sushi` or `gnome-sushi`, check your distro) previews an attachment in place. Letter still composes and sends mail when they are not installed: spell check stays off, and an attachment opens in the default application.
 
