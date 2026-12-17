@@ -27,5 +27,14 @@ int main (string[] args) {
     assert (content.attachments != null && content.attachments.length == 1);
     assert (content.attachments[0].filename == "a.pdf");
     assert (ms < 3000);
+
+    /* Letter's own parser on the full 5 MB message: linear, not seconds per MB. */
+    t = get_monotonic_time ();
+    var full = Mail.ImapMailBackend.content_from_rfc822 ("2", raw);
+    ms = (get_monotonic_time () - t) / 1000;
+    assert (full.attachments != null && full.attachments.length == 1);
+    assert (full.attachments[0].data.get_size () == 65000 * 57);
+    assert ((full.html ?? "").contains ("caffè"));
+    assert (ms < 3000);
     return 0;
 }

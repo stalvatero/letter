@@ -3913,18 +3913,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string replace_literal_graph (string input, string from, string to) {
-        if (from.length == 0 || !input.contains (from))
-            return input;
-        var sb = new StringBuilder ();
-        int start = 0;
-        int idx;
-        while ((idx = input.index_of (from, start)) >= 0) {
-            sb.append (input.substring (start, idx - start));
-            sb.append (to);
-            start = idx + from.length;
-        }
-        sb.append (input.substring (start));
-        return sb.str;
+        return Utils.replace_literal (input, from, to);
     }
 
     private static int64 parse_graph_datetime (string? iso) {

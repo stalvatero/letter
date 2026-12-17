@@ -5676,3 +5676,60 @@ msgstr "Spostamento della posta già scaricata nel motore di Letter…"
 #. Translators: progress of the mail move, e.g. “… 1200 of 30000”
 msgid "%s %d of %d"
 msgstr "%s %d di %d"
+
+msgid "Microsoft 365, Outlook.com and Hotmail — sign in through Online Accounts"
+msgstr "Microsoft 365, Outlook.com e Hotmail — accesso tramite Account online"
+
+msgid ""
+"Fastmail, mailbox.org, ISP, or other IMAP host — sign in through Online "
+"Accounts"
+msgstr ""
+"Fastmail, mailbox.org, provider o altro server IMAP — accesso tramite "
+"Account online"
+
+msgid ""
+"The sign-in stays in Online Accounts, shared with this computer. Mail, "
+"calendars and contacts are always synced by Letter’s own engine."
+msgstr ""
+"L’accesso resta in Account online, condiviso con questo computer. Posta, "
+"calendari e contatti li sincronizza sempre il motore di Letter."
+
+msgid "Sign In with Letter"
+msgstr "Accedi con Letter"
+
+msgid ""
+"Only the sign-in changes: whichever you choose, Letter’s own engine syncs "
+"the account. Works fully with Microsoft work, school and personal accounts "
+"and with IMAP."
+msgstr ""
+"Cambia solo l’accesso: qualunque scelta tu faccia, l’account lo sincronizza "
+"il motore di Letter. Funziona pienamente con account Microsoft aziendali, "
+"scolastici e personali e con IMAP."
+
+msgid "Opens your browser to sign in with Microsoft"
+msgstr "Apre il browser per accedere con Microsoft"
+
+msgid "Server and password, kept in the system keyring"
+msgstr "Server e password, conservati nel portachiavi di sistema"
+
+msgid "Microsoft account not added"
+msgstr "Account Microsoft non aggiunto"
+
+msgid "IMAP account not added"
+msgstr "Account IMAP non aggiunto"
+
+msgid ""
+"The account is in Online Accounts, but its mail is turned off there. Turn on "
+"Mail for it in Online Accounts, then add it again."
+msgstr ""
+"L’account è in Account online, ma lì la posta è disattivata. Attiva la Posta "
+"per questo account in Account online, poi aggiungilo di nuovo."
+
+msgid ""
+"This account is already in Online Accounts. Choose it under “In Online "
+"Accounts”."
+msgstr ""
+"Questo account è già in Account online. Sceglilo in «In Account online»."
+
+msgid "Online Accounts could not add the account."
+msgstr "Account online non è riuscito ad aggiungere l’account."

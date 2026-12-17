@@ -4856,21 +4856,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
 
     /* Literal substitute — never Vala string.replace() (GRegex + abort). */
     private static string replace_literal_imap (string text, string old, string replacement) {
-        if (text.length == 0 || old.length == 0 || old == replacement)
-            return text;
-        int index = text.index_of (old);
-        if (index < 0)
-            return text;
-        var builder = new StringBuilder ();
-        int start = 0;
-        while (index >= 0) {
-            builder.append (text.substring (start, index - start));
-            builder.append (replacement);
-            start = index + old.length;
-            index = text.index_of (old, start);
-        }
-        builder.append (text.substring (start));
-        return builder.str;
+        return Utils.replace_literal (text, old, replacement);
     }
 
     private static Bytes? decode_part_bytes (string part_headers, string body) {
@@ -4924,9 +4910,10 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     }
 
     internal static string decode_quoted_printable (string input) {
-        var sb = new StringBuilder ();
-        for (int i = 0; i < input.length; i++) {
-            if (input[i] == '=' && i + 2 < input.length) {
+        var length = input.length; /* strlen: not in the loop condition */
+        var sb = new StringBuilder.sized (length);
+        for (int i = 0; i < length; i++) {
+            if (input[i] == '=' && i + 2 < length) {
                 if (input[i + 1] == '\r' && input[i + 2] == '\n') {
                     i += 2;
                     continue;

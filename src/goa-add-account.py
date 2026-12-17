@@ -13,8 +13,11 @@ P = ctypes.c_void_p
 
 
 def load(name):
+    # RTLD_GLOBAL: GtkBuilder finds a template's types (AdwEntryRow's own
+    # children…) by looking up their *_get_type symbols in the process; with
+    # ctypes' default RTLD_LOCAL that lookup fails and the dialog crashes.
     try:
-        return ctypes.CDLL(name)
+        return ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
     except OSError:
         sys.exit(4)
 

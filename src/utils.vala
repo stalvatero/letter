@@ -1684,22 +1684,25 @@ namespace Mail.Utils {
      * assert_not_reached() on RegexError — including invalid UTF-8 in mail
      * previews/headers and awkward MIME cid/data-uri pairs. */
     public static string replace_literal (string text, string old, string replacement) {
-        if (text.length == 0 || old.length == 0 || old == replacement)
+        if (old.length == 0 || old == replacement)
             return text;
-
         int index = text.index_of (old);
         if (index < 0)
             return text;
-
-        var builder = new StringBuilder ();
+        /* Pointer slices: substring () measures the string from its start
+         * each time, which made big bodies quadratic (seconds per MB). */
+        var length = text.length;
+        var step = old.length;
+        var builder = new StringBuilder.sized (length);
+        char* base_ptr = (char*) text;
         int start = 0;
         while (index >= 0) {
-            builder.append (text.substring (start, index - start));
+            builder.append_len ((string) (base_ptr + start), index - start);
             builder.append (replacement);
-            start = index + old.length;
+            start = index + step;
             index = text.index_of (old, start);
         }
-        builder.append (text.substring (start));
+        builder.append_len ((string) (base_ptr + start), length - start);
         return builder.str;
     }
 

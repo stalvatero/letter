@@ -407,6 +407,8 @@ public class Mail.IdentityGoa : Object {
                 return AddResult.UNAVAILABLE;
             switch (process.get_exit_status ()) {
             case 0:
+                /* The new account's D-Bus path. */
+                message = (out_text ?? "").strip ();
                 return AddResult.ADDED;
             case 3:
                 return AddResult.DISMISSED;

@@ -87,21 +87,34 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         google.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
         google.activated.connect (open_google_page);
 
+        /* With Online Accounts, its own sign-in opens straight away; Letter's
+         * sign-in stays one click further. Either way Letter's engine syncs. */
+        var goa_signin = IdentityGoa.available ();
         var microsoft = new Adw.ActionRow () {
             title = _("Microsoft"),
-            subtitle = _("Outlook / Microsoft 365 — Sign in with Microsoft"),
+            subtitle = goa_signin
+                ? _("Microsoft 365, Outlook.com and Hotmail — sign in through Online Accounts")
+                : _("Outlook / Microsoft 365 — Sign in with Microsoft"),
             activatable = true,
         };
         microsoft.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
-        microsoft.activated.connect (() => start_oauth.begin ("microsoft"));
+        if (goa_signin)
+            microsoft.activated.connect (() => sign_in_goa.begin ("ms_graph", microsoft));
+        else
+            microsoft.activated.connect (() => start_oauth.begin ("microsoft"));
 
         var imap = new Adw.ActionRow () {
             title = _("IMAP"),
-            subtitle = _("Fastmail, mailbox.org, ISP, or other IMAP host"),
+            subtitle = goa_signin
+                ? _("Fastmail, mailbox.org, ISP, or other IMAP host — sign in through Online Accounts")
+                : _("Fastmail, mailbox.org, ISP, or other IMAP host"),
             activatable = true,
         };
         imap.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
-        imap.activated.connect (open_imap_page);
+        if (goa_signin)
+            imap.activated.connect (() => sign_in_goa.begin ("imap_smtp", imap));
+        else
+            imap.activated.connect (open_imap_page);
 
         list.append (google);
         list.append (microsoft);
@@ -115,8 +128,9 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         if (IdentityGoa.available ())
             fill_goa_found.begin ();
 
-        var hint = new Gtk.Label (
-            _("Microsoft opens your browser to sign in. IMAP is for hosts with a normal password (or app password).")
+        var hint = new Gtk.Label (goa_signin
+            ? _("The sign-in stays in Online Accounts, shared with this computer. Mail, calendars and contacts are always synced by Letter’s own engine.")
+            : _("Microsoft opens your browser to sign in. IMAP is for hosts with a normal password (or app password).")
         ) {
             wrap = true,
             justify = Gtk.Justification.CENTER,
@@ -128,6 +142,38 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         hint.add_css_class ("dim-label");
         hint.add_css_class ("caption");
         box.append (hint);
+
+        if (goa_signin) {
+            var own_list = new Gtk.ListBox () {
+                selection_mode = Gtk.SelectionMode.NONE,
+                margin_bottom = 12,
+                margin_start = 12,
+                margin_end = 12,
+            };
+            own_list.add_css_class ("boxed-list");
+            var own = new Adw.ExpanderRow () {
+                title = _("Sign In with Letter"),
+                subtitle = _("Only the sign-in changes: whichever you choose, Letter’s own engine syncs the account. Works fully with Microsoft work, school and personal accounts and with IMAP."),
+            };
+            var own_microsoft = new Adw.ActionRow () {
+                title = _("Microsoft"),
+                subtitle = _("Opens your browser to sign in with Microsoft"),
+                activatable = true,
+            };
+            own_microsoft.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
+            own_microsoft.activated.connect (() => start_oauth.begin ("microsoft"));
+            var own_imap = new Adw.ActionRow () {
+                title = _("IMAP"),
+                subtitle = _("Server and password, kept in the system keyring"),
+                activatable = true,
+            };
+            own_imap.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")));
+            own_imap.activated.connect (open_imap_page);
+            own.add_row (own_microsoft);
+            own.add_row (own_imap);
+            own_list.append (own);
+            box.append (own_list);
+        }
 
         if (Environment.get_variable ("LETTER_SKIP_GOA") != "1"
             && (Utils.is_gnome_session () || Utils.has_gnome_online_accounts ())) {
@@ -495,8 +541,63 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         }
     }
 
-    private void show_goa_notice (string text) {
-        var alert = new Adw.AlertDialog (_("Google account not added"), text);
+    /* Microsoft ("ms_graph") or IMAP ("imap_smtp"): Online Accounts' own
+     * sign-in for that provider, then the account goes straight to Letter. */
+    private bool goa_busy;
+
+    private async void sign_in_goa (string provider, Adw.ActionRow row) {
+        if (this.goa_busy)
+            return;
+        this.goa_busy = true;
+        clear_error ();
+        var spinner = new Adw.Spinner ();
+        row.add_suffix (spinner);
+        string detail;
+        var result = yield IdentityGoa.add_provider_account (provider, out detail);
+        row.remove (spinner);
+        this.goa_busy = false;
+        if (this.google_cancel.is_cancelled ())
+            return;
+        var title = provider == "ms_graph" ? _("Microsoft account not added") : _("IMAP account not added");
+        switch (result) {
+        case IdentityGoa.AddResult.ADDED:
+            var id = Path.get_basename (detail);
+            /* Online Accounts publishes the mail settings a moment later. */
+            for (int attempt = 0; attempt < 20; attempt++) {
+                var found = yield IdentityGoa.list_mail_accounts (this.google_cancel, { provider });
+                for (uint i = 0; i < found.length; i++) {
+                    if (found[i].goa_id == id) {
+                        use_goa_account (found[i]);
+                        return;
+                    }
+                }
+                Timeout.add (500, sign_in_goa.callback);
+                yield;
+                if (this.google_cancel.is_cancelled ())
+                    return;
+            }
+            show_goa_notice (_("The account is in Online Accounts, but its mail is turned off there. Turn on Mail for it in Online Accounts, then add it again."), title);
+            return;
+        case IdentityGoa.AddResult.UNAVAILABLE:
+            /* This host cannot open the provider directly: Letter's own sign-in. */
+            if (provider == "ms_graph")
+                yield start_oauth ("microsoft");
+            else
+                open_imap_page ();
+            return;
+        case IdentityGoa.AddResult.EXISTS:
+            show_goa_notice (_("This account is already in Online Accounts. Choose it under “In Online Accounts”."), title);
+            return;
+        case IdentityGoa.AddResult.FAILED:
+            show_goa_notice (detail.length > 0 ? detail : _("Online Accounts could not add the account."), title);
+            return;
+        default:
+            return;
+        }
+    }
+
+    private void show_goa_notice (string text, string? title = null) {
+        var alert = new Adw.AlertDialog (title ?? _("Google account not added"), text);
         alert.add_response ("ok", _("OK"));
         alert.present (this);
     }
