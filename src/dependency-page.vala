@@ -27,7 +27,7 @@ public class Mail.DependencyListPage : Adw.NavigationPage {
 
         var header = new Adw.HeaderBar ();
         var intro = new Gtk.Label (
-            _("Letter uses GTK 4 and libadwaita on GNOME. The essential packages below matter when you use GNOME Online Accounts. Letter Identity does not need them for Google, Microsoft 365, or IMAP signed in from Letter. Check the optional packages only if you need them.")
+            _("Letter uses GTK 4 and libadwaita. Accounts sign in through GNOME Online Accounts, on any desktop. Check the optional packages only if you need them.")
         ) {
             wrap = true,
             xalign = 0,
@@ -89,7 +89,7 @@ public class Mail.DependencyListPage : Adw.NavigationPage {
         var listed = new GenericArray<SystemPackage> ();
         listed.add (package (
             _("GNOME Online Accounts"),
-            _("Sign-in through GNOME Online Accounts for Google, Microsoft 365 and IMAP. Not required if you sign in with Letter."),
+            _("Sign-in for Google, Microsoft and IMAP accounts. Outside GNOME, also install gnome-online-accounts-gtk to manage them."),
             Utils.has_gnome_online_accounts (),
             "gnome-online-accounts",
             "gnome-online-accounts",

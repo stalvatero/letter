@@ -35,7 +35,7 @@ public enum Mail.AccountKind {
                 return Utils.icon ("drive-harddisk-symbolic");
             case IMAP:
                 /* Prefer a theme icon that exists without GOA installed (KDE /
-                 * LETTER_SKIP_GOA). goa-account is often missing there. */
+                 * no Online Accounts). goa-account is often missing there. */
                 return Utils.icon ("mail-unread-symbolic");
             default:
                 return Utils.icon ("mail-unread-symbolic");
@@ -184,12 +184,10 @@ public class Mail.Account : Object {
      */
     public string provenance_label {
         owned get {
-            if (this.is_letter_identity && this.has_goa)
-                return _("Letter + GNOME");
+            if (this.has_goa)
+                return _("Online Accounts");
             if (this.is_letter_identity)
                 return _("Letter");
-            if (this.has_goa)
-                return _("GNOME");
             return this.kind.label ();
         }
     }
@@ -197,9 +195,9 @@ public class Mail.Account : Object {
     public string provenance_tooltip {
         owned get {
             if (this.is_letter_identity && this.has_goa)
-                return _("Letter Identity (same address also in GNOME Online Accounts). Mail uses Letter’s own sync engine.");
+                return _("Signed in through Online Accounts. Letter’s own engine syncs it.");
             if (this.is_letter_identity)
-                return _("Letter Identity — mail uses Letter’s own sync engine (flexible sync, faster local search).");
+                return _("Signed in with Letter. Letter’s own engine syncs it.");
             if (this.has_goa)
                 return _("GNOME Online Accounts — calendars and contacts through GNOME; mail needs Letter’s engine.");
             return this.kind.label ();

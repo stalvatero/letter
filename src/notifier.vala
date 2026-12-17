@@ -114,7 +114,10 @@ public class Mail.Notifier : Object {
             return;
         }
         var hints = new VariantBuilder (new VariantType ("a{sv}"));
-        hints.add ("{sv}", "urgency", new Variant.byte (1));
+        /* Cinnamon hides every bubble after its timeout but a critical one,
+         * whatever expire_timeout says. Elsewhere expire_timeout 0 does it,
+         * and critical would also break through Do Not Disturb. */
+        hints.add ("{sv}", "urgency", new Variant.byte (Utils.is_cinnamon_session () ? 2 : 1));
         hints.add ("{sv}", "category", new Variant.string ("x-letter.calendar.reminder"));
         hints.add ("{sv}", "image-path", new Variant.string ("x-office-calendar"));
         add_sound_hint (hints, true, "event-notification-sound");

@@ -1428,6 +1428,11 @@ namespace Mail.Utils {
     }
 
     /** True when the current session reports itself as GNOME (or GNOME Classic). */
+    public static bool is_cinnamon_session () {
+        var desktop = Environment.get_variable ("XDG_CURRENT_DESKTOP") ?? "";
+        return desktop.up ().contains ("CINNAMON");
+    }
+
     public static bool is_gnome_session () {
         string[] keys = {
             "XDG_CURRENT_DESKTOP",
@@ -3069,16 +3074,20 @@ namespace Mail.Utils {
             base_name = base_name.substring (0, base_name.length - 9);
         if (base_name.has_suffix ("-on-accent"))
             base_name = base_name.substring (0, base_name.length - 10);
-        if (!letter_chrome_enabled ())
-            return base_name + "-symbolic";
+        var stock_name = base_name + "-symbolic";
         var letter_name = "letter-" + base_name + "-symbolic";
         var display = Gdk.Display.get_default ();
-        if (display != null) {
-            var theme = Gtk.IconTheme.get_for_display (display);
-            if (theme.has_icon (letter_name))
+        var theme = display != null ? Gtk.IconTheme.get_for_display (display) : null;
+        if (!letter_chrome_enabled ()) {
+            /* System set, but Letter's own glyph where the theme has none
+             * (calendar-plus, the calendar view buttons…). */
+            if (theme != null && !theme.has_icon (stock_name) && theme.has_icon (letter_name))
                 return letter_name;
+            return stock_name;
         }
-        return base_name + "-symbolic";
+        if (theme != null && theme.has_icon (letter_name))
+            return letter_name;
+        return stock_name;
     }
 
     /** Small Letter app icon (from GResource) or GNOME foot (sidebar + Preferences). */

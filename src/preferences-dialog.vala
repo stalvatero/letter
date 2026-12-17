@@ -39,7 +39,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         if (Utils.is_gnome_session ()) {
             integration = new Adw.PreferencesGroup () {
                 title = _("GNOME integration"),
-                description = _("These counts are for GNOME Online Accounts with Evolution Data Server (Calendar and Contacts). If you only use Letter Identity, you can ignore this section."),
+                description = _("Calendars and address books of GNOME (Evolution Data Server), such as CalDAV, Nextcloud or local books. Letter’s own Google and Microsoft calendars and contacts are not counted here."),
             };
             add_prefs_row (integration, count_row (_("Mail accounts"), store.items.get_n_items ()));
             add_prefs_row (integration, count_row (_("Calendars"), store.calendar_count));
@@ -371,7 +371,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
 
         var accounts = new Adw.PreferencesGroup () {
             title = _("Accounts"),
-            description = _("Add Letter Identity accounts here. On GNOME you can also opt in to Online Accounts — each row is marked Letter or GNOME. Drag accounts to set the order in the rail and Local library."),
+            description = _("Accounts sign in through Online Accounts; Letter’s own engine syncs them. Drag accounts to set the order in the rail and Local library."),
         };
         this.accounts_group = accounts;
 
@@ -396,48 +396,18 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         });
         add_prefs_row (accounts, letter_row);
 
-        /* GOA opt-in on GNOME sessions, or wherever Online Accounts is on
-         * the session bus. Flatpak SKIP_GOA still wins. Disabling Mail inside
-         * GNOME Settings does not hide this switch. */
-        var goa_available = Environment.get_variable ("LETTER_SKIP_GOA") != "1"
-            && (Utils.is_gnome_session () || Utils.has_gnome_online_accounts ());
-        if (!goa_available) {
-            message (
-                "Preferences: GOA switch hidden (SKIP_GOA=%s gnome=%s goa_bus=%s)",
-                Environment.get_variable ("LETTER_SKIP_GOA") ?? "<unset>",
-                Utils.is_gnome_session ().to_string (),
-                Utils.has_gnome_online_accounts ().to_string ()
-            );
-        }
-        if (goa_available) {
-            var goa_on = this.settings.get_boolean ("use-goa-accounts");
-            var goa_switch = new Adw.SwitchRow () {
-                title = _("Use GNOME Online Accounts"),
-                subtitle = _("Online Accounts share the sign-in with Calendar and Contacts. Mail always runs on Letter’s own engine, whichever sign-in you use. Exchange (EWS) accounts are not supported."),
-                active = goa_on,
-            };
+        /* Online Accounts keeps every sign-in; its window manages them. */
+        if (IdentityGoa.available ()) {
             var settings_row = new Adw.ActionRow () {
                 title = _("Open Online Accounts"),
                 subtitle = _("Manage the accounts of this system"),
-                activatable = goa_on,
-                sensitive = goa_on,
+                activatable = true,
             };
             settings_row.add_prefix (new Gtk.Image.from_icon_name (Utils.icon ("network-workgroup-symbolic")));
             settings_row.add_suffix (new Gtk.Image.from_icon_name (Utils.icon ("go-next-symbolic")) {
                 valign = Gtk.Align.CENTER,
             });
-            settings_row.activated.connect (() => {
-                if (settings_row.sensitive)
-                    Utils.open_online_accounts ();
-            });
-            goa_switch.notify["active"].connect (() => {
-                settings_row.sensitive = goa_switch.active;
-                settings_row.activatable = goa_switch.active;
-                if (goa_switch.active == this.store.goa_preference_enabled ())
-                    return;
-                apply_goa_preference.begin (goa_switch.active);
-            });
-            add_prefs_row (accounts, goa_switch);
+            settings_row.activated.connect (() => Utils.open_online_accounts ());
             add_prefs_row (accounts, settings_row);
         }
         fill_mail_accounts ();
@@ -1093,7 +1063,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
 
                 var remove = new Gtk.Button.with_label (_("Remove")) {
                     valign = Gtk.Align.CENTER,
-                    tooltip_text = _("Remove this Letter Identity account"),
+                    tooltip_text = _("Remove this account from Letter"),
                 };
                 remove.add_css_class ("flat");
                 remove.clicked.connect (() => confirm_remove_identity.begin (captured));
@@ -1117,13 +1087,6 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             add_prefs_row (this.accounts_group, row);
             this.account_rows.add (row);
         }
-    }
-
-    private async void apply_goa_preference (bool enabled) {
-        yield this.store.set_use_goa_accounts (enabled);
-        var app = this.host?.get_application () as Application;
-        if (app != null)
-            app.on_goa_preference_changed ();
     }
 
     private void open_identity_edit (Account account) {
@@ -1157,9 +1120,12 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             return;
 
         var size = format_size (IdentityCatalog.local_library_bytes (id));
+        var goa_id = account.goa_id;
         var dialog = new Adw.AlertDialog (
             _("Remove “%s”?").printf (account.display_name),
-            _("This cannot be undone. Letter deletes the account and its sign-in secrets (password or OAuth tokens). Mail on the server is not deleted.\n\nLocal library on disk: %s.").printf (size)
+            goa_id != null
+                ? _("Letter stops using this account. It stays in Online Accounts for the rest of the desktop; add it again from Add Account whenever you like. Mail on the server is not deleted.\n\nLocal library on disk: %s.").printf (size)
+                : _("This cannot be undone. Letter deletes the account and its sign-in secrets (password or OAuth tokens). Mail on the server is not deleted.\n\nLocal library on disk: %s.").printf (size)
         );
         dialog.add_response ("cancel", _("Cancel"));
         dialog.add_response ("keep", _("Remove, keep cache"));
@@ -1175,6 +1141,8 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         var wipe = response == "wipe";
         try {
             IdentityCatalog.remove_account (id, wipe);
+            if (goa_id != null)
+                IdentityGoa.set_removed_from_letter (goa_id, true);
             this.store.reload_identity ();
 
             var app = this.host?.get_application () as Application;

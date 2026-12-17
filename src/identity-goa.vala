@@ -25,9 +25,35 @@ public class Mail.IdentityGoa : Object {
 
     /** The host GOA daemon is running or can be started. */
     public static bool available () {
-        if (Environment.get_variable ("LETTER_SKIP_GOA") == "1")
-            return false;
         return Utils.session_bus_name_available (BUS_NAME);
+    }
+
+    /* Online Accounts entries removed from Letter by the user: not linked
+     * again at the next launch. Adding one back in Letter clears the mark. */
+    private static Settings? app_settings () {
+        var source = SettingsSchemaSource.get_default ();
+        if (source == null || source.lookup (Config.APP_ID, true) == null)
+            return null;
+        return new Settings (Config.APP_ID);
+    }
+
+    public static bool removed_from_letter (string goa_id) {
+        var settings = app_settings ();
+        return settings != null && goa_id in settings.get_strv ("goa-removed-from-letter");
+    }
+
+    public static void set_removed_from_letter (string goa_id, bool removed) {
+        var settings = app_settings ();
+        if (settings == null)
+            return;
+        string[] kept = {};
+        foreach (var id in settings.get_strv ("goa-removed-from-letter")) {
+            if (id != goa_id)
+                kept += id;
+        }
+        if (removed)
+            kept += goa_id;
+        settings.set_strv ("goa-removed-from-letter", kept);
     }
 
     /**
@@ -105,6 +131,7 @@ public class Mail.IdentityGoa : Object {
      * thread or main loop; reads GOA over D-Bus.
      */
     public static IdentityAccount link_account (GoogleAccount found, string? keep_id = null) throws Error {
+        set_removed_from_letter (found.goa_id, false);
         var catalog = IdentityCatalog.load ();
         var existed = catalog.find_by_email (found.email) != null;
         IdentityAccount acc;
@@ -443,6 +470,9 @@ public class Mail.IdentityGoa : Object {
             case "debian":
             case "ubuntu":
                 return "sudo apt install gnome-online-accounts gnome-online-accounts-gtk";
+            case "opensuse":
+            case "suse":
+                return "sudo zypper install gnome-online-accounts";
             default:
                 break;
             }

@@ -49,37 +49,6 @@ public class Mail.AccountStore : Object {
         sync_goa_source ();
     }
 
-    /** Env LETTER_SKIP_GOA=1 always wins; else GSettings use-goa-accounts. */
-    public bool goa_preference_enabled () {
-        var skip = Environment.get_variable ("LETTER_SKIP_GOA");
-        if (skip != null && skip == "1")
-            return false;
-        if (this.settings != null)
-            return this.settings.get_boolean ("use-goa-accounts");
-        return true;
-    }
-
-    /**
-     * Toggle GOA/EDS as an account source. Persists to GSettings when set.
-     * Caller should rebind the mail backend after accounts reload.
-     */
-    public async void set_use_goa_accounts (bool enabled) {
-        if (this.settings != null) {
-            this.settings.set_boolean ("use-goa-accounts", enabled);
-            this.settings.set_boolean ("goa-accounts-prompted", true);
-        }
-        var had = this.using_goa;
-        sync_goa_source ();
-        if (this.using_goa && !had) {
-            for (uint i = 0; i < this.sources.length; i++) {
-                if (this.sources[i] is GoaEdsAccountSource)
-                    yield this.sources[i].load ();
-            }
-        }
-        this.loaded = true;
-        rebuild_and_notify ();
-    }
-
     /* The GOA/EDS source is only worth starting when the host can answer.
      * On KDE / Cinnamon without either daemon it would still run Camel.init
      * on the main thread and fail two D-Bus connects on every launch.
@@ -89,9 +58,23 @@ public class Mail.AccountStore : Object {
         return Utils.has_gnome_online_accounts () || Utils.has_host_eds_registry ();
     }
 
+    /** Online Accounts installed while Letter runs: start using it now. */
+    public async void ensure_goa_source () {
+        var had = this.using_goa;
+        sync_goa_source ();
+        if (!this.using_goa || had)
+            return;
+        for (uint i = 0; i < this.sources.length; i++) {
+            if (this.sources[i] is GoaEdsAccountSource)
+                yield this.sources[i].load ();
+        }
+        rebuild_and_notify ();
+    }
+
+    /* Online Accounts is how every account signs in: always used when the
+     * host has it (or EDS, for GNOME calendars and contacts). */
     private void sync_goa_source () {
-        var preferred = goa_preference_enabled ();
-        var want = preferred && host_has_goa_or_eds ();
+        var want = host_has_goa_or_eds ();
         GoaEdsAccountSource? goa = null;
         for (uint i = 0; i < this.sources.length; i++) {
             goa = this.sources[i] as GoaEdsAccountSource;
@@ -113,15 +96,8 @@ public class Mail.AccountStore : Object {
             message ("AccountStore: GOA/EDS source disabled");
         } else {
             this.using_goa = want && goa != null;
-            if (!want) {
-                var skip = Environment.get_variable ("LETTER_SKIP_GOA");
-                if (skip != null && skip == "1")
-                    message ("AccountStore: LETTER_SKIP_GOA=1 — GOA/EDS source disabled");
-                else if (preferred)
-                    message ("AccountStore: no GOA or EDS on this host — GOA/EDS source skipped");
-                else
-                    message ("AccountStore: use-goa-accounts=false — GOA/EDS source disabled");
-            }
+            if (!want)
+                message ("AccountStore: no GOA or EDS on this host — GOA/EDS source skipped");
         }
     }
 
@@ -231,6 +207,15 @@ public class Mail.AccountStore : Object {
             var enrichment = source.enrichment_accounts ();
             for (uint j = 0; j < enrichment.length; j++)
                 merge_into_existing (enrichment[j]);
+        }
+
+        /* Online Accounts entries the user removed from Letter: no mail row
+         * (their GNOME calendars and contacts stay). */
+        for (uint i = 0; i < this.items.get_n_items (); i++) {
+            var account = (Account) this.items.get_item (i);
+            if (account.has_mail && !account.is_letter_identity && account.goa_id != null
+                && IdentityGoa.removed_from_letter (account.goa_id))
+                account.has_mail = false;
         }
     }
 

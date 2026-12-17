@@ -226,9 +226,6 @@ public class Mail.Application : Adw.Application {
                 yield this.accounts.load ();
                 finish_account_load ();
             }
-            /* Recover existing GOA mail when preference was left on “Letter only”
-             * (common in Flatpak sandbox settings) but Online Accounts has mail. */
-            yield maybe_reenable_goa_for_existing_mail ();
             show_window_for_accounts ();
         } finally {
             this.activate_pending = false;
@@ -269,18 +266,12 @@ public class Mail.Application : Adw.Application {
     }
 
     private void finish_account_load () {
-        queue_goa_accounts_prompt ();
         switch_goa_accounts_to_engine.begin ();
         warn_exchange_ending.begin ();
         /* Drop Sent-harvested addresses that already live in rubriche. */
         this.contacts.refresh_book_email_index.begin ();
     }
 
-    /**
-     * Google accounts that GOA syncs through Evolution: ask once whether
-     * Letter's engine should take over their mail. GOA keeps the sign-in,
-     * calendar and contacts. Asked again only for accounts added later.
-     */
     /**
      * Online Accounts is only the sign-in: every Google, Microsoft 365 and
      * IMAP account of it runs on Letter's engine. Accounts Letter 1.x ran
@@ -290,10 +281,6 @@ public class Mail.Application : Adw.Application {
     private async void switch_goa_accounts_to_engine () {
         if (!this.accounts.using_goa)
             return;
-        if (!this.settings.get_boolean ("goa-accounts-prompted")) {
-            message ("GOA engine switch: waiting for the Online Accounts question");
-            return;
-        }
         if (yield link_goa_accounts ()) {
             /* Let the window rebuild on the new engine first. */
             Timeout.add_seconds (3, switch_goa_accounts_to_engine.callback);
@@ -317,9 +304,10 @@ public class Mail.Application : Adw.Application {
         var pending = new GenericArray<IdentityGoa.GoogleAccount> ();
         for (uint i = 0; i < found.length; i++) {
             var known = catalog.find_by_email (found[i].email) != null;
+            var removed = IdentityGoa.removed_from_letter (found[i].goa_id);
             message ("GOA engine switch: %s account %s — %s", found[i].provider_type, found[i].goa_id,
-                known ? "already on Letter’s engine" : "to switch");
-            if (!known)
+                known ? "already on Letter’s engine" : removed ? "removed from Letter" : "to switch");
+            if (!known && !removed)
                 pending.add (found[i]);
         }
         if (pending.length == 0)
@@ -550,61 +538,9 @@ public class Mail.Application : Adw.Application {
             on_add_mail_account ();
     }
 
-    private async void maybe_reenable_goa_for_existing_mail () {
-        if (this.accounts.has_mail_accounts ())
-            return;
-        if (Environment.get_variable ("LETTER_SKIP_GOA") == "1")
-            return;
-        if (!Utils.has_gnome_online_accounts ())
-            return;
-        if (this.settings.get_boolean ("use-goa-accounts"))
-            return;
-        message ("Application: no Letter Identity mail — re-enabling GNOME Online Accounts");
-        yield this.accounts.set_use_goa_accounts (true);
-    }
-
     /** After Preferences removes an Identity account (may open SetupWindow). */
     public void on_identity_account_removed () {
         show_window_for_accounts ();
-    }
-
-    /** Preferences toggled use-goa-accounts — rebind each window’s mail engine. */
-    public void on_goa_preference_changed () {
-        foreach (var window in get_windows ()) {
-            var mail = window as Window;
-            if (mail == null)
-                continue;
-            mail.release_mail_backend ();
-            mail.on_accounts_changed_public ();
-        }
-        on_accounts_changed ();
-        show_mail_toast (
-            this.accounts.using_goa
-                ? _("GNOME Online Accounts enabled")
-                : _("Using Letter Identity accounts only")
-        );
-    }
-
-    private void queue_goa_accounts_prompt () {
-        if (this.settings.get_boolean ("goa-accounts-prompted"))
-            return;
-        /* Letter 1.x always used Online Accounts: no question on upgrade. */
-        if (CamelMigration.any_cache ()) {
-            this.settings.set_boolean ("goa-accounts-prompted", true);
-            return;
-        }
-        if (Environment.get_variable ("LETTER_SKIP_GOA") == "1") {
-            this.settings.set_boolean ("goa-accounts-prompted", true);
-            return;
-        }
-        if (!Utils.has_gnome_online_accounts ()) {
-            this.settings.set_boolean ("goa-accounts-prompted", true);
-            return;
-        }
-        Idle.add (() => {
-            present_goa_accounts_prompt ();
-            return Source.REMOVE;
-        });
     }
 
     /** After main window is up: offer in-place Graph scope re-consent if needed. */
@@ -664,45 +600,6 @@ public class Mail.Application : Adw.Application {
         }
     }
 
-    private void present_goa_accounts_prompt () {
-        if (this.settings.get_boolean ("goa-accounts-prompted"))
-            return;
-        var parent = get_active_window ();
-        if (parent == null)
-            parent = main_window ();
-        if (parent == null)
-            return;
-
-        var dialog = new Adw.AlertDialog (
-            _("Use GNOME Online Accounts?"),
-            _("This system has GNOME Online Accounts.\n\n• GNOME accounts — the sign-in stays in Online Accounts, shared with the rest of the desktop. Letter syncs their mail, calendars and contacts with its own engine.\n\n• Letter Identity — accounts added in Letter keep their sign-in in Letter.\n\nYou can use either or both. The same address is shown once. Change this anytime in Preferences → Accounts.")
-        );
-        dialog.add_response ("identity", _("Letter only"));
-        dialog.add_response ("goa", _("Include GNOME accounts"));
-        dialog.set_response_appearance ("goa", Adw.ResponseAppearance.SUGGESTED);
-        dialog.default_response = "goa";
-        dialog.close_response = "goa";
-        dialog.response.connect ((response) => {
-            var enable = response != "identity";
-            apply_goa_prompt_choice.begin (enable);
-        });
-        dialog.present (parent);
-    }
-
-    private async void apply_goa_prompt_choice (bool enable) {
-        this.settings.set_boolean ("goa-accounts-prompted", true);
-        if (enable == this.accounts.goa_preference_enabled ()) {
-            this.settings.set_boolean ("use-goa-accounts", enable);
-            return;
-        }
-        foreach (var window in get_windows ()) {
-            var mail = window as Window;
-            mail?.release_mail_backend ();
-        }
-        yield this.accounts.set_use_goa_accounts (enable);
-        on_goa_preference_changed ();
-    }
-
     private void show_window_for_accounts () {
         if (this.accounts.has_mail_accounts ()) {
             /* Versioned welcome runs as its own window so the mail shell is
@@ -760,8 +657,6 @@ public class Mail.Application : Adw.Application {
     }
 
     private async void finish_setup_tour () {
-        /* Last chance to pick up host GOA mail if preference was left off. */
-        yield maybe_reenable_goa_for_existing_mail ();
         show_window_for_accounts ();
         if (this.accounts.has_mail_accounts ())
             return;
@@ -1026,7 +921,7 @@ public class Mail.Application : Adw.Application {
             application_icon = Config.APP_ID,
             developer_name = "Salvatore Oscurato",
             version = Config.VERSION,
-            comments = _("A modern email client for your desktop. Letter Identity signs you in from Letter; on GNOME you can also share accounts with Calendar and Contacts."),
+            comments = _("A modern email client for your desktop. Accounts sign in through Online Accounts; Letter’s own engine syncs mail, calendars and contacts."),
             website = "https://github.com/stalvatero/letter",
             issue_url = "https://github.com/stalvatero/letter/issues",
             copyright = "© 2026 Salvatore Oscurato",
@@ -1231,6 +1126,7 @@ public class Mail.Application : Adw.Application {
         var dialog = new IdentityImapDialog ();
         dialog.account_added.connect ((id) => {
             this.accounts.reload_identity ();
+            this.accounts.ensure_goa_source.begin ();
             /* SetupWindow is open when Identity was empty — flip to main shell. */
             show_window_for_accounts ();
             show_mail_toast (_("Account added"));

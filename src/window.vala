@@ -379,12 +379,6 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         /* Chrome icons apply at startup only — switching set asks for a restart. */
         apply_chrome_icons ();
 
-        if (Environment.get_variable ("LETTER_SKIP_GOA") == "1") {
-            this.account_source_hint_label.label = _(
-                "Letter Identity only (LETTER_SKIP_GOA). Add mail with Add Account — GNOME Online Accounts are ignored."
-            );
-        }
-
         default_width = this.settings.get_int ("window-width")
             .clamp (WINDOW_MIN_WIDTH, 4000);
         default_height = this.settings.get_int ("window-height")

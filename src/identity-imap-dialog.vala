@@ -1,11 +1,11 @@
 /**
  * In-app Letter Identity wizard.
  *
- * Google → one page that picks the way in by itself: an account already in
- * GNOME Online Accounts, signing in there (Letter attaches the new account
- * when it shows up), or an app password where Online Accounts is missing.
- * Microsoft → native OAuth. IMAP password for providers with real IMAP LOGIN
- * (Fastmail, mailbox.org, ISP, …).
+ * Every account signs in through GNOME Online Accounts: Google, Microsoft
+ * ("ms_graph") and IMAP open that provider's own sign-in straight away, and
+ * the new account goes to Letter's engine. Without Online Accounts the page
+ * says how to install it. Letter's own sign-in (Microsoft OAuth, IMAP
+ * password, Gmail app password) is only offered with LETTER_OWN_SIGNIN=1.
  */
 public class Mail.IdentityImapDialog : Adw.Dialog {
     public signal void account_added (string account_id);
@@ -46,6 +46,13 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     private Adw.EntryRow app_name_row;
     private Gtk.Button app_add_button;
 
+    /* Letter's own sign-in (Microsoft OAuth, IMAP password, Gmail app
+     * password) is kept for testing only: every account signs in through
+     * Online Accounts, so there is one way in on every desktop. */
+    public static bool own_signin_enabled () {
+        return Environment.get_variable ("LETTER_OWN_SIGNIN") == "1";
+    }
+
     public IdentityImapDialog () {
         Object (title: _("Add Mail Account"), content_width: 460, content_height: 560);
         build_ui ();
@@ -68,6 +75,8 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     }
 
     private Adw.NavigationPage build_chooser_page () {
+        if (!IdentityGoa.available () && !own_signin_enabled ())
+            return build_install_page ();
         var header = new Adw.HeaderBar ();
 
         var list = new Gtk.ListBox () {
@@ -143,7 +152,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         hint.add_css_class ("caption");
         box.append (hint);
 
-        if (goa_signin) {
+        if (goa_signin && own_signin_enabled ()) {
             var own_list = new Gtk.ListBox () {
                 selection_mode = Gtk.SelectionMode.NONE,
                 margin_bottom = 12,
@@ -175,8 +184,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             box.append (own_list);
         }
 
-        if (Environment.get_variable ("LETTER_SKIP_GOA") != "1"
-            && (Utils.is_gnome_session () || Utils.has_gnome_online_accounts ())) {
+        if (Utils.is_gnome_session () || Utils.has_gnome_online_accounts ()) {
             var goa_list = new Gtk.ListBox () {
                 selection_mode = Gtk.SelectionMode.NONE,
                 margin_top = 0,
@@ -410,7 +418,8 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             if (!unused)
                 sign_in_goa_google.begin ();
         }
-        add_google_app_password_group (goa);
+        if (own_signin_enabled ())
+            add_google_app_password_group (goa);
 
         if (IdentityOAuth.google_client_id () != null
             && IdentityOAuth.google_client_secret () != null) {
@@ -579,11 +588,16 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
             show_goa_notice (_("The account is in Online Accounts, but its mail is turned off there. Turn on Mail for it in Online Accounts, then add it again."), title);
             return;
         case IdentityGoa.AddResult.UNAVAILABLE:
-            /* This host cannot open the provider directly: Letter's own sign-in. */
-            if (provider == "ms_graph")
-                yield start_oauth ("microsoft");
-            else
-                open_imap_page ();
+            if (own_signin_enabled ()) {
+                if (provider == "ms_graph")
+                    yield start_oauth ("microsoft");
+                else
+                    open_imap_page ();
+                return;
+            }
+            /* This host cannot open the provider's sign-in by itself: the
+             * Online Accounts window does it, and the account comes here. */
+            yield add_in_online_accounts_window (provider, row);
             return;
         case IdentityGoa.AddResult.EXISTS:
             show_goa_notice (_("This account is already in Online Accounts. Choose it under “In Online Accounts”."), title);
@@ -594,6 +608,106 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         default:
             return;
         }
+    }
+
+    private async void add_in_online_accounts_window (string provider, Adw.ActionRow row) {
+        var before = yield IdentityGoa.list_mail_accounts (this.google_cancel, { provider });
+        var known = new GenericSet<string> (str_hash, str_equal);
+        for (uint i = 0; i < before.length; i++)
+            known.add (before[i].goa_id);
+        Utils.open_online_accounts ();
+        this.goa_busy = true;
+        var spinner = new Adw.Spinner ();
+        row.add_suffix (spinner);
+        var old_subtitle = row.subtitle;
+        row.subtitle = provider == "ms_graph"
+            ? _("Add a Microsoft 365 account in the Online Accounts window…")
+            : _("Add an IMAP and SMTP account in the Online Accounts window…");
+        /* Until the dialog closes or ten minutes pass. */
+        for (int attempt = 0; attempt < 300 && !this.google_cancel.is_cancelled (); attempt++) {
+            Timeout.add_seconds (2, add_in_online_accounts_window.callback);
+            yield;
+            var found = yield IdentityGoa.list_mail_accounts (this.google_cancel, { provider });
+            for (uint i = 0; i < found.length; i++) {
+                if (!known.contains (found[i].goa_id)) {
+                    row.remove (spinner);
+                    this.goa_busy = false;
+                    use_goa_account (found[i]);
+                    return;
+                }
+            }
+        }
+        if (this.google_cancel.is_cancelled ())
+            return;
+        row.remove (spinner);
+        row.subtitle = old_subtitle;
+        this.goa_busy = false;
+    }
+
+    /* No Online Accounts on this system: how to install it. */
+    private Adw.NavigationPage build_install_page () {
+        var header = new Adw.HeaderBar ();
+        var page = new Adw.PreferencesPage ();
+        var intro = new Adw.PreferencesGroup () {
+            title = _("Letter Signs In Through Online Accounts"),
+            description = _("Google, Microsoft (work, school and personal) and IMAP accounts are added with Online Accounts, which keeps the sign-in safe in this computer’s keyring. Letter’s own engine then syncs mail, calendars and contacts.\n\nOnline Accounts is not installed on this system yet. Install it once with your distribution’s package manager, then come back here."),
+        };
+        page.add (intro);
+
+        var group = new Adw.PreferencesGroup ();
+        var command = IdentityGoa.install_command ();
+        if (command != null) {
+            var row = new Adw.ActionRow () {
+                title = _("Install with this command in a terminal"),
+                subtitle = command,
+                subtitle_selectable = true,
+            };
+            row.add_css_class ("property");
+            var copy = new Gtk.Button.from_icon_name (Utils.icon ("letter-edit-copy-symbolic")) {
+                valign = Gtk.Align.CENTER,
+                tooltip_text = _("Copy"),
+            };
+            copy.add_css_class ("flat");
+            copy.clicked.connect (() => {
+                copy.get_clipboard ().set_text (command);
+                copy.tooltip_text = _("Copied");
+            });
+            row.add_suffix (copy);
+            group.add (row);
+        } else {
+            group.add (new Adw.ActionRow () {
+                title = _("Install “gnome-online-accounts” and “gnome-online-accounts-gtk”"),
+                subtitle = _("Look for them in your distribution’s software centre or package manager."),
+            });
+        }
+        var again = new Adw.ButtonRow () {
+            title = _("Check Again"),
+        };
+        again.activated.connect (() => {
+            IdentityGoa.reload_bus_services ();
+            if (IdentityGoa.available ()) {
+                /* Not from inside this row's own signal: the page it is on
+                 * goes away. */
+                Idle.add (() => {
+                    this.nav.replace ({ build_chooser_page () });
+                    return Source.REMOVE;
+                });
+                return;
+            }
+            intro.description = _("Online Accounts was not found yet. If you just installed it, log out and back in, then try again.");
+        });
+        group.add (again);
+        page.add (group);
+
+        var toolbar = new Adw.ToolbarView () {
+            content = page,
+        };
+        toolbar.add_top_bar (header);
+        /* Its own tag: NavigationView needs it unique while replacing it
+         * with the chooser. */
+        return new Adw.NavigationPage (toolbar, _("Add Mail Account")) {
+            tag = "install-goa",
+        };
     }
 
     private void show_goa_notice (string text, string? title = null) {

@@ -52,7 +52,6 @@ finish-args:
   - --metadata=X-DConf=migrate-path=/io/github/stalvatero/Letter/
   # Microsoft Letter Identity (public client — safe in git).
   # Google LETTER_GOOGLE_* are NOT committed; scripts/build-flatpak.sh injects them.
-  # Do not bake LETTER_SKIP_GOA — Preferences / GOA stay available.
   - --env=LETTER_MS_CLIENT_ID=46b343fc-caa4-4629-b50a-87f1c27fa162
   - --env=LETTER_MS_MAIL=graph
 
@@ -137,7 +136,8 @@ modules:
       # Host EDS still owns calendar/addressbook factories; keep client libs only.
       - /lib/evolution-data-server/*-backends
       # Letter's engine reads mail; Camel's protocol providers never load.
-      - /lib/evolution-data-server/camel-providers
+      # Keep the empty directory: Camel warns at start when it is missing.
+      - /lib/evolution-data-server/camel-providers/*
       - /libexec
       - /share/dbus-1/services
 

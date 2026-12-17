@@ -5768,3 +5768,55 @@ msgstr "Accesso tramite gli Account online di GNOME per Google, Microsoft 365 e 
 #, c-format
 msgid "Letter does not read the mail of these Exchange accounts:%s\n\nLetter now runs every account on its own engine, which does not speak Exchange (EWS); Microsoft is also switching EWS off in Exchange Online.\n\n• Exchange Online (work or school Microsoft 365): add the account again as Microsoft 365. Mail, calendars and contacts then work in Letter.\n• Your organization’s Exchange server: add it as IMAP if the server allows it, or open an issue on Letter’s project page."
 msgstr "Letter non legge la posta di questi account Exchange:%s\n\nOra Letter usa per ogni account il proprio motore, che non parla Exchange (EWS); inoltre Microsoft sta spegnendo EWS in Exchange Online.\n\n• Exchange Online (Microsoft 365 aziendale o scolastico): aggiungi di nuovo l’account come Microsoft 365. Posta, calendari e contatti funzioneranno in Letter.\n• Server Exchange della tua organizzazione: aggiungilo come IMAP se il server lo consente, oppure apri una segnalazione nella pagina del progetto Letter."
+
+msgid "Add a Microsoft 365 account in the Online Accounts window…"
+msgstr "Aggiungi un account Microsoft 365 nella finestra di Account online…"
+
+msgid "Add an IMAP and SMTP account in the Online Accounts window…"
+msgstr "Aggiungi un account IMAP e SMTP nella finestra di Account online…"
+
+msgid "Letter Signs In Through Online Accounts"
+msgstr "Letter accede tramite Account online"
+
+msgid "Google, Microsoft (work, school and personal) and IMAP accounts are added with Online Accounts, which keeps the sign-in safe in this computer’s keyring. Letter’s own engine then syncs mail, calendars and contacts.\n\nOnline Accounts is not installed on this system yet. Install it once with your distribution’s package manager, then come back here."
+msgstr "Gli account Google, Microsoft (aziendali, scolastici e personali) e IMAP si aggiungono con Account online, che conserva l’accesso in modo sicuro nel portachiavi di questo computer. Poi è il motore di Letter a sincronizzare posta, calendari e contatti.\n\nAccount online non è ancora installato su questo sistema. Installalo una volta con il gestore di pacchetti della tua distribuzione, poi torna qui."
+
+msgid "Install “gnome-online-accounts” and “gnome-online-accounts-gtk”"
+msgstr "Installa «gnome-online-accounts» e «gnome-online-accounts-gtk»"
+
+msgid "Look for them in your distribution’s software centre or package manager."
+msgstr "Cercali nel centro software o nel gestore di pacchetti della tua distribuzione."
+
+msgid "Signed in through Online Accounts. Letter’s own engine syncs it."
+msgstr "Accesso tramite Account online. Lo sincronizza il motore di Letter."
+
+msgid "Signed in with Letter. Letter’s own engine syncs it."
+msgstr "Accesso con Letter. Lo sincronizza il motore di Letter."
+
+msgid "A modern email client for your desktop. Accounts sign in through Online Accounts; Letter’s own engine syncs mail, calendars and contacts."
+msgstr "Un client di posta moderno per il tuo desktop. Gli account accedono tramite Account online; il motore di Letter sincronizza posta, calendari e contatti."
+
+msgid "Letter uses GTK 4 and libadwaita. Accounts sign in through GNOME Online Accounts, on any desktop. Check the optional packages only if you need them."
+msgstr "Letter usa GTK 4 e libadwaita. Gli account accedono tramite gli Account online di GNOME, su qualsiasi desktop. Controlla i pacchetti facoltativi solo se ti servono."
+
+msgid "Sign-in for Google, Microsoft and IMAP accounts. Outside GNOME, also install gnome-online-accounts-gtk to manage them."
+msgstr "Accesso per gli account Google, Microsoft e IMAP. Fuori da GNOME installa anche gnome-online-accounts-gtk per gestirli."
+
+msgid "Calendars and address books of GNOME (Evolution Data Server), such as CalDAV, Nextcloud or local books. Letter’s own Google and Microsoft calendars and contacts are not counted here."
+msgstr "Calendari e rubriche di GNOME (Evolution Data Server), come CalDAV, Nextcloud o rubriche locali. I calendari e i contatti Google e Microsoft gestiti da Letter non sono contati qui."
+
+msgid "Accounts sign in through Online Accounts; Letter’s own engine syncs them. Drag accounts to set the order in the rail and Local library."
+msgstr "Gli account accedono tramite Account online e li sincronizza il motore di Letter. Trascina gli account per impostare l’ordine nella barra e in Libreria locale."
+
+msgid "Remove this account from Letter"
+msgstr "Rimuovi questo account da Letter"
+
+#, c-format
+msgid "Letter stops using this account. It stays in Online Accounts for the rest of the desktop; add it again from Add Account whenever you like. Mail on the server is not deleted.\n\nLocal library on disk: %s."
+msgstr "Letter smette di usare questo account. Resta negli Account online per il resto del desktop; puoi aggiungerlo di nuovo da Aggiungi account quando vuoi. La posta sul server non viene eliminata.\n\nLibreria locale su disco: %s."
+
+msgid "Letter is designed for a modern email experience and it can be used on any desktop environment.\n\nYour accounts sign in through Online Accounts, shared with the rest of the desktop. Letter’s own engine syncs mail, calendars and contacts: solid sync and fast local search."
+msgstr "Letter è pensato per un’esperienza di posta moderna e funziona su qualsiasi ambiente desktop.\n\nI tuoi account accedono tramite Account online, condivisi con il resto del desktop. Il motore di Letter sincronizza posta, calendari e contatti: sincronizzazione solida e ricerca locale veloce."
+
+msgid "Add a mail account: Google, Microsoft (work, school or personal), or IMAP. The sign-in opens in Online Accounts."
+msgstr "Aggiungi un account di posta: Google, Microsoft (aziendale, scolastico o personale) o IMAP. L’accesso si apre in Account online."

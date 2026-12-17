@@ -8,13 +8,11 @@ public class Mail.WelcomeTour : Object {
     private Gtk.Button next_button;
     private Gtk.Button accounts_button;
     private uint page_index;
-    private bool skip_goa;
     private Settings settings;
     private Adw.ComboRow? rail_color_row;
     private Gtk.Button? rail_color_button;
 
     public WelcomeTour () {
-        this.skip_goa = Environment.get_variable ("LETTER_SKIP_GOA") == "1";
         this.settings = new Settings (Config.APP_ID);
 
         this.carousel = new Adw.Carousel () {
@@ -26,16 +24,11 @@ public class Mail.WelcomeTour : Object {
         this.carousel.append (status_page (
             "mail-unread-symbolic",
             _("Welcome to Letter"),
-            _("Letter is designed for a modern email experience and it can be used on any desktop environment.\n\nOn GNOME, you can use Online Accounts so mail stays alongside Calendar and Contacts. Letter Identity is Letter’s own engine: solid and stable sync, smoother local search, and Google, Microsoft 365, or IMAP signed in from Letter.")
+            _("Letter is designed for a modern email experience and it can be used on any desktop environment.\n\nYour accounts sign in through Online Accounts, shared with the rest of the desktop. Letter’s own engine syncs mail, calendars and contacts: solid sync and fast local search.")
         ));
         this.carousel.append (build_appearance_page ());
 
-        string needs_body;
-        if (this.skip_goa) {
-            needs_body = _("Add a mail account in Letter: Google, Microsoft 365, or IMAP. Letter Identity includes what you need to sign in.");
-        } else {
-            needs_body = _("Add a mail account in Letter: Google, Microsoft 365, or IMAP. Letter Identity includes what you need to sign in.\n\nOn GNOME you can instead use Settings → Online Accounts.");
-        }
+        var needs_body = _("Add a mail account: Google, Microsoft (work, school or personal), or IMAP. The sign-in opens in Online Accounts.");
         var needs = status_page (
             "preferences-system-symbolic",
             _("Add your mail"),
