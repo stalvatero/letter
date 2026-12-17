@@ -1002,6 +1002,13 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         }
     }
 
+    /** A toast that stays until dismissed; the caller updates its title. */
+    public Adw.Toast show_lasting_toast (string message) {
+        var toast = new Adw.Toast (Markup.escape_text (message)) { timeout = 0 };
+        this.toast_overlay.add_toast (toast);
+        return toast;
+    }
+
     public void show_toast (string message) {
         /* Adw.Toast parses the title as Pango markup — subjects with "&" (etc.)
          * otherwise yield an empty pill with only the dismiss "×". */
@@ -1047,6 +1054,18 @@ public partial class Mail.Window : Adw.ApplicationWindow {
      * Drop the current MailBackend so the next accounts refresh opens the
      * right engine (IMAP-only vs Routing vs Camel) after a GOA preference change.
      */
+    public RoutingMailBackend? routing_backend {
+        get { return this.mail_session as RoutingMailBackend; }
+    }
+
+    /** Changes still queued for Camel go out before accounts leave it. */
+    public async bool flush_before_engine_switch () {
+        if (this.mail_session == null || !this.mail_session.has_pending_local_flushes ())
+            return true;
+        yield this.mail_session.flush_pending_local_changes_with_timeout (30);
+        return !this.mail_session.has_pending_local_flushes ();
+    }
+
     public void release_mail_backend () {
         if (this.mail_session == null)
             return;
@@ -1094,10 +1113,12 @@ public partial class Mail.Window : Adw.ApplicationWindow {
 
     private void ensure_mail_backend (AccountStore store) {
         var has_engine = store_has_letter_engine (store);
+        /* Camel only runs for an account that still needs it (Exchange). */
+        var camel_registry = store_has_camel_account (store) ? store.registry : null;
         if (this.mail_session == null) {
-            if (store.registry == null && !has_engine)
+            if (camel_registry == null && !has_engine)
                 return;
-            this.mail_session = MailBackend.open_for_store (store.registry, has_engine);
+            this.mail_session = MailBackend.open_for_store (camel_registry, has_engine);
             if (has_engine)
                 message ("Window: RoutingMailBackend (Identity IMAP/Graph + optional Camel)");
             else
@@ -1119,12 +1140,12 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         /* Already open — rebind if GOA was toggled and the shape no longer matches.
          * A routing backend opened before EDS existed still needs its Camel session. */
         var want_routing = has_engine;
-        var want_camel = store.registry != null && !has_engine;
+        var want_camel = camel_registry != null && !has_engine;
         var have_routing = this.mail_session is RoutingMailBackend;
         var have_camel = this.mail_session is MailSession && !have_routing;
         if (want_routing && have_routing) {
             var routing = this.mail_session as RoutingMailBackend;
-            if (routing != null && store.registry != null && routing.attach_registry (store.registry)) {
+            if (routing != null && camel_registry != null && routing.attach_registry (camel_registry)) {
                 routing.foreach_queued_move_hide ((account, from, uid) => {
                     this.hidden_uids.set (hide_key (account, from, uid), 1);
                 });
@@ -1295,6 +1316,15 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             if (account == null || !account.has_mail)
                 continue;
             if (Account.is_letter_engine_backend (account.backend_name))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool store_has_camel_account (AccountStore store) {
+        for (uint i = 0; i < store.items.get_n_items (); i++) {
+            var account = store.items.get_item (i) as Account;
+            if (account != null && account.has_mail && !Account.is_letter_engine_backend (account.backend_name))
                 return true;
         }
         return false;

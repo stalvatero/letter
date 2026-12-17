@@ -40,10 +40,21 @@ public class Mail.IdentityAccount : Object {
      */
     public string? graph_scope_stamp { get; set; }
 
-    /** Signs in with XOAUTH2 — Letter's own OAuth or a GOA token. */
+    /** Signs in with XOAUTH2 — Letter's own OAuth or a GOA token (an
+     * IMAP/SMTP account of GOA signs in with its password instead). */
     public bool uses_oauth2 () {
         var m = (this.auth_method ?? "password").down ();
-        return m == "oauth2" || m == "goa";
+        return m == "oauth2" || (m == "goa" && !uses_goa_password ());
+    }
+
+    /** IMAP/SMTP account of GOA: servers and password come from GOA. */
+    public bool uses_goa_password () {
+        return uses_goa () && (this.kind ?? "imap").down () == "imap";
+    }
+
+    /** Gmail signed in through GOA (calendar and contacts by token). */
+    public bool is_goa_google () {
+        return uses_goa () && (this.kind ?? "").down () == "google";
     }
 
     /** The access token comes from GNOME Online Accounts. */
@@ -78,11 +89,12 @@ public class Mail.IdentityAccount : Object {
         /* Omit nullables set to null (Vala `_g_free0 (NULL)`). source_uid must
          * be the Identity id — Utils.is_sendable / outbox keys require it. */
         string backend = "letter-imap";
+        /* A GOA token is a Graph token: GOA Microsoft accounts are Graph. */
         if ((k == "microsoft" || k == "ms365")
-            && IdentityOAuth.microsoft_mail_uses_graph ())
+            && (IdentityOAuth.microsoft_mail_uses_graph () || uses_goa ()))
             backend = "letter-graph";
 
-        return new Account () {
+        var account = new Account () {
             uid = this.id,
             source_uid = this.id,
             display_name = this.display_name,
@@ -94,6 +106,9 @@ public class Mail.IdentityAccount : Object {
             backend_name = backend,
             enabled = this.enabled,
         };
+        if (uses_goa () && this.goa_id != null && this.goa_id.length > 0)
+            account.goa_id = this.goa_id;
+        return account;
     }
 }
 
@@ -314,6 +329,14 @@ public class Mail.IdentityCatalog : Object {
         return acc;
     }
 
+    public bool has_id (string id) {
+        for (uint i = 0; i < this.accounts.length; i++) {
+            if (this.accounts[i].id == id)
+                return true;
+        }
+        return false;
+    }
+
     public IdentityAccount? find_by_email (string email) {
         var want = email.down ();
         for (uint i = 0; i < this.accounts.length; i++) {
@@ -340,6 +363,48 @@ public class Mail.IdentityCatalog : Object {
         var acc = add_oauth_google (email, display_name);
         acc.auth_method = "goa";
         acc.goa_id = goa_id;
+        return acc;
+    }
+
+    /**
+     * Microsoft 365 / Outlook.com through GOA: GOA's token runs Letter's
+     * Graph engine. A row Letter signed in itself is left as it is.
+     */
+    public IdentityAccount add_goa_microsoft (string email, string display_name, string goa_id) {
+        var existing = find_by_email (email);
+        if (existing != null) {
+            var k = (existing.kind ?? "").down ();
+            if ((k == "microsoft" || k == "ms365") && existing.uses_goa ()) {
+                existing.goa_id = goa_id;
+                existing.enabled = true;
+            }
+            return existing;
+        }
+        var acc = add_oauth_microsoft (email, display_name);
+        acc.auth_method = "goa";
+        acc.goa_id = goa_id;
+        return acc;
+    }
+
+    /** IMAP/SMTP of GOA: servers and password stay in GOA. */
+    public IdentityAccount add_goa_imap (string email, string display_name, string goa_id,
+                                         IdentityGoa.MailSettings settings) {
+        var existing = find_by_email (email);
+        if (existing != null && !existing.uses_goa ())
+            return existing;
+        var acc = existing;
+        if (acc == null) {
+            acc = add_imap (email, display_name, settings.imap_user,
+                settings.imap_host, settings.imap_port, !settings.imap_starttls,
+                settings.smtp_host, settings.smtp_port, !settings.smtp_starttls);
+            var reclaimed = take_orphan_id (email);
+            if (reclaimed != null)
+                acc.id = reclaimed;
+        }
+        acc.kind = "imap";
+        acc.auth_method = "goa";
+        acc.goa_id = goa_id;
+        acc.enabled = true;
         return acc;
     }
 

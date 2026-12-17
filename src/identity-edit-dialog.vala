@@ -53,7 +53,8 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
             );
         }
         this.account = found;
-        this.oauth = found.uses_oauth2 ();
+        /* GOA accounts: servers and sign-in live in Online Accounts. */
+        this.oauth = found.uses_oauth2 () || found.uses_goa ();
         build_ui ();
     }
 
@@ -103,8 +104,9 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
             var kind = (this.account.kind ?? "").down ();
             string conn_title;
             string conn_subtitle;
-            if (kind == "google" && this.account.uses_goa ()) {
-                conn_title = _("Google");
+            if (this.account.uses_goa ()) {
+                conn_title = kind == "google" ? _("Google")
+                    : (kind == "microsoft" || kind == "ms365") ? _("Microsoft") : _("IMAP");
                 conn_subtitle = _("Signed in through Online Accounts. Letter syncs the mail with its own engine; sign-in and permissions stay in Online Accounts.");
             } else if (kind == "google") {
                 conn_title = _("Google");

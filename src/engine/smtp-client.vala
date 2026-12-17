@@ -13,6 +13,9 @@ public class LetterSmtp.Client : Object {
     private DataInputStream? input;
     private DataOutputStream? output;
 
+    /* Any certificate: only when the user said so in Online Accounts. */
+    public bool accept_invalid { get; set; default = false; }
+
     public void connect_host (
         string host,
         uint16 port,
@@ -34,6 +37,12 @@ public class LetterSmtp.Client : Object {
             tls = true,
             tls_validation_flags = TlsCertificateFlags.VALIDATE_ALL,
         };
+        if (this.accept_invalid) {
+            client.event.connect ((event, connectable, stream) => {
+                if (event == SocketClientEvent.TLS_HANDSHAKING && stream is TlsClientConnection)
+                    ((TlsClientConnection) stream).accept_certificate.connect (() => true);
+            });
+        }
         var conn = client.connect_to_host (host, port, cancellable);
         bind_stream (conn);
         expect (220, cancellable);
@@ -58,6 +67,8 @@ public class LetterSmtp.Client : Object {
         var identity = new NetworkAddress (host, port);
         var tls = TlsClientConnection.@new (conn, identity);
         tls.set_validation_flags (TlsCertificateFlags.VALIDATE_ALL);
+        if (this.accept_invalid)
+            tls.accept_certificate.connect (() => true);
         tls.handshake (cancellable);
         bind_stream (tls);
     }

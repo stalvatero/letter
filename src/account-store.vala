@@ -281,6 +281,31 @@ public class Mail.AccountStore : Object {
         return false;
     }
 
+    /** The EDS mail source Letter 1.x ran through Camel for an Online Accounts id. */
+    public string? camel_mail_source (string goa_id) {
+        var reg = this.registry;
+        if (reg == null)
+            return null;
+        foreach (var source in reg.list_sources (E.SOURCE_EXTENSION_MAIL_ACCOUNT)) {
+            var mail = (E.SourceMailAccount) source.get_extension (E.SOURCE_EXTENSION_MAIL_ACCOUNT);
+            var backend = mail.dup_backend_name () ?? "";
+            if (mail.get_builtin () || backend == "" || backend == "maildir"
+                || backend == "mbox" || backend == "local")
+                continue;
+            E.Source? at = source;
+            for (int depth = 0; at != null && depth < 3; depth++) {
+                if (at.has_extension (E.SOURCE_EXTENSION_GOA)) {
+                    if (((E.SourceGoa) at.get_extension (E.SOURCE_EXTENSION_GOA)).dup_account_id () == goa_id)
+                        return source.get_uid ();
+                    break;
+                }
+                var parent = at.get_parent ();
+                at = parent != null ? reg.ref_source (parent) : null;
+            }
+        }
+        return null;
+    }
+
     private static void merge (Account into, Account from) {
         if (into.email == null)
             into.email = from.email;

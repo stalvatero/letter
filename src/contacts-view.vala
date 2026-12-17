@@ -4024,7 +4024,7 @@ public class Mail.ContactsView : Adw.Bin {
         if (account.kind != AccountKind.GOOGLE || account.backend_name != "letter-imap")
             return false;
         var ident = identity_for (account);
-        return ident != null && ident.uses_goa ();
+        return ident != null && ident.is_goa_google ();
     }
 
     private BookRef? first_stored_book () {

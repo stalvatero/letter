@@ -397,6 +397,9 @@ public class Mail.IdentityOAuth : Object {
         var kind = (account.kind ?? "").down ();
         if (kind != "microsoft" && kind != "ms365")
             return false;
+        /* GOA owns the consent of its accounts. */
+        if (account.uses_goa ())
+            return false;
 
         string? access = null;
         try {
@@ -561,9 +564,33 @@ public class Mail.IdentityOAuth : Object {
      * stamp, or by their access token: Microsoft gives them opaque tokens,
      * work accounts JWTs.
      */
+    private static HashTable<string, bool>? goa_personal;
+    private static Mutex goa_personal_lock;
+
     public static string graph_scope_for (IdentityAccount account) {
         if ((account.graph_scope_stamp ?? "") == MICROSOFT_GRAPH_SCOPE_PERSONAL)
             return MICROSOFT_GRAPH_SCOPE_PERSONAL;
+        /* A GOA account: ask GOA for the token once, then remember. */
+        if (account.uses_goa ()) {
+            goa_personal_lock.lock ();
+            if (goa_personal == null)
+                goa_personal = new HashTable<string, bool> (str_hash, str_equal);
+            var known = goa_personal.contains (account.id);
+            var personal = known && goa_personal.get (account.id);
+            goa_personal_lock.unlock ();
+            if (!known) {
+                try {
+                    personal = graph_scope_for_token (IdentityGoa.access_token_sync (account))
+                        == MICROSOFT_GRAPH_SCOPE_PERSONAL;
+                    goa_personal_lock.lock ();
+                    goa_personal.set (account.id, personal);
+                    goa_personal_lock.unlock ();
+                } catch (Error e) {
+                    personal = false;
+                }
+            }
+            return personal ? MICROSOFT_GRAPH_SCOPE_PERSONAL : MICROSOFT_GRAPH_SCOPE;
+        }
         string? access = null;
         try {
             var graph = IdentitySecrets.lookup_oauth_tokens (graph_secret_id (account.id));
@@ -687,6 +714,9 @@ public class Mail.IdentityOAuth : Object {
                 _("Graph tokens are only for Microsoft accounts (“%s”).").printf (account.email)
             );
         }
+        /* GOA's Microsoft 365 token is a Graph token. */
+        if (account.uses_goa ())
+            return IdentityGoa.access_token_sync (account);
         var graph = IdentitySecrets.lookup_oauth_tokens (graph_secret_id (account.id));
         var now = new DateTime.now_utc ().to_unix ();
         if (graph != null && graph.access_token != null && graph.access_token.length > 0

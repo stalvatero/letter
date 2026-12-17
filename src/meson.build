@@ -69,6 +69,7 @@ mail_sources = files(
   'mail-backend.vala',
   'mail-session.vala',
   'mail-session-bodies.vala',
+  'camel-migration.vala',
   'mail-session-camel.vala',
   'mail-session-flags.vala',
   'mail-session-list.vala',

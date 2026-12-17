@@ -2264,35 +2264,31 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         for (uint i = 0; i < bcc_list.length; i++)
             recipients.add (LetterSmtp.MimeBuilder.extract_email (bcc_list[i]));
 
-        var smtp_host = resolve_smtp_host (id_acc);
-        uint16 smtp_port = (uint16) (id_acc.smtp_port > 0 ? id_acc.smtp_port : 465);
-        var starttls = smtp_port == 587;
-        var user = id_acc.username ?? id_acc.email;
+        var target = smtp_target (id_acc);
+        var smtp_host = target.host;
+        var smtp_port = target.port;
+        var starttls = target.starttls;
+        var user = target.user;
         string? password = null;
         string? access = null;
-        if (id_acc.uses_oauth2 ()) {
+        if (id_acc.uses_oauth2 ())
             access = IdentityOAuth.ensure_access_token_sync (id_acc);
-        } else {
-            password = IdentitySecrets.lookup_password (id_acc.id);
-            if (password == null || password.length == 0) {
-                throw new IOError.NOT_FOUND (
-                    _("No password in libsecret for “%s”.").printf (id_acc.email)
-                );
-            }
-        }
+        else if (target.auth)
+            password = mail_password (id_acc, true);
+        var accept_invalid = target.accept_invalid;
 
         send_starting ();
         try {
             var pass_copy = password;
             var token_copy = access;
             yield run_on_imap_thread (() => {
-                var smtp = new LetterSmtp.Client ();
+                var smtp = new LetterSmtp.Client () { accept_invalid = accept_invalid };
                 try {
                     smtp.connect_host (smtp_host, smtp_port, starttls, cancellable);
                     smtp.ehlo (smtp_host, cancellable);
                     if (token_copy != null)
                         smtp.auth_xoauth2 (user, token_copy, cancellable);
-                    else
+                    else if (pass_copy != null)
                         smtp.auth_login (user, pass_copy, cancellable);
                     smtp.send_mail (identity.address, recipients, rfc822, cancellable);
                 } finally {
@@ -2356,25 +2352,23 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     public static void send_raw_sync (IdentityAccount id_acc, string from_addr,
                                       GenericArray<string> recipients, string rfc822,
                                       Cancellable? cancellable = null) throws Error {
-        var host = resolve_smtp_host (id_acc);
-        uint16 port = (uint16) (id_acc.smtp_port > 0 ? id_acc.smtp_port : 465);
-        var user = id_acc.username ?? id_acc.email;
+        var target = smtp_target (id_acc);
+        var host = target.host;
+        var port = target.port;
+        var user = target.user;
         string? password = null;
         string? access = null;
-        if (id_acc.uses_oauth2 ()) {
+        if (id_acc.uses_oauth2 ())
             access = IdentityOAuth.ensure_access_token_sync (id_acc);
-        } else {
-            password = IdentitySecrets.lookup_password (id_acc.id);
-            if (password == null || password.length == 0)
-                throw new IOError.NOT_FOUND (_("No password in libsecret for “%s”.").printf (id_acc.email));
-        }
-        var smtp = new LetterSmtp.Client ();
+        else if (target.auth)
+            password = mail_password (id_acc, true);
+        var smtp = new LetterSmtp.Client () { accept_invalid = target.accept_invalid };
         try {
-            smtp.connect_host (host, port, port == 587, cancellable);
+            smtp.connect_host (host, port, target.starttls, cancellable);
             smtp.ehlo (host, cancellable);
             if (access != null)
                 smtp.auth_xoauth2 (user, access, cancellable);
-            else
+            else if (password != null)
                 smtp.auth_login (user, password, cancellable);
             smtp.send_mail (from_addr, recipients, rfc822, cancellable);
         } finally {
@@ -2382,6 +2376,71 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             if (password != null)
                 Secret.password_wipe (password);
         }
+    }
+
+    /* Where to reach a server: a GOA IMAP/SMTP account keeps its settings
+     * in Online Accounts and is read each time. */
+    internal class Target {
+        public string host = "";
+        public uint16 port;
+        public bool starttls;
+        public bool accept_invalid;
+        public bool auth = true;
+        public string user = "";
+    }
+
+    internal static Target imap_target (IdentityAccount acc) throws Error {
+        var t = new Target ();
+        if (acc.uses_goa_password ()) {
+            var s = IdentityGoa.mail_settings_sync (acc);
+            if (s.imap_plain)
+                throw new IOError.NOT_SUPPORTED (
+                    _("“%s” uses an unencrypted connection, which Letter does not support.").printf (acc.email));
+            t.host = s.imap_host;
+            t.port = s.imap_port;
+            t.starttls = s.imap_starttls;
+            t.accept_invalid = s.imap_accept_invalid;
+            t.user = s.imap_user.length > 0 ? s.imap_user : acc.email;
+            return t;
+        }
+        t.host = acc.imap_host;
+        t.port = (uint16) (acc.imap_port > 0 ? acc.imap_port : 993);
+        t.user = acc.username ?? acc.email;
+        return t;
+    }
+
+    internal static Target smtp_target (IdentityAccount acc) throws Error {
+        var t = new Target ();
+        if (acc.uses_goa_password ()) {
+            var s = IdentityGoa.mail_settings_sync (acc);
+            if (s.smtp_plain)
+                throw new IOError.NOT_SUPPORTED (
+                    _("“%s” uses an unencrypted connection, which Letter does not support.").printf (acc.email));
+            t.host = s.smtp_host.length > 0 ? s.smtp_host : resolve_smtp_host (acc);
+            t.port = s.smtp_port;
+            t.starttls = s.smtp_starttls;
+            t.accept_invalid = s.smtp_accept_invalid;
+            t.auth = s.smtp_auth;
+            t.user = s.smtp_user.length > 0 ? s.smtp_user : acc.email;
+            return t;
+        }
+        t.host = resolve_smtp_host (acc);
+        t.port = (uint16) (acc.smtp_port > 0 ? acc.smtp_port : 465);
+        t.starttls = t.port == 587;
+        t.user = acc.username ?? acc.email;
+        return t;
+    }
+
+    /* The password of a password account: GOA's for a GOA account. */
+    internal static string mail_password (IdentityAccount acc, bool smtp) throws Error {
+        string? password;
+        if (acc.uses_goa_password ())
+            password = IdentityGoa.password_sync (acc, smtp ? "smtp-password" : "imap-password");
+        else
+            password = IdentitySecrets.lookup_password (acc.id);
+        if (password == null || password.length == 0)
+            throw new IOError.NOT_FOUND (_("No password in libsecret for “%s”.").printf (acc.email));
+        return password;
     }
 
     private static string resolve_smtp_host (IdentityAccount acc) {
@@ -2877,6 +2936,113 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             IdentityCatalog.wipe_local_library_files (id);
     }
 
+    /**
+     * Letter 1.x left this account's mail in Camel's IMAP cache (one raw
+     * message per UID). Move it into the engine's cache for every folder whose
+     * UIDVALIDITY still matches the server, and send the flag changes Camel
+     * had not written yet. Blocking: call from a worker thread.
+     *
+     * @return messages moved
+     */
+    public uint import_camel_cache_sync (
+        Account account,
+        string camel_dir,
+        string camel_uid,
+        Cancellable? cancellable = null
+    ) throws Error {
+        var db = CamelMigration.open_db (camel_dir, cancellable);
+        var client = open_client (account, cancellable);
+        uint moved = 0;
+        try {
+            var names = client.list_mailboxes (cancellable);
+            var delimiter = client.delimiter;
+            var by_path = new HashTable<string, string> (str_hash, str_equal);
+            for (uint i = 0; i < names.length; i++) {
+                var path = CamelMigration.imap_folder_path (
+                    LetterImap.Client.decode_mailbox_name (names[i]), delimiter);
+                by_path.set (path.ascii_casecmp ("INBOX") == 0 ? "INBOX" : path, names[i]);
+            }
+            var paths = new GenericArray<string> ();
+            CamelMigration.imap_folder_paths (Path.build_filename (camel_dir, "folders"), null, paths);
+            for (uint i = 0; i < paths.length; i++) {
+                var path = paths[i];
+                var wire = by_path.get (path.ascii_casecmp ("INBOX") == 0 ? "INBOX" : path);
+                if (wire == null)
+                    continue;
+                var validity = CamelMigration.imap_validity (db, path);
+                uint64 server_validity = 0;
+                try {
+                    server_validity = client.uidvalidity (wire, cancellable);
+                } catch (LetterImap.Error e) {
+                    continue; /* \\Noselect and the like */
+                }
+                if (validity == 0 || validity != server_validity) {
+                    message ("Camel import: “%s” changed on the server, not reused", path);
+                    continue;
+                }
+                var flags = CamelMigration.uids_with_flags (db, path);
+                CamelMigration.progress_add_total ((int) flags.size ());
+                var folder = new Folder () { name = path, full_name = wire };
+                CamelMigration.each_cached (CamelMigration.imap_folder_dir (camel_dir, path), (file) => {
+                    var uid = Path.get_basename (file);
+                    CamelMigration.progress_step (path);
+                    uint64 number;
+                    if (!uint64.try_parse (uid, out number) || !flags.contains (uid))
+                        return;
+                    if ((flags.get (uid) & CamelMigration.FLAG_DELETED) != 0)
+                        return;
+                    if (CamelMigration.move_file (file, body_file (account, folder, uid)))
+                        moved++;
+                });
+                try {
+                    replay_camel_flags (client, wire, flags, cancellable);
+                } catch (LetterImap.Error e) {
+                    message ("Camel import: flags of “%s”: %s", path, e.message);
+                }
+                CamelMigration.move_body_index (camel_uid, account.source_uid ?? account.uid, path, wire);
+            }
+        } finally {
+            client.logout (null);
+        }
+        return moved;
+    }
+
+    /** Before the account switches: no engine is running for it yet. */
+    public static uint import_camel_cache_for (
+        IdentityAccount identity,
+        string camel_uid,
+        Cancellable? cancellable = null
+    ) throws Error {
+        var backend = new ImapMailBackend ();
+        return backend.import_camel_cache_sync (identity.to_account (),
+            CamelMigration.cache_dir (camel_uid), camel_uid, cancellable);
+    }
+
+    private static void replay_camel_flags (
+        LetterImap.Client client,
+        string mailbox,
+        HashTable<string, uint32> flags,
+        Cancellable? cancellable
+    ) throws Error {
+        var seen = new GenericArray<string> ();
+        var unseen = new GenericArray<string> ();
+        var flagged = new GenericArray<string> ();
+        var unflagged = new GenericArray<string> ();
+        flags.foreach ((uid, value) => {
+            if ((value & CamelMigration.FLAG_FOLDER_FLAGGED) == 0)
+                return;
+            ((value & CamelMigration.FLAG_SEEN) != 0 ? seen : unseen).add (uid);
+            ((value & CamelMigration.FLAG_FLAGGED) != 0 ? flagged : unflagged).add (uid);
+        });
+        if (seen.length + unseen.length == 0)
+            return;
+        client.select (mailbox, cancellable);
+        client.uid_store_flags (seen, "\\Seen", true, cancellable);
+        client.uid_store_flags (unseen, "\\Seen", false, cancellable);
+        client.uid_store_flags (flagged, "\\Flagged", true, cancellable);
+        client.uid_store_flags (unflagged, "\\Flagged", false, cancellable);
+    }
+
     private LetterImap.Client open_client (Account account, Cancellable? cancellable) throws Error {
         /* Catalog / libsecret / Soup token refresh are not safe across the
          * IDLE worker + main-thread align. One connect at a time. */
@@ -2895,14 +3061,13 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 _("No Identity account for “%s”.").printf (account.email ?? account.uid)
             );
         }
-        var host = id_acc.imap_host;
-        uint16 port = (uint16) id_acc.imap_port;
-        if (port == 0)
-            port = 993;
-        var user = id_acc.username ?? id_acc.email;
+        var target = imap_target (id_acc);
+        var host = target.host;
+        var port = target.port;
+        var user = target.user;
 
         var client = new LetterImap.Client ();
-        client.connect_tls (host, port, cancellable);
+        client.connect_secure (host, port, target.starttls, target.accept_invalid, cancellable);
         if (id_acc.uses_oauth2 ()) {
             var access = IdentityOAuth.ensure_access_token_sync (id_acc);
             try {
@@ -2926,12 +3091,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 client.authenticate_xoauth2 (user, access, cancellable);
             }
         } else {
-            var password = IdentitySecrets.lookup_password (id_acc.id);
-            if (password == null || password.length == 0) {
-                throw new IOError.NOT_FOUND (
-                    _("No password in libsecret for “%s”.").printf (id_acc.email)
-                );
-            }
+            var password = mail_password (id_acc, false);
             client.login (user, password, cancellable);
             Secret.password_wipe (password);
         }

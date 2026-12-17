@@ -35,6 +35,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     /* Waiting on the Online Accounts window (the user picks Google there). */
     private bool goa_window;
     private bool google_auto_tried;
+    private Gtk.Box goa_found_box;
     private bool waiting_for_goa;
     private Cancellable google_cancel = new Cancellable ();
 
@@ -108,6 +109,11 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
 
         var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
         box.append (list);
+        /* Accounts already in Online Accounts: one click, no new sign-in. */
+        this.goa_found_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+        box.append (this.goa_found_box);
+        if (IdentityGoa.available ())
+            fill_goa_found.begin ();
 
         var hint = new Gtk.Label (
             _("Microsoft opens your browser to sign in. IMAP is for hosts with a normal password (or app password).")
@@ -155,6 +161,46 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         return new Adw.NavigationPage (toolbar, _("Add Mail Account")) {
             tag = "chooser",
         };
+    }
+
+    private async void fill_goa_found () {
+        var found = yield IdentityGoa.list_mail_accounts (this.google_cancel);
+        if (this.google_cancel.is_cancelled ())
+            return;
+        IdentityCatalog? catalog = null;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+        }
+        var group = new Adw.PreferencesGroup () {
+            title = _("In Online Accounts"),
+            description = _("Already signed in on this computer. Letter syncs them with its own engine; the sign-in stays in Online Accounts."),
+            margin_start = 12,
+            margin_end = 12,
+            margin_bottom = 12,
+        };
+        var shown = 0;
+        for (uint i = 0; i < found.length; i++) {
+            var account = found[i];
+            if (catalog?.find_by_email (account.email) != null)
+                continue;
+            var row = new Adw.ActionRow () {
+                title = account.email,
+                subtitle = account.provider_type == "ms_graph" ? _("Microsoft 365")
+                    : account.provider_type == "imap_smtp" ? _("IMAP") : _("Google"),
+                use_markup = false,
+            };
+            var use = new Gtk.Button.with_label (_("Use")) {
+                valign = Gtk.Align.CENTER,
+            };
+            use.add_css_class ("suggested-action");
+            use.clicked.connect (() => use_goa_account (account));
+            row.add_suffix (use);
+            group.add (row);
+            shown++;
+        }
+        if (shown > 0)
+            this.goa_found_box.append (group);
     }
 
     private Adw.NavigationPage build_imap_page () {
@@ -531,9 +577,7 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
 
     private void use_goa_account (IdentityGoa.GoogleAccount found) {
         try {
-            var catalog = IdentityCatalog.load ();
-            var acc = catalog.add_goa_google (found.email, found.display_name, found.goa_id);
-            catalog.save ();
+            var acc = IdentityGoa.link_account (found);
             account_added (acc.id);
             close ();
         } catch (Error e) {

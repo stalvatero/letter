@@ -3268,6 +3268,104 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         }
     }
 
+    /**
+     * Letter 1.x left this account's mail in Camel's Microsoft 365 cache: the
+     * whole MIME of each message, attachments included. Keep only the body,
+     * as this engine does (attachments come on demand), and send the read and
+     * flag changes Camel had not written yet. Blocking: call from a worker
+     * thread.
+     *
+     * @return messages converted
+     */
+    public uint import_camel_cache_sync (
+        Account account,
+        string camel_dir,
+        string camel_uid,
+        Cancellable? cancellable = null
+    ) throws Error {
+        return import_camel_cache_with (open_client (account), account, camel_dir, camel_uid, cancellable);
+    }
+
+    /** Before the account switches: no engine is running for it yet. */
+    public static uint import_camel_cache_for (
+        IdentityAccount identity,
+        string camel_uid,
+        Cancellable? cancellable = null
+    ) throws Error {
+        var client = new LetterGraph.Client (IdentityOAuth.ensure_microsoft_graph_access_sync (identity));
+        return import_camel_cache_with (client, identity.to_account (),
+            CamelMigration.cache_dir (camel_uid), camel_uid, cancellable);
+    }
+
+    private static uint import_camel_cache_with (
+        LetterGraph.Client client,
+        Account account,
+        string camel_dir,
+        string camel_uid,
+        Cancellable? cancellable
+    ) throws Error {
+        var db = CamelMigration.open_db (camel_dir, cancellable);
+        var folders = CamelMigration.m365_folders (camel_dir);
+        uint converted = 0;
+        Error? failure = null;
+        folders.foreach ((full_name, folder_id) => {
+            CamelMigration.progress_add_total ((int) CamelMigration.uids_with_flags (db, full_name).size ());
+        });
+        message ("Camel import: %d messages in %u Microsoft 365 folders",
+            AtomicInt.get (ref CamelMigration.progress_total), folders.size ());
+        folders.foreach ((full_name, folder_id) => {
+            if (failure != null || (cancellable != null && cancellable.is_cancelled ()))
+                return;
+            var folder = new Folder () { name = full_name, full_name = folder_id };
+            var dir = CamelMigration.m365_folder_dir (camel_dir, full_name);
+            var flags = CamelMigration.uids_with_flags (db, full_name);
+            flags.foreach ((uid, value) => {
+                CamelMigration.progress_step (full_name);
+                if (failure != null || (value & CamelMigration.FLAG_DELETED) != 0)
+                    return;
+                if ((value & CamelMigration.FLAG_FOLDER_FLAGGED) != 0) {
+                    try {
+                        client.set_message_read_sync (uid, (value & CamelMigration.FLAG_SEEN) != 0, cancellable);
+                        client.set_message_flagged_sync (uid, (value & CamelMigration.FLAG_FLAGGED) != 0, cancellable);
+                    } catch (Error e) {
+                        if (e is IOError.CANCELLED || e is ResolverError || e is IOError.NETWORK_UNREACHABLE)
+                            failure = e;
+                        else
+                            debug ("Camel import flags %s: %s", uid, e.message);
+                    }
+                }
+                var mime = CamelMigration.cached_file (dir, CamelMigration.m365_cache_key (uid));
+                var dest = body_file (account, folder, uid);
+                if (!FileUtils.test (mime, FileTest.IS_REGULAR) || dest.query_exists (null))
+                    return;
+                try {
+                    uint8[] raw;
+                    FileUtils.get_data (mime, out raw);
+                    var content = ImapMailBackend.content_from_rfc822 (uid, CamelMigration.slim_mime (raw));
+                    content.graph_parts_rev = 0;
+                    var parent = dest.get_parent ();
+                    if (parent != null && !parent.query_exists (null))
+                        parent.make_directory_with_parents (null);
+                    dest.replace_contents (
+                        content_to_cache_json (content).data,
+                        null,
+                        false,
+                        FileCreateFlags.PRIVATE,
+                        null,
+                        null
+                    );
+                    converted++;
+                } catch (Error e) {
+                    debug ("Camel import %s: %s", uid, e.message);
+                }
+            });
+            CamelMigration.move_body_index (camel_uid, account.source_uid ?? account.uid, full_name, folder_id);
+        });
+        if (failure != null)
+            throw failure;
+        return converted;
+    }
+
     private LetterGraph.Client open_client (Account account) throws Error {
         this.io_lock.lock ();
         try {

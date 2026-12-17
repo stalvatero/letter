@@ -270,7 +270,8 @@ public class Mail.Application : Adw.Application {
 
     private void finish_account_load () {
         queue_goa_accounts_prompt ();
-        offer_goa_google_engine.begin ();
+        switch_goa_accounts_to_engine.begin ();
+        warn_exchange_ending.begin ();
         /* Drop Sent-harvested addresses that already live in rubriche. */
         this.contacts.refresh_book_email_index.begin ();
     }
@@ -280,80 +281,265 @@ public class Mail.Application : Adw.Application {
      * Letter's engine should take over their mail. GOA keeps the sign-in,
      * calendar and contacts. Asked again only for accounts added later.
      */
-    private async void offer_goa_google_engine () {
-        if (!this.settings.get_boolean ("goa-accounts-prompted") || !this.accounts.using_goa)
+    /**
+     * Online Accounts is only the sign-in: every Google, Microsoft 365 and
+     * IMAP account of it runs on Letter's engine. Accounts Letter 1.x ran
+     * through Camel switch here, keeping their id, and the mail Camel already
+     * downloaded is reused instead of fetched again.
+     */
+    private async void switch_goa_accounts_to_engine () {
+        if (!this.accounts.using_goa)
             return;
-        var found = yield IdentityGoa.list_google ();
-        if (found.length == 0)
+        if (!this.settings.get_boolean ("goa-accounts-prompted")) {
+            message ("GOA engine switch: waiting for the Online Accounts question");
             return;
+        }
+        if (yield link_goa_accounts ()) {
+            /* Let the window rebuild on the new engine first. */
+            Timeout.add_seconds (3, switch_goa_accounts_to_engine.callback);
+            yield;
+        }
+        yield import_camel_caches ();
+    }
 
+    private async bool link_goa_accounts () {
+        var found = yield IdentityGoa.list_mail_accounts ();
+        message ("GOA engine switch: %u mail account(s) in Online Accounts", found.length);
+        if (found.length == 0)
+            return false;
         IdentityCatalog catalog;
         try {
             catalog = IdentityCatalog.load ();
         } catch (Error e) {
-            warning ("GOA engine offer: %s", e.message);
-            return;
+            warning ("GOA engine switch: %s", e.message);
+            return false;
         }
-        var offered = this.settings.get_strv ("goa-engine-offered");
         var pending = new GenericArray<IdentityGoa.GoogleAccount> ();
-        string[] now_offered = offered;
         for (uint i = 0; i < found.length; i++) {
-            var acc = found[i];
-            if (acc.goa_id in offered)
-                continue;
-            if (catalog.find_by_email (acc.email) != null)
-                continue;
-            pending.add (acc);
-            now_offered += acc.goa_id;
+            var known = catalog.find_by_email (found[i].email) != null;
+            message ("GOA engine switch: %s account %s — %s", found[i].provider_type, found[i].goa_id,
+                known ? "already on Letter’s engine" : "to switch");
+            if (!known)
+                pending.add (found[i]);
         }
         if (pending.length == 0)
-            return;
+            return false;
 
+        /* Changes Letter 1.x queued for Camel go out first. */
+        var window = main_window ();
+        if (window != null && !(yield window.flush_before_engine_switch ())) {
+            message ("GOA engine switch: Camel changes still pending, next launch");
+            return false;
+        }
+
+        var linked = 0;
+        var to_import = new GenericArray<IdentityAccount> ();
+        var import_from = new GenericArray<string> ();
+        for (uint i = 0; i < pending.length; i++) {
+            var source_uid = this.accounts.camel_mail_source (pending[i].goa_id);
+            try {
+                var acc = IdentityGoa.link_account (pending[i], source_uid);
+                linked++;
+                if (source_uid != null && CamelMigration.has_cache (source_uid)) {
+                    to_import.add (acc);
+                    import_from.add (source_uid);
+                }
+                message ("GOA engine switch: %s account %s now on Letter’s engine (id %s, Camel source %s)",
+                    pending[i].provider_type, pending[i].goa_id, acc.id, source_uid ?? "none");
+                /* Camel's Microsoft 365 header lists are keyed by folder
+                 * path, the engine's by Graph id: they would never be read. */
+                if (source_uid != null && pending[i].provider_type == "ms_graph")
+                    MailSession.delete_header_list_cache (source_uid);
+            } catch (Error e) {
+                message ("GOA engine switch %s account %s: %s", pending[i].provider_type, pending[i].goa_id, e.message);
+            }
+        }
+        if (linked == 0)
+            return false;
+
+        /* Move the mail Camel downloaded before the engine starts on these
+         * accounts, or it would fetch it all again. Camel keeps serving them
+         * meanwhile. */
+        uint kept = 0;
+        var imported = new GenericArray<string> ();
+        Adw.Toast? progress = null;
+        uint progress_source = 0;
+        if (to_import.length > 0) {
+            CamelMigration.progress_reset ();
+            var title = _("Moving downloaded mail to Letter’s engine…");
+            progress = main_window ()?.show_lasting_toast (title);
+            progress_source = Timeout.add_seconds (1, () => {
+                var total = AtomicInt.get (ref CamelMigration.progress_total);
+                if (progress != null && total > 0) {
+                    var done = int.min (AtomicInt.get (ref CamelMigration.progress_done), total);
+                    /* Translators: progress of the mail move, e.g. “… 1200 of 30000” */
+                    progress.title = Markup.escape_text (_("%s %d of %d").printf (title, done, total));
+                }
+                return Source.CONTINUE;
+            });
+        }
+        for (uint i = 0; i < to_import.length; i++) {
+            var acc = to_import[i];
+            var camel_uid = import_from[i];
+            uint moved = 0;
+            Error? failure = null;
+            SourceFunc callback = link_goa_accounts.callback;
+            new Thread<void*> ("letter-camel-import", () => {
+                try {
+                    moved = acc.to_account ().backend_name == "letter-graph"
+                        ? GraphMailBackend.import_camel_cache_for (acc, camel_uid)
+                        : ImapMailBackend.import_camel_cache_for (acc, camel_uid);
+                } catch (Error e) {
+                    failure = e;
+                }
+                Idle.add (() => {
+                    callback ();
+                    return Source.REMOVE;
+                });
+                return null;
+            });
+            yield;
+            if (failure != null) {
+                warning ("Camel import %s: %s (retried after the switch)", camel_uid, failure.message);
+                continue;
+            }
+            message ("Camel import: %u messages reused from Camel source %s", moved, camel_uid);
+            kept += moved;
+            imported.add (camel_uid);
+        }
+        if (progress_source != 0)
+            Source.remove (progress_source);
+        progress?.dismiss ();
+
+        foreach (var w in get_windows ()) {
+            var mail = w as Window;
+            mail?.release_mail_backend ();
+        }
+        this.accounts.reload_identity ();
+        foreach (var w in get_windows ()) {
+            var mail = w as Window;
+            mail?.on_accounts_changed_public ();
+        }
+        for (uint i = 0; i < imported.length; i++) {
+            CamelMigration.delete_tree (CamelMigration.cache_dir (imported[i]));
+            CamelMigration.delete_tree (CamelMigration.data_dir (imported[i]));
+        }
+        if (kept > 0)
+            show_mail_toast (ngettext (
+                "%u downloaded message moved to Letter’s engine",
+                "%u downloaded messages moved to Letter’s engine", kept).printf (kept));
+        return true;
+    }
+
+    private bool camel_import_running = false;
+
+    /**
+     * Every Online Accounts account on Letter's engine whose EDS mail source
+     * still has a Camel cache: move that mail into the engine, then delete
+     * the cache. Recomputed at each launch, so a failed run (offline…) or an
+     * account switched by an earlier build is picked up again.
+     */
+    private async void import_camel_caches () {
+        if (this.camel_import_running)
+            return;
+        var backend = main_window ()?.routing_backend;
+        if (backend == null) {
+            message ("Camel import: no Letter engine running yet");
+            return;
+        }
+        this.camel_import_running = true;
+        uint kept = 0;
+        for (uint i = 0; i < this.accounts.items.get_n_items (); i++) {
+            var account = this.accounts.items.get_item (i) as Account;
+            if (account == null || account.goa_id == null)
+                continue;
+            if (account.backend_name != "letter-imap" && account.backend_name != "letter-graph")
+                continue;
+            var camel_uid = this.accounts.camel_mail_source (account.goa_id);
+            if (camel_uid == null || !CamelMigration.has_cache (camel_uid)) {
+                message ("Camel import: %s — %s", account.goa_id,
+                    camel_uid == null ? "no Evolution mail source" : "no Camel cache left (%s)".printf (camel_uid));
+                continue;
+            }
+            var dir = CamelMigration.cache_dir (camel_uid);
+            message ("Camel import: %s from Camel source %s into %s", account.backend_name, camel_uid, account.uid);
+            uint moved = 0;
+            Error? failure = null;
+            SourceFunc callback = import_camel_caches.callback;
+            new Thread<void*> ("letter-camel-import", () => {
+                try {
+                    moved = backend.import_camel_cache_sync (account, dir, camel_uid, null);
+                } catch (Error e) {
+                    failure = e;
+                }
+                Idle.add (() => {
+                    callback ();
+                    return Source.REMOVE;
+                });
+                return null;
+            });
+            yield;
+            if (failure != null) {
+                warning ("Camel import %s: %s (retried next launch)", camel_uid, failure.message);
+                continue;
+            }
+            message ("Camel import: %u messages reused, Camel cache %s deleted", moved, camel_uid);
+            kept += moved;
+            CamelMigration.delete_tree (dir);
+            CamelMigration.delete_tree (CamelMigration.data_dir (camel_uid));
+            if (camel_uid != account.uid)
+                MailSession.delete_header_list_cache (camel_uid);
+        }
+        this.camel_import_running = false;
+        if (kept > 0)
+            show_mail_toast (ngettext (
+                "%u downloaded message moved to Letter’s engine",
+                "%u downloaded messages moved to Letter’s engine", kept).printf (kept));
+    }
+
+    public const string EXCHANGE_ISSUES_URL = "https://github.com/stalvatero/letter/issues";
+
+    /**
+     * Exchange (EWS) accounts of Online Accounts still run on the Evolution
+     * stack: Letter's engine has no EWS. Say once per account that this
+     * support is ending, and where to ask for it to stay.
+     */
+    private async void warn_exchange_ending () {
+        if (!this.accounts.using_goa)
+            return;
+        var found = yield IdentityGoa.list_mail_accounts (null, { "exchange" });
+        var told = this.settings.get_strv ("exchange-ending-told");
+        var fresh = new GenericArray<IdentityGoa.GoogleAccount> ();
+        string[] now_told = told;
+        for (uint i = 0; i < found.length; i++) {
+            if (found[i].goa_id in told)
+                continue;
+            fresh.add (found[i]);
+            now_told += found[i].goa_id;
+        }
+        if (fresh.length == 0)
+            return;
         Gtk.Window? parent = get_active_window ();
         if (parent == null)
             parent = main_window ();
         if (parent == null)
             return;
-        this.settings.set_strv ("goa-engine-offered", now_offered);
-
+        this.settings.set_strv ("exchange-ending-told", now_told);
         var addresses = new StringBuilder ();
-        for (uint i = 0; i < pending.length; i++)
-            addresses.append ("\n• %s".printf (pending[i].email));
+        for (uint i = 0; i < fresh.length; i++)
+            addresses.append ("\n• %s".printf (fresh[i].email));
         var dialog = new Adw.AlertDialog (
-            ngettext ("Use Letter’s engine for this Google account?",
-                      "Use Letter’s engine for these Google accounts?", pending.length),
-            _("Mail from Online Accounts currently goes through the GNOME/Evolution stack:%s\n\nLetter’s own engine syncs it faster and with smoother local search. You stay signed in through Online Accounts, and calendar and contacts do not change.")
+            _("Exchange support is ending"),
+            _("These Exchange accounts still go through the GNOME/Evolution stack:%s\n\nLetter is moving every account to its own engine, which does not speak Exchange (EWS). Letter will keep supporting Exchange accounts only for a short time.\n\nIf you still need one, please open an issue on Letter’s project page and say so: it decides whether Exchange support stays.")
                 .printf (addresses.str)
         );
-        dialog.add_response ("later", _("Not Now"));
-        dialog.add_response ("letter", _("Use Letter’s Engine"));
-        dialog.set_response_appearance ("letter", Adw.ResponseAppearance.SUGGESTED);
-        dialog.default_response = "letter";
+        dialog.add_response ("later", _("OK"));
+        dialog.add_response ("issue", _("Open an Issue"));
+        dialog.set_response_appearance ("issue", Adw.ResponseAppearance.SUGGESTED);
         dialog.close_response = "later";
         var response = yield dialog.choose (parent, null);
-        if (response != "letter")
-            return;
-
-        try {
-            catalog = IdentityCatalog.load ();
-            for (uint i = 0; i < pending.length; i++)
-                catalog.add_goa_google (pending[i].email, pending[i].display_name, pending[i].goa_id);
-            catalog.save ();
-        } catch (Error e) {
-            warning ("GOA engine switch: %s", e.message);
-            show_mail_toast (_("Could not switch the account to Letter’s engine"));
-            return;
-        }
-        foreach (var window in get_windows ()) {
-            var mail = window as Window;
-            mail?.release_mail_backend ();
-        }
-        this.accounts.reload_identity ();
-        foreach (var window in get_windows ()) {
-            var mail = window as Window;
-            mail?.on_accounts_changed_public ();
-        }
-        show_mail_toast (_("Mail now uses Letter’s engine"));
+        if (response == "issue")
+            new Gtk.UriLauncher (EXCHANGE_ISSUES_URL).launch.begin (parent, null);
     }
 
     private async void maybe_reenable_goa_for_existing_mail () {
@@ -394,6 +580,11 @@ public class Mail.Application : Adw.Application {
     private void queue_goa_accounts_prompt () {
         if (this.settings.get_boolean ("goa-accounts-prompted"))
             return;
+        /* Letter 1.x always used Online Accounts: no question on upgrade. */
+        if (CamelMigration.any_cache ()) {
+            this.settings.set_boolean ("goa-accounts-prompted", true);
+            return;
+        }
         if (Environment.get_variable ("LETTER_SKIP_GOA") == "1") {
             this.settings.set_boolean ("goa-accounts-prompted", true);
             return;
@@ -476,7 +667,7 @@ public class Mail.Application : Adw.Application {
 
         var dialog = new Adw.AlertDialog (
             _("Use GNOME Online Accounts?"),
-            _("This system has GNOME Online Accounts.\n\n• GNOME accounts — one sign-in shared with Calendar and Contacts; mail uses the Evolution stack that GNOME already provides.\n\n• Letter Identity — accounts added in Letter use Letter’s own engine: more flexible sync, smoother local search, and cache-first behaviour tailored to this app.\n\nYou can use either or both. The same address is shown once. Change this anytime in Preferences → Accounts.")
+            _("This system has GNOME Online Accounts.\n\n• GNOME accounts — the sign-in stays in Online Accounts, shared with the rest of the desktop. Letter syncs their mail, calendars and contacts with its own engine.\n\n• Letter Identity — accounts added in Letter keep their sign-in in Letter.\n\nYou can use either or both. The same address is shown once. Change this anytime in Preferences → Accounts.")
         );
         dialog.add_response ("identity", _("Letter only"));
         dialog.add_response ("goa", _("Include GNOME accounts"));

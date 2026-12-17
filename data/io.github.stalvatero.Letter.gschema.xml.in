@@ -241,10 +241,11 @@
       <summary>GOA accounts prompt shown</summary>
       <description>Whether the user has answered the first-run question about using GNOME Online Accounts.</description>
     </key>
-    <key name="goa-engine-offered" type="as">
+
+    <key name="exchange-ending-told" type="as">
       <default>[]</default>
-      <summary>GOA Google accounts offered to Letter's engine</summary>
-      <description>GNOME Online Accounts ids of Google accounts already asked whether their mail should move to Letter's own sync engine.</description>
+      <summary>Exchange accounts told that support is ending</summary>
+      <description>GNOME Online Accounts ids of Exchange accounts whose owner has seen the notice that Exchange support is ending.</description>
     </key>
 
     <key name="settings-migrated" type="b">

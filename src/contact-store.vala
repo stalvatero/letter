@@ -755,11 +755,17 @@ public class Mail.ContactStore : Object {
             return;
 
         this.books_loading = true;
+        var handled = letter_goa_ids ();
         try {
             foreach (var source in this.registry.list_enabled (E.SOURCE_EXTENSION_ADDRESS_BOOK)) {
                 if (cancellable != null && cancellable.is_cancelled ())
                     break;
                 if (!source_for_autocomplete (source))
+                    continue;
+                /* Letter reads this account's contacts itself: opening the
+                 * Evolution copy would keep a second sync running. */
+                var goa_id = goa_id_of (source);
+                if (goa_id != null && handled.contains (goa_id))
                     continue;
                 try {
                     var client = yield E.BookClient.connect (source, 3, cancellable);
@@ -781,6 +787,32 @@ public class Mail.ContactStore : Object {
         } finally {
             this.books_loading = false;
         }
+    }
+
+    /* GOA accounts whose mail, calendar and contacts Letter runs itself. */
+    private static GenericSet<string> letter_goa_ids () {
+        var ids = new GenericSet<string> (str_hash, str_equal);
+        try {
+            var catalog = IdentityCatalog.load ();
+            for (uint i = 0; i < catalog.accounts.length; i++) {
+                var acc = catalog.accounts[i];
+                if (acc.enabled && acc.uses_goa () && acc.goa_id != null)
+                    ids.add (acc.goa_id);
+            }
+        } catch (Error e) {
+        }
+        return ids;
+    }
+
+    private string? goa_id_of (E.Source source) {
+        E.Source? at = source;
+        for (int depth = 0; at != null && depth < 3; depth++) {
+            if (at.has_extension (E.SOURCE_EXTENSION_GOA))
+                return ((E.SourceGoa) at.get_extension (E.SOURCE_EXTENSION_GOA)).dup_account_id ();
+            var parent = at.get_parent ();
+            at = parent != null ? this.registry.ref_source (parent) : null;
+        }
+        return null;
     }
 
     /* Prefer EDS Autocomplete IncludeMe; without the extension keep personal

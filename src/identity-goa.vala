@@ -19,6 +19,8 @@ public class Mail.IdentityGoa : Object {
         public string goa_id { get; set; }
         public string email { get; set; }
         public string display_name { get; set; }
+        /* GOA provider type: "google", "ms_graph" (Microsoft 365) or "imap_smtp". */
+        public string provider_type { get; set; default = "google"; }
     }
 
     /** The host GOA daemon is running or can be started. */
@@ -51,8 +53,14 @@ public class Mail.IdentityGoa : Object {
         }
     }
 
-    /** Google accounts in GOA whose mail is enabled. */
-    public static async GenericArray<GoogleAccount> list_google (Cancellable? cancellable = null) {
+    /**
+     * Mail accounts in GOA (mail turned on) that Letter's engine can run:
+     * Google and Microsoft 365 by token, IMAP/SMTP by password. Exchange
+     * (EWS) is listed apart: Letter's engine has no EWS.
+     */
+    public static async GenericArray<GoogleAccount> list_mail_accounts (Cancellable? cancellable = null,
+                                                                       string[]? only = null) {
+        string[] providers = only ?? new string[] { "google", "ms_graph", "imap_smtp" };
         var found = new GenericArray<GoogleAccount> ();
         if (!available ())
             return found;
@@ -60,27 +68,175 @@ public class Mail.IdentityGoa : Object {
             var client = yield new Goa.Client (cancellable);
             foreach (var object in client.get_accounts ()) {
                 var account = object.get_account ();
+                if (account == null || account.mail_disabled)
+                    continue;
+                var type = account.provider_type ?? "";
+                if (!(type in providers))
+                    continue;
                 var mail = object.get_mail ();
-                if (account == null || mail == null)
+                /* Microsoft 365 may publish no Mail interface: the account
+                 * identity is the address. */
+                if (mail == null && type != "ms_graph")
                     continue;
-                if ((account.provider_type ?? "") != "google" || account.mail_disabled)
-                    continue;
-                var email = mail.email_address ?? account.identity;
+                var email = mail != null && mail.email_address != null ? mail.email_address : account.identity;
+                if (email == null || email.index_of_char ('@') <= 0)
+                    email = account.presentation_identity;
                 if (email == null || email.index_of_char ('@') <= 0)
                     continue;
-                var name = mail.name;
+                var name = mail != null ? mail.name : null;
                 if (name == null || name.strip ().length == 0)
                     name = account.presentation_identity ?? email;
                 found.add (new GoogleAccount () {
                     goa_id = account.id,
                     email = email,
                     display_name = name,
+                    provider_type = type,
                 });
             }
         } catch (Error e) {
-            debug ("GOA Google accounts: %s", e.message);
+            debug ("GOA mail accounts: %s", e.message);
         }
         return found;
+    }
+
+    /**
+     * Put a GOA account in Letter's catalog: GOA keeps the sign-in, Letter's
+     * engine runs mail (and calendar and contacts where it can). Worker
+     * thread or main loop; reads GOA over D-Bus.
+     */
+    public static IdentityAccount link_account (GoogleAccount found, string? keep_id = null) throws Error {
+        var catalog = IdentityCatalog.load ();
+        var existed = catalog.find_by_email (found.email) != null;
+        IdentityAccount acc;
+        switch (found.provider_type) {
+        case "ms_graph":
+            acc = catalog.add_goa_microsoft (found.email, found.display_name, found.goa_id);
+            break;
+        case "imap_smtp":
+            var probe = new IdentityAccount () {
+                id = "", email = found.email, auth_method = "goa", kind = "imap", goa_id = found.goa_id,
+            };
+            var settings = mail_settings_sync (probe);
+            if (settings.imap_plain || settings.smtp_plain)
+                throw new IOError.NOT_SUPPORTED (
+                    _("“%s” uses an unencrypted connection, which Letter does not support.").printf (found.email));
+            acc = catalog.add_goa_imap (found.email, found.display_name, found.goa_id, settings);
+            break;
+        default:
+            acc = catalog.add_goa_google (found.email, found.display_name, found.goa_id);
+            break;
+        }
+        /* Keep the id Letter 1.x used (the EDS mail source): per-account
+         * settings, the outbox and the search index stay attached. */
+        if (!existed && keep_id != null && keep_id.length > 0 && !catalog.has_id (keep_id))
+            acc.id = keep_id;
+        catalog.save ();
+        return acc;
+    }
+
+    /** Google accounts in GOA whose mail is enabled. */
+    public static async GenericArray<GoogleAccount> list_google (Cancellable? cancellable = null) {
+        return yield list_mail_accounts (cancellable, { "google" });
+    }
+
+    /** Where an IMAP/SMTP account of GOA lives (read live: the user may
+     * change it in Online Accounts). */
+    public class MailSettings : Object {
+        public string imap_host = "";
+        public uint16 imap_port = 993;
+        public string imap_user = "";
+        public bool imap_starttls;
+        public bool imap_plain;
+        public bool imap_accept_invalid;
+        public string smtp_host = "";
+        public uint16 smtp_port = 465;
+        public string smtp_user = "";
+        public bool smtp_auth = true;
+        public bool smtp_starttls;
+        public bool smtp_plain;
+        public bool smtp_accept_invalid;
+    }
+
+    private const string MAIL_IFACE = "org.gnome.OnlineAccounts.Mail";
+    private const string PASSWORD_IFACE = "org.gnome.OnlineAccounts.PasswordBased";
+
+    public static MailSettings mail_settings_sync (IdentityAccount account) throws Error {
+        var path = account_path (account);
+        check_account_sync (account, path);
+        Variant props;
+        try {
+            props = Bus.get_sync (BusType.SESSION, null).call_sync (
+                BUS_NAME, path, "org.freedesktop.DBus.Properties", "GetAll",
+                new Variant ("(s)", MAIL_IFACE), new VariantType ("(a{sv})"),
+                DBusCallFlags.NONE, 10000, null
+            );
+        } catch (Error e) {
+            throw explain (account, e);
+        }
+        var dict = new VariantDict (props.get_child_value (0));
+        var settings = new MailSettings ();
+        var imap_ssl = flag (dict, "ImapUseSsl");
+        settings.imap_starttls = !imap_ssl && flag (dict, "ImapUseTls");
+        settings.imap_plain = !imap_ssl && !settings.imap_starttls;
+        settings.imap_accept_invalid = flag (dict, "ImapAcceptSslErrors");
+        split_host (text (dict, "ImapHost"), imap_ssl ? 993 : 143,
+                    out settings.imap_host, out settings.imap_port);
+        settings.imap_user = text (dict, "ImapUserName");
+        var smtp_ssl = flag (dict, "SmtpUseSsl");
+        settings.smtp_starttls = !smtp_ssl && flag (dict, "SmtpUseTls");
+        settings.smtp_plain = !smtp_ssl && !settings.smtp_starttls;
+        settings.smtp_accept_invalid = flag (dict, "SmtpAcceptSslErrors");
+        settings.smtp_auth = !dict.contains ("SmtpUseAuth") || flag (dict, "SmtpUseAuth");
+        split_host (text (dict, "SmtpHost"), smtp_ssl ? 465 : 587,
+                    out settings.smtp_host, out settings.smtp_port);
+        settings.smtp_user = text (dict, "SmtpUserName");
+        if (settings.smtp_user.length == 0)
+            settings.smtp_user = settings.imap_user;
+        if (settings.imap_host.length == 0)
+            throw new IdentityOAuthError.CONFIG (
+                _("Online Accounts has no mail server for “%s”.").printf (account.email));
+        return settings;
+    }
+
+    /** A password GOA keeps ("imap-password", "smtp-password"). */
+    public static string password_sync (IdentityAccount account, string id) throws Error {
+        var path = account_path (account);
+        try {
+            var reply = Bus.get_sync (BusType.SESSION, null).call_sync (
+                BUS_NAME, path, PASSWORD_IFACE, "GetPassword",
+                new Variant ("(s)", id), new VariantType ("(s)"), DBusCallFlags.NONE, 30000, null
+            );
+            string password;
+            reply.get ("(s)", out password);
+            return password;
+        } catch (Error e) {
+            throw explain (account, e);
+        }
+    }
+
+    private static bool flag (VariantDict dict, string key) {
+        var v = dict.lookup_value (key, VariantType.BOOLEAN);
+        return v != null && v.get_boolean ();
+    }
+
+    private static string text (VariantDict dict, string key) {
+        var v = dict.lookup_value (key, VariantType.STRING);
+        return v != null ? v.get_string ().strip () : "";
+    }
+
+    /* "host" or "host:port" ([v6]:port too). */
+    internal static void split_host (string raw, uint16 fallback, out string host, out uint16 port) {
+        host = raw;
+        port = fallback;
+        var colon = raw.last_index_of_char (':');
+        if (colon <= 0 || raw.index_of_char (']') > colon)
+            return;
+        var tail = raw.substring (colon + 1);
+        uint64 n;
+        if (!uint64.try_parse (tail, out n) || n == 0 || n > 65535)
+            return;
+        host = raw.substring (0, colon).replace ("[", "").replace ("]", "");
+        port = (uint16) n;
     }
 
     /** Fresh access token for an Identity row with auth_method "goa". */

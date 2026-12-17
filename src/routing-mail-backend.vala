@@ -409,6 +409,16 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         this.camel?.persist_mutation_registry_now ();
     }
 
+    /** Reuse the cache Letter 1.x left in Camel for an account now on Letter's engine. */
+    public uint import_camel_cache_sync (Account account, string camel_dir, string camel_uid,
+                                         Cancellable? cancellable) throws Error {
+        if (account.backend_name == "letter-graph")
+            return this.graph.import_camel_cache_sync (account, camel_dir, camel_uid, cancellable);
+        if (account.backend_name == "letter-imap")
+            return this.imap.import_camel_cache_sync (account, camel_dir, camel_uid, cancellable);
+        throw new IOError.NOT_SUPPORTED ("“%s” is not on Letter’s engine", account.uid);
+    }
+
     public uint load_mutation_registry () {
         uint n = this.imap.load_mutation_registry ();
         n += this.graph.load_mutation_registry ();

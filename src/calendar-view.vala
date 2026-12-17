@@ -3301,7 +3301,7 @@ public class Mail.CalendarView : Adw.Bin {
             }
             if (op.domain == RESPOND_DOMAIN && status == 404) {
                 pending.done (op);
-                (get_root () as Window)?.show_toast (ident.uses_goa ()
+                (get_root () as Window)?.show_toast (ident.is_goa_google ()
                     ? _("This invitation is not in your Google calendar, so the answer was not sent.")
                     : _("This invitation is not in your Outlook calendar, so the answer was not sent."));
                 continue;
@@ -3309,7 +3309,7 @@ public class Mail.CalendarView : Adw.Bin {
             if (status >= 400 && status < 500 && status != 401 && status != 408 && status != 429) {
                 warning ("Calendar change refused (%u): %s", status, err.message);
                 refused.add (op.fields.has_member ("title") ? op.fields.get_string_member ("title") : "");
-                refused_google = refused_google || ident.uses_goa ();
+                refused_google = refused_google || ident.is_goa_google ();
                 if (op.is_create)
                     drop_remote_event_by_id (op.account_id, op.item_id);
                 pending.done (op);
@@ -3347,7 +3347,7 @@ public class Mail.CalendarView : Adw.Bin {
 
     /* Runs on a worker thread. */
     private static void push_op (IdentityAccount ident, PimOp op, PushProgress progress) throws Error {
-        if (ident.uses_goa ()) {
+        if (ident.is_goa_google ()) {
             push_google_op (ident, op, progress);
             return;
         }
@@ -4179,7 +4179,7 @@ public class Mail.CalendarView : Adw.Bin {
         if (account.kind != AccountKind.GOOGLE || account.backend_name != "letter-imap")
             return false;
         var ident = identity_for (account);
-        return ident != null && ident.uses_goa ();
+        return ident != null && ident.is_goa_google ();
     }
 
     /* "graph|account|calendar" or "google|account|calendar". */
