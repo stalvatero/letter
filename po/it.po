@@ -5733,3 +5733,38 @@ msgstr ""
 
 msgid "Online Accounts could not add the account."
 msgstr "Account online non è riuscito ad aggiungere l’account."
+
+msgid "Calendars and contacts of GNOME (CalDAV, Nextcloud, local address books). Not required for mail."
+msgstr "Calendari e contatti di GNOME (CalDAV, Nextcloud, rubriche locali). Non serve per la posta."
+
+#, c-format
+msgid "Letter is taking over the mail of “%s”. It appears here in a moment."
+msgstr "Letter sta prendendo in carico la posta di «%s». Fra poco comparirà qui."
+
+msgid "Letter’s engine does not speak Exchange (EWS). For Exchange Online, add the account as Microsoft 365 in Online Accounts; for an Exchange server, add it as IMAP if the server allows it."
+msgstr "Il motore di Letter non usa Exchange (EWS). Per Exchange Online aggiungi l’account come Microsoft 365 in Account online; per un server Exchange aggiungilo come IMAP, se il server lo consente."
+
+msgid "Online Accounts share the sign-in with Calendar and Contacts. Mail always runs on Letter’s own engine, whichever sign-in you use. Exchange (EWS) accounts are not supported."
+msgstr "Gli Account online condividono l’accesso con Calendario e Contatti. La posta usa sempre il motore di Letter, qualunque accesso tu scelga. Gli account Exchange (EWS) non sono supportati."
+
+msgid "Add as Microsoft 365"
+msgstr "Aggiungi come Microsoft 365"
+
+msgid "Exchange Is No Longer Supported"
+msgstr "Exchange non è più supportato"
+
+msgid "Exchange Is Not Supported"
+msgstr "Exchange non è supportato"
+
+msgid "GNOME Online Accounts — calendars and contacts through GNOME; mail needs Letter’s engine."
+msgstr "Account online di GNOME — calendari e contatti tramite GNOME; la posta richiede il motore di Letter."
+
+msgid "Moving to Letter’s Engine"
+msgstr "Passaggio al motore di Letter"
+
+msgid "Sign-in through GNOME Online Accounts for Google, Microsoft 365 and IMAP. Not required if you sign in with Letter."
+msgstr "Accesso tramite gli Account online di GNOME per Google, Microsoft 365 e IMAP. Non serve se accedi con Letter."
+
+#, c-format
+msgid "Letter does not read the mail of these Exchange accounts:%s\n\nLetter now runs every account on its own engine, which does not speak Exchange (EWS); Microsoft is also switching EWS off in Exchange Online.\n\n• Exchange Online (work or school Microsoft 365): add the account again as Microsoft 365. Mail, calendars and contacts then work in Letter.\n• Your organization’s Exchange server: add it as IMAP if the server allows it, or open an issue on Letter’s project page."
+msgstr "Letter non legge la posta di questi account Exchange:%s\n\nOra Letter usa per ogni account il proprio motore, che non parla Exchange (EWS); inoltre Microsoft sta spegnendo EWS in Exchange Online.\n\n• Exchange Online (Microsoft 365 aziendale o scolastico): aggiungi di nuovo l’account come Microsoft 365. Posta, calendari e contatti funzioneranno in Letter.\n• Server Exchange della tua organizzazione: aggiungilo come IMAP se il server lo consente, oppure apri una segnalazione nella pagina del progetto Letter."

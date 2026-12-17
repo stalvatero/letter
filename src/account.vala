@@ -201,7 +201,7 @@ public class Mail.Account : Object {
             if (this.is_letter_identity)
                 return _("Letter Identity — mail uses Letter’s own sync engine (flexible sync, faster local search).");
             if (this.has_goa)
-                return _("GNOME Online Accounts — mail, calendars, and contacts use the GNOME/Evolution stack.");
+                return _("GNOME Online Accounts — calendars and contacts through GNOME; mail needs Letter’s engine.");
             return this.kind.label ();
         }
     }

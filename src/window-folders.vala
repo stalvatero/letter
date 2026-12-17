@@ -19,11 +19,26 @@ public partial class Mail.Window {
             return;
         }
 
+        /* Only Letter's engine reads mail. An Online Accounts entry not on it
+         * yet is switching over (see Application.link_goa_accounts); Exchange
+         * never will. */
+        if (!Account.is_letter_engine_backend (current.backend_name)) {
+            if (current.kind == AccountKind.EXCHANGE) {
+                show_folder_status (
+                    _("Exchange Is Not Supported"),
+                    _("Letter’s engine does not speak Exchange (EWS). For Exchange Online, add the account as Microsoft 365 in Online Accounts; for an Exchange server, add it as IMAP if the server allows it.")
+                );
+            } else {
+                show_folder_status (
+                    _("Moving to Letter’s Engine"),
+                    _("Letter is taking over the mail of “%s”. It appears here in a moment.").printf (current.display_name)
+                );
+            }
+            return;
+        }
+
         if (this.mail_session == null) {
-            show_folder_status (
-                _("Evolution Data Server Unavailable"),
-                _("Letter needs the same data server used by Calendar and Contacts.")
-            );
+            show_folder_status (_("Loading Folders"), "");
             return;
         }
 
@@ -41,28 +56,6 @@ public partial class Mail.Window {
             _("Select a Folder"),
             _("Messages from the selected folder will appear here.")
         );
-
-        /* Brand-new Online Accounts entries need a moment before EDS publishes
-         * the Camel mail source and folder list. Letter IMAP Identity accounts
-         * have no source_uid — skip the EDS wait. */
-        if (current.has_mail
-            && !Account.is_letter_engine_backend (current.backend_name)
-            && (current.source_uid == null || current.source_uid.length == 0)) {
-            this.no_folders_page.description = Markup.escape_text (
-                _("Preparing mail for “%s”…").printf (current.display_name)
-            );
-            show_folder_loading ();
-            current = yield wait_for_mail_source (current, cancellable);
-            if (cancellable.is_cancelled () || !is_current_account (current))
-                return;
-            if (current.source_uid == null || current.source_uid.length == 0) {
-                show_folder_status (
-                    _("Mail Account Not Ready"),
-                    _("Evolution Data Server has not published this account yet. Try again in a moment.")
-                );
-                return;
-            }
-        }
 
         try {
             var local = yield this.mail_session.list_folders (current, cancellable, false);
@@ -121,29 +114,6 @@ public partial class Mail.Window {
                 timeout = 5,
             });
         }
-    }
-
-    private async Account wait_for_mail_source (Account account, Cancellable? cancellable) {
-        for (int attempt = 0; attempt < 45; attempt++) {
-            if (cancellable != null && cancellable.is_cancelled ())
-                return account;
-
-            var live = live_account (account);
-            if (live != null) {
-                account = live;
-                if (this.selected_account != null && accounts_are_same (this.selected_account, account))
-                    this.selected_account = account;
-                if (account.source_uid != null && account.source_uid.length > 0)
-                    return account;
-            }
-
-            Timeout.add_seconds (1, () => {
-                wait_for_mail_source.callback ();
-                return Source.REMOVE;
-            });
-            yield;
-        }
-        return account;
     }
 
     private async GenericArray<Folder> list_folders_with_retry (
@@ -232,7 +202,7 @@ public partial class Mail.Window {
                             account.backend_name ?? "?"
                         )
                     );
-                    MailSession.delete_folder_tree_cache (key);
+                    MailCache.delete_folder_tree_cache (key);
                     continue;
                 }
                 foreach (var store_key in keys)
@@ -302,7 +272,7 @@ public partial class Mail.Window {
         out string? engine
     ) {
         engine = null;
-        var path = MailSession.folder_tree_cache_file (account_uid);
+        var path = MailCache.folder_tree_cache_file (account_uid);
         if (!FileUtils.test (path, FileTest.IS_REGULAR))
             return null;
 
@@ -354,7 +324,7 @@ public partial class Mail.Window {
         string? engine
     ) {
         try {
-            File.new_for_path (MailSession.folder_tree_cache_dir ()).make_directory_with_parents ();
+            File.new_for_path (MailCache.folder_tree_cache_dir ()).make_directory_with_parents ();
         } catch (Error e) {
             if (!(e is IOError.EXISTS)) {
                 debug ("Could not create folder tree cache dir: %s", e.message);
@@ -380,7 +350,7 @@ public partial class Mail.Window {
                 key.set_integer (group, "indent", (int) folder.indent);
                 key.set_integer (group, "flags", (int) folder.flags);
             }
-            key.save_to_file (MailSession.folder_tree_cache_file (account_uid));
+            key.save_to_file (MailCache.folder_tree_cache_file (account_uid));
         } catch (Error e) {
             debug ("Could not write folder tree cache: %s", e.message);
         }

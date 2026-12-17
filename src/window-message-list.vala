@@ -77,7 +77,7 @@ public partial class Mail.Window {
             /* Always group when conversation-view is on — including Archive.
              * Large lists run async with Idle yields so the UI stays responsive.
              * A list already showing this folder is updated in place. */
-            if (stored.length >= MailSession.HEADER_LIST_LARGE) {
+            if (stored.length >= MailCache.HEADER_LIST_LARGE) {
                 if (this.conversation_grouping
                     && this.conversation_grouping_folder == folder.full_name) {
                     this.conversation_grouping_dirty = true;
@@ -474,8 +474,8 @@ public partial class Mail.Window {
                 return;
             var water = header_high_water (account, folder);
             var hint = int.max (folder.total, 0);
-            if (water >= MailSession.HEADER_LIST_LARGE
-                || hint >= (int) MailSession.HEADER_LIST_LARGE) {
+            if (water >= MailCache.HEADER_LIST_LARGE
+                || hint >= (int) MailCache.HEADER_LIST_LARGE) {
                 Utils.sync_log (
                     "live folder-changed skip stub “%s” (+%u, water %u, hint %d)".printf (
                         folder.name,

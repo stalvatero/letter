@@ -1,27 +1,21 @@
 /**
- * Product mail-engine seam (Platform Phase 0).
- *
- * UI talks to MailBackend. Today the only implementation is Camel-backed
- * MailSession. A future Letter Engine backend plugs in without rewriting
- * the shell. Cache-first mutation policy applies to this façade — see
- * cache-first-sync-mutations.mdc — not as Camel APIs.
- *
- * Disk-path helpers and tuning constants still live as MailSession statics
- * until extracted; instance mail I/O goes through this interface.
+ * Mail-engine seam. The UI talks to MailBackend; Letter's own engines
+ * implement it (ImapMailBackend, GraphMailBackend, routed per account by
+ * RoutingMailBackend). Cache-first mutation policy applies to this façade.
+ * Disk paths and tuning constants live in MailCache.
  */
 public delegate void Mail.QueuedMoveHideFunc (Account account, Folder from, string uid);
 
 namespace Mail {
     private static bool camel_types_ready;
 
-    /** Camel.init blocks the main thread. Call after the window has mapped,
-     *  and always before the first MailSession or E.SourceRegistry. */
+    /** libcamel still parses MIME (.eml files, Letter 1.x caches) and EDS
+     *  sources carry Camel extensions. Call before the first E.SourceRegistry. */
     public void ensure_camel_types () {
         if (camel_types_ready)
             return;
         camel_types_ready = true;
         Camel.init ("", true);
-        Camel.Provider.init ();
         E.SourceCamel.register_types ();
     }
 }
@@ -339,36 +333,8 @@ public interface Mail.MailBackend : Object {
 
     public abstract async void reset_account_storage (Account account) throws Error;
 
-    /**
-     * Construct the default (Camel) backend. Golden-path Engine will add
-     * another implementation; keep call sites on this factory.
-     */
-    public static MailBackend open (E.SourceRegistry registry) {
-        ensure_camel_types ();
-        return new MailSession (registry);
-    }
-
-    /** Letter IMAP engine (Phase 2) — no Camel / EDS. */
-    public static MailBackend open_imap () {
-        return new ImapMailBackend ();
-    }
-
-    /** Letter Graph engine (Phase 2) — no Camel / evolution-ews. */
-    public static MailBackend open_graph () {
-        return new GraphMailBackend ();
-    }
-
-    /**
-     * Pick backend(s) for this session: Identity letter-imap / letter-graph
-     * use Letter engines; GOA/EDS accounts keep Camel when a registry exists.
-     */
-    public static MailBackend open_for_store (E.SourceRegistry? registry, bool has_letter_engine) {
-        if (has_letter_engine)
-            return new RoutingMailBackend (registry);
-        if (registry != null) {
-            ensure_camel_types ();
-            return new MailSession (registry);
-        }
-        return new ImapMailBackend ();
+    /** Letter's engines, routed per account. */
+    public static MailBackend open_for_store () {
+        return new RoutingMailBackend ();
     }
 }

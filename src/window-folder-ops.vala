@@ -249,7 +249,7 @@ public partial class Mail.Window {
             if (trash == null) {
                 yield this.mail_session.delete_mailbox_folder (account, folder);
             } else {
-                var dest = MailSession.unique_child_path (
+                var dest = MailCache.unique_child_path (
                     trash.full_name,
                     folder.leaf_name,
                     folders_from_tree ()
@@ -272,7 +272,7 @@ public partial class Mail.Window {
 
         var inbox = find_folder_kind (FolderKind.INBOX);
         var parent = inbox != null ? inbox.full_name : "";
-        var dest = MailSession.unique_child_path (parent, folder.leaf_name, folders_from_tree ());
+        var dest = MailCache.unique_child_path (parent, folder.leaf_name, folders_from_tree ());
         try {
             yield this.mail_session.rename_mailbox_folder (account, folder, dest);
             yield refresh_folder_tree_now ();
@@ -578,7 +578,7 @@ public partial class Mail.Window {
 
     private void apply_folder_tree (GenericArray<Folder> folders) {
         for (uint i = 0; i < folders.length; i++)
-            MailSession.apply_folder_display_name (folders[i]);
+            MailCache.apply_folder_display_name (folders[i]);
 
         var current = folders_from_tree (false);
         var same = current.length == folders.length;

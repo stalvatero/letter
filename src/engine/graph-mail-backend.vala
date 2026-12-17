@@ -172,7 +172,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 total = (int) info.total_item_count,
                 unread = (int) info.unread_item_count,
             };
-            MailSession.apply_folder_display_name (folder);
+            MailCache.apply_folder_display_name (folder);
 
             /* Letter owns the virtual :outbox; never show Graph’s server Outbox. */
             if (folder.kind == FolderKind.OUTBOX)
@@ -275,7 +275,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         Error? error = null;
         bool incomplete = false;
         bool delta_merged = false;
-        var until_done = refresh_timeout_seconds == MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
+        var until_done = refresh_timeout_seconds == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
         SourceFunc callback = list_messages.callback;
         new Thread<void*> ("letter-graph-list", () => {
             try {
@@ -761,7 +761,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 folder_full_name = folder.full_name,
                 outgoing = outgoing_folder,
                 list_address = outgoing_folder && to.length > 0 ? to : from,
-                msgid_hash = MailSession.hash_message_id_raw (h.internet_message_id),
+                msgid_hash = MailCache.hash_message_id_raw (h.internet_message_id),
                 conversation_key = graph_conversation_key (h.conversation_id),
                 graph_fields = h.present,
             });
@@ -883,7 +883,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string graph_next_link_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-next";
@@ -927,7 +927,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
 
 
     private static string graph_delta_link_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-delta";
@@ -980,7 +980,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string graph_plain_marker_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-plain";
@@ -1008,7 +1008,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string graph_address_marker_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-addresses";
@@ -1136,7 +1136,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string graph_catalog_ceiling_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-ceiling";
@@ -1175,14 +1175,14 @@ public class Mail.GraphMailBackend : Object, MailBackend {
     }
 
     private static string graph_synced_total_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-synced";
     }
 
     private static string graph_floor_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-floor";
@@ -1967,7 +1967,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 cutoff = then.to_unix ();
         }
 
-        uint limit = MailSession.PREFETCH_NETWORK_CHUNK;
+        uint limit = MailCache.PREFETCH_NETWORK_CHUNK;
         var cursor_key = folder_key (account, folder);
         int start = this.prefetch_cursor.contains (cursor_key)
             ? this.prefetch_cursor.get (cursor_key)
@@ -3363,6 +3363,27 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         });
         if (failure != null)
             throw failure;
+        var jobs = CamelMigration.pending_transfers (camel_uid);
+        for (uint i = 0; i < jobs.length; i++) {
+            var job = jobs[i];
+            var to = folders.get (job.destination);
+            if (to == null || !folders.contains (job.from))
+                continue;
+            uint sent = 0;
+            for (uint u = 0; u < job.uids.length; u++) {
+                try {
+                    if (job.delete_original)
+                        client.move_message_sync (job.uids[u], to, cancellable);
+                    else
+                        client.copy_message_sync (job.uids[u], to, cancellable);
+                    sent++;
+                } catch (Error e) {
+                    debug ("Camel import transfer %s: %s", job.uids[u], e.message);
+                }
+            }
+            message ("Camel import: sent %u of %u queued %s from “%s”", sent, job.uids.length,
+                job.delete_original ? "moves" : "copies", job.from);
+        }
         return converted;
     }
 
@@ -3448,7 +3469,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 merged.add (attachments[i]);
         }
         if (html != null && html.contains ("data:image/"))
-            html_out = MailSession.extract_inline_data_images (html, merged);
+            html_out = MailCache.extract_inline_data_images (html, merged);
         return merged.length > 0 ? merged : null;
     }
 
@@ -3676,10 +3697,10 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             preview = preview.length > 0 ? preview : null,
             has_attachment = attachments != null && attachments.length > 0,
             important = high_priority,
-            msgid_hash = MailSession.hash_message_id_raw ("<%s@letter.local>".printf (uid)),
+            msgid_hash = MailCache.hash_message_id_raw ("<%s@letter.local>".printf (uid)),
             msgid_refs = {},
         };
-        MailSession.apply_reply_thread (sent, reply_of);
+        MailCache.apply_reply_thread (sent, reply_of);
         return sent;
     }
 
@@ -3742,7 +3763,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             if (parent_id.length > 0 && refs.index_of (parent_id) < 0)
                 refs = refs.length > 0 ? "%s %s".printf (refs, parent_id) : parent_id;
             content.references = refs.length > 0 ? refs : null;
-            var ancestors = MailSession.thread_refs_for_reply (reply_of);
+            var ancestors = MailCache.thread_refs_for_reply (reply_of);
             if (ancestors.length > 0)
                 content.ancestor_refs = ancestors;
         }

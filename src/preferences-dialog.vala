@@ -413,7 +413,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             var goa_on = this.settings.get_boolean ("use-goa-accounts");
             var goa_switch = new Adw.SwitchRow () {
                 title = _("Use GNOME Online Accounts"),
-                subtitle = _("GNOME accounts share sign-in with Calendar and Contacts and use the Evolution mail stack. Letter Identity uses Letter’s own engine — more flexible sync and faster local search. Same address in both is shown once and uses Letter."),
+                subtitle = _("Online Accounts share the sign-in with Calendar and Contacts. Mail always runs on Letter’s own engine, whichever sign-in you use. Exchange (EWS) accounts are not supported."),
                 active = goa_on,
             };
             var settings_row = new Adw.ActionRow () {
@@ -1392,15 +1392,15 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
     }
 
     private void refresh_total_row () {
-        this.total_row.subtitle = format_size (MailSession.total_storage_bytes (this.store));
+        this.total_row.subtitle = format_size (MailCache.total_storage_bytes (this.store));
     }
 
     private static string cache_subtitle (Account account) {
-        return "%s · %s".printf (format_size (MailSession.account_storage_bytes (account)), account.kind.label ());
+        return "%s · %s".printf (format_size (MailCache.account_storage_bytes (account)), account.kind.label ());
     }
 
     private async void confirm_reset (Account account, Adw.ActionRow row) {
-        var size = format_size (MailSession.account_storage_bytes (account));
+        var size = format_size (MailCache.account_storage_bytes (account));
         var dialog = new Adw.AlertDialog (
             _("Reset “%s”?").printf (account.display_name),
             _("This deletes Letter’s local library for this account (%s). Messages stay on the server. The next sync rebuilds headers and recent bodies from scratch. Use this if the account is damaged or stuck.").printf (size)

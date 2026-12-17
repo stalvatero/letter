@@ -210,7 +210,7 @@ public partial class Mail.Window {
 
     /* Count headers already on disk without a full parse (line count − banner). */
     private static uint disk_header_list_count (Account account, Folder folder) {
-        var path = MailSession.header_list_cache_file (
+        var path = MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         );
@@ -366,7 +366,7 @@ public partial class Mail.Window {
 
     private static GenericArray<Message>? load_header_list_cache (Account account, Folder folder) {
         var account_uid = account.source_uid ?? account.uid;
-        var path = MailSession.header_list_cache_file (account_uid, folder.full_name);
+        var path = MailCache.header_list_cache_file (account_uid, folder.full_name);
         if (!FileUtils.test (path, FileTest.IS_REGULAR))
             return null;
 
@@ -419,7 +419,7 @@ public partial class Mail.Window {
         Folder folder,
         Cancellable cancellable
     ) {
-        var path = MailSession.header_list_cache_file (
+        var path = MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         );
@@ -470,21 +470,21 @@ public partial class Mail.Window {
     }
 
     private static string graph_next_link_path (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-next";
     }
 
     private static string graph_delta_link_path (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-delta";
     }
 
     private static string graph_catalog_ceiling_path (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-ceiling";
@@ -566,7 +566,7 @@ public partial class Mail.Window {
     }
 
     private static string graph_floor_path (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-floor";
@@ -599,7 +599,7 @@ public partial class Mail.Window {
     }
 
     private static string graph_synced_total_path (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".graph-synced";
@@ -754,7 +754,7 @@ public partial class Mail.Window {
         GenericArray<Message> messages,
         bool accept_shrink = false
     ) {
-        var path = MailSession.header_list_cache_file (account_uid, folder_full_name);
+        var path = MailCache.header_list_cache_file (account_uid, folder_full_name);
         uint write_n = 0;
         for (uint i = 0; i < messages.length; i++) {
             if (messages[i].uid != null && messages[i].uid.length > 0)

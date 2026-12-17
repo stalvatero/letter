@@ -337,7 +337,7 @@ public partial class Mail.Window {
         }
 
         /* Large / not-in-RAM: stream Letter disk index — no full-file split. */
-        var path = MailSession.header_list_cache_file (
+        var path = MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         );

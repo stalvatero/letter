@@ -1216,96 +1216,6 @@ namespace Mail.Utils {
             || FileUtils.test ("/.flatpak-info", FileTest.IS_REGULAR);
     }
 
-    public static bool has_microsoft365_calendar_backend () {
-        return eds_plugin_present (
-            "calendar-backends",
-            "libecalbackendmicrosoft365.so"
-        );
-    }
-
-    public static bool has_microsoft365_mail_backend () {
-        return eds_plugin_present (
-            "camel-providers",
-            "libcamelmicrosoft365.so"
-        );
-    }
-
-    /* evolution-ews 3.58+ maps Graph flagStatus → Camel user tag "follow-up"
-     * (I#314). Ubuntu 3.56 still ships a provider that never sets that tag, so
-     * Letter bookmarks stay empty on a fresh host install even when Outlook
-     * Flags exist. Flatpak bundles 3.58.3. Probe the camel provider binary for
-     * the tag string the fixed update path embeds. */
-    public static bool microsoft365_maps_outlook_followup () {
-        foreach (unowned string root in eds_library_roots ()) {
-            var path = Path.build_filename (
-                root,
-                "evolution-data-server",
-                "camel-providers",
-                "libcamelmicrosoft365.so"
-            );
-            if (!FileUtils.test (path, FileTest.IS_REGULAR))
-                continue;
-            if (file_contains_ascii (path, "follow-up"))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool file_contains_ascii (string path, string needle) {
-        if (needle.length == 0)
-            return false;
-        uint8[] data;
-        try {
-            FileUtils.get_data (path, out data);
-        } catch (Error e) {
-            debug ("Could not read %s: %s", path, e.message);
-            return false;
-        }
-        var n = needle.data;
-        if (data.length < n.length)
-            return false;
-        var last = data.length - n.length;
-        for (int i = 0; i <= last; i++) {
-            bool match = true;
-            for (int j = 0; j < n.length; j++) {
-                if (data[i + j] != n[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match)
-                return true;
-        }
-        return false;
-    }
-
-    /* Host EDS loads Graph backends when evolution-ews is installed. Inside
-     * Flatpak /usr is the runtime, so probe the host via flatpak-spawn. */
-    private static bool eds_plugin_present (string kind, string filename) {
-        foreach (unowned string root in eds_library_roots ()) {
-            var path = Path.build_filename (root, "evolution-data-server", kind, filename);
-            if (path_exists_here_or_on_host (path))
-                return true;
-        }
-        return false;
-    }
-
-    private static string[] eds_library_roots () {
-        return {
-            "/app/lib",
-            "/usr/lib",
-            "/usr/lib64",
-            "/usr/lib/x86_64-linux-gnu",
-            "/usr/lib/aarch64-linux-gnu",
-        };
-    }
-
-    private static bool path_exists_here_or_on_host (string path) {
-        if (FileUtils.test (path, FileTest.EXISTS))
-            return true;
-        return running_in_flatpak () && host_path_exists (path);
-    }
-
     private static bool host_path_exists (string path) {
         try {
             string[] argv = { "flatpak-spawn", "--host", "test", "-e", path };
@@ -3223,12 +3133,10 @@ namespace Mail.Utils {
     public static bool is_sendable (Account account) {
         if (account.kind == AccountKind.LOCAL || !account.has_mail)
             return false;
-        /* GOA/EDS rows use source_uid; Letter Identity may only have uid. */
-        if (account.source_uid != null && account.source_uid.length > 0)
-            return true;
-        return Account.is_letter_engine_backend (account.backend_name)
-            && account.uid != null
-            && account.uid.length > 0;
+        if (!Account.is_letter_engine_backend (account.backend_name))
+            return false;
+        return (account.uid != null && account.uid.length > 0)
+            || (account.source_uid != null && account.source_uid.length > 0);
     }
 
     public static bool is_cancelled_error (Error error) {

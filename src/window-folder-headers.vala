@@ -113,7 +113,7 @@ public partial class Mail.Window {
                 previous.length,
                 visible.length,
                 header_high_water (account, folder),
-                MailSession.HEADER_LIST_LARGE,
+                MailCache.HEADER_LIST_LARGE,
                 (uint) LARGE_HEADER_GAP,
                 accept_server_shrink
             )) {
@@ -206,7 +206,7 @@ public partial class Mail.Window {
             var disk_n = disk_header_list_count (account, folder);
             var floor = uint.max (prev_n, disk_n);
             var water = header_high_water (account, folder);
-            var catastrophic = floor >= MailSession.HEADER_LIST_LARGE
+            var catastrophic = floor >= MailCache.HEADER_LIST_LARGE
                 && visible.length + LARGE_HEADER_GAP < floor
                 && (water == 0 || visible.length + LARGE_HEADER_GAP < water);
             if (catastrophic) {
@@ -517,13 +517,13 @@ public partial class Mail.Window {
     }
 
     private bool folder_is_large (Account account, Folder folder) {
-        return folder_known_header_scale (account, folder) >= MailSession.HEADER_LIST_LARGE;
+        return folder_known_header_scale (account, folder) >= MailCache.HEADER_LIST_LARGE;
     }
 
     /* Special-use roles in the tree (sync rank, watch_new_mail under Archive…).
      * Distinct from folder_is_large (header count). */
     private static bool folder_is_bulk_storage (Folder folder) {
-        return MailSession.folder_is_heavy (folder)
+        return MailCache.folder_is_heavy (folder)
             || folder.kind == FolderKind.SENT;
     }
 
@@ -550,7 +550,7 @@ public partial class Mail.Window {
     }
 
     private static string header_high_water_file (Account account, Folder folder) {
-        return MailSession.header_list_cache_file (
+        return MailCache.header_list_cache_file (
             account.source_uid ?? account.uid,
             folder.full_name
         ) + ".highwater";
@@ -711,7 +711,7 @@ public partial class Mail.Window {
              * after a good disk/RAM align. */
             prior = this.message_cache.get (key);
             if (prior != null
-                && prior.length >= MailSession.HEADER_LIST_LARGE
+                && prior.length >= MailCache.HEADER_LIST_LARGE
                 && cached.length + LARGE_HEADER_GAP < prior.length) {
                 Utils.sync_log_detail (
                     "disk hydrate “%s” skip Camel shrink (%u ← %u)".printf (
@@ -788,8 +788,8 @@ public partial class Mail.Window {
         var current = is_current_folder (folder);
         var t0 = Utils.sync_tick ();
         this.camel_align_until_done =
-            refresh_timeout_seconds == MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
-        var budget = refresh_timeout_seconds == MailSession.REFRESH_INFO_SKIP
+            refresh_timeout_seconds == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
+        var budget = refresh_timeout_seconds == MailCache.REFRESH_INFO_SKIP
             ? "skip"
             : (refresh_timeout_seconds == 0 ? "default" : "%us".printf (refresh_timeout_seconds));
         Utils.sync_log_detail ("align “%s” begin (watch=%s high=%s budget=%s had=%u)".printf (
@@ -835,7 +835,7 @@ public partial class Mail.Window {
              * totalItemCount and the message list agree; do not require the
              * Camel “summary caught up” bit (always false on Graph). */
             var accept_authoritative =
-                refresh_timeout_seconds != MailSession.REFRESH_INFO_SKIP
+                refresh_timeout_seconds != MailCache.REFRESH_INFO_SKIP
                 && !this.mail_session.last_list_refresh_incomplete
                 && !this.mail_session.last_list_refresh_failed
                 && (account.backend_name == "letter-graph"
@@ -1159,7 +1159,7 @@ public partial class Mail.Window {
     private int body_prefetch_max_index (Account account, Folder folder) {
         var listed = this.message_cache.get (message_cache_key (account, folder));
         if (listed == null || listed.length == 0)
-            return (int) MailSession.BODY_PREFETCH_TIP;
+            return (int) MailCache.BODY_PREFETCH_TIP;
         return preference_body_horizon (listed, body_cache_days ());
     }
 
@@ -1261,7 +1261,7 @@ public partial class Mail.Window {
         if (account == null || folder == null)
             return false;
         var cache = this.message_cache.get (message_cache_key (account, folder));
-        return cache != null && cache.length >= MailSession.HEADER_LIST_LARGE;
+        return cache != null && cache.length >= MailCache.HEADER_LIST_LARGE;
     }
 
     /* One regroup of a list that is already showing. Further header slices

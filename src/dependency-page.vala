@@ -89,7 +89,7 @@ public class Mail.DependencyListPage : Adw.NavigationPage {
         var listed = new GenericArray<SystemPackage> ();
         listed.add (package (
             _("GNOME Online Accounts"),
-            _("Sign-in via GNOME Online Accounts for Google, Microsoft 365, Exchange, and IMAP. Not required if you only use Letter Identity."),
+            _("Sign-in through GNOME Online Accounts for Google, Microsoft 365 and IMAP. Not required if you sign in with Letter."),
             Utils.has_gnome_online_accounts (),
             "gnome-online-accounts",
             "gnome-online-accounts",
@@ -97,7 +97,7 @@ public class Mail.DependencyListPage : Adw.NavigationPage {
         ));
         listed.add (package (
             _("Evolution Data Server"),
-            _("Mail, calendar, and contacts backend for GNOME Online Accounts. Not required for Letter Identity alone."),
+            _("Calendars and contacts of GNOME (CalDAV, Nextcloud, local address books). Not required for mail."),
             Utils.has_evolution_data_server (),
             "evolution-data-server",
             "evolution-data-server",
@@ -109,19 +109,6 @@ public class Mail.DependencyListPage : Adw.NavigationPage {
     private static GenericArray<SystemPackage> recommended_packages () {
         var listed = new GenericArray<SystemPackage> ();
         var flatpak = Utils.running_in_flatpak ();
-        listed.add (package (
-            _("Microsoft Graph backends"),
-            flatpak
-                ? _("Online Accounts can sign in without this package, but the system data server only publishes a Microsoft 365 mailbox when evolution-ews is installed. Letter’s own copy then downloads the mail. The same host package serves desktop Calendar and Contacts.")
-                : _("evolution-ews for Microsoft 365 mail, calendar, and contacts"),
-            flatpak
-                ? Utils.has_microsoft365_mail_backend ()
-                : Utils.has_microsoft365_calendar_backend () && Utils.has_microsoft365_mail_backend (),
-            "evolution-ews",
-            "evolution-ews",
-            "evolution-ews"
-        ));
-
         var spell = package (
             _("Hunspell"),
             flatpak

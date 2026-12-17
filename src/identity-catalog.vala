@@ -681,13 +681,13 @@ public class Mail.IdentityCatalog : Object {
 
     public static uint64 local_library_bytes (string account_id) {
         var headers = Path.build_filename (
-            MailSession.header_list_cache_dir (),
+            MailCache.header_list_cache_dir (),
             Checksum.compute_for_string (ChecksumType.SHA256, account_id)
         );
         uint64 total = directory_size (engine_imap_dir (account_id))
             + directory_size (engine_graph_dir (account_id))
             + directory_size (headers);
-        var tree = MailSession.folder_tree_cache_file (account_id);
+        var tree = MailCache.folder_tree_cache_file (account_id);
         if (FileUtils.test (tree, FileTest.IS_REGULAR)) {
             try {
                 total += File.new_for_path (tree).query_info (
@@ -703,8 +703,8 @@ public class Mail.IdentityCatalog : Object {
     public static void wipe_local_library_files (string account_id) {
         delete_tree_quiet (engine_imap_dir (account_id));
         delete_tree_quiet (engine_graph_dir (account_id));
-        MailSession.delete_header_list_cache (account_id);
-        MailSession.delete_folder_tree_cache (account_id);
+        MailCache.delete_header_list_cache (account_id);
+        MailCache.delete_folder_tree_cache (account_id);
         /* Prefetch / misc under cache/letter/mail/<id> if present. */
         delete_tree_quiet (Path.build_filename (
             Environment.get_user_cache_dir (), "letter", "mail", account_id

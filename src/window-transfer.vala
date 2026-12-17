@@ -770,7 +770,7 @@ public partial class Mail.Window {
     private void on_transfer_failed (Account account, Folder from, GenericArray<string> uids, string error) {
         var down = error.down ();
         if (down.contains ("cancel") || down.contains ("annullat") || down.contains ("abgebrochen")
-            || MailSession.error_text_means_missing (error)) {
+            || MailCache.error_text_means_missing (error)) {
             Utils.sync_log ("ignore soft transfer failure (%u uids): %s".printf (uids.length, error));
             return;
         }

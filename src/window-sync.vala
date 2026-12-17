@@ -541,8 +541,8 @@ public partial class Mail.Window {
                 || graph_warm_tip_first
                 || imap_empty_fast);
         var timeout = use_tip
-            ? MailSession.REFRESH_INFO_BRIEF
-            : MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
+            ? MailCache.REFRESH_INFO_BRIEF
+            : MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
         var mode = use_tip ? "tip" : "until-done";
         if (undated_repair)
             Utils.sync_log_detail ("%s headers “%s” undated-repair until-done".printf (
@@ -627,7 +627,7 @@ public partial class Mail.Window {
                         folder.name
                     )
                 );
-                timeout = MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
+                timeout = MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
                 mode = "until-done";
                 first_pass = false;
                 continue;
@@ -636,7 +636,7 @@ public partial class Mail.Window {
              * until-done is chunked (~3 Graph pages). Keep going either way
              * so Archive is not abandoned after the first slice. */
             if ((letter_imap || letter_graph)
-                && timeout == MailSession.REFRESH_INFO_FORCE_UNTIL_DONE) {
+                && timeout == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE) {
                 first_pass = false;
                 Idle.add (align_folder_headers_inner.callback);
                 yield;
@@ -734,7 +734,7 @@ public partial class Mail.Window {
         if (max_index == 0 && days > 0 && listed.length > 0) {
             /* Newest header is already outside body-cache-days — still pull a
              * small newest tip (no date filter) so first setup is not empty. */
-            max_index = (int) uint.min (listed.length, MailSession.PREFETCH_NETWORK_CHUNK) - 1;
+            max_index = (int) uint.min (listed.length, MailCache.PREFETCH_NETWORK_CHUNK) - 1;
             if (max_index < 0)
                 max_index = 0;
             days = 0;
@@ -787,7 +787,7 @@ public partial class Mail.Window {
                 return;
             }
             total_fetched += fetched;
-            if (fetched < MailSession.PREFETCH_NETWORK_CHUNK) {
+            if (fetched < MailCache.PREFETCH_NETWORK_CHUNK) {
                 Utils.sync_log_detail (
                     "%s bodies “%s” done (fetched %u this wave)".printf (
                         this.sync_log_name,
@@ -1209,7 +1209,7 @@ public partial class Mail.Window {
             /* RAM stub after live folder-changed / eviction must not win over
              * a much larger on-disk index. */
             var disk_n = disk_header_list_count (account, folder);
-            if (disk_n >= MailSession.HEADER_LIST_LARGE
+            if (disk_n >= MailCache.HEADER_LIST_LARGE
                 && cached.length + LARGE_HEADER_GAP < disk_n) {
                 var from_disk = load_header_list_cache (account, folder);
                 if (from_disk != null && from_disk.length > cached.length) {

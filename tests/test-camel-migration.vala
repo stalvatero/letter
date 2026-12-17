@@ -127,6 +127,39 @@ void test_store_db () {
     wipe (root);
 }
 
+void test_pending_transfers () {
+    var key = new KeyFile ();
+    key.set_integer ("meta", "version", 1);
+    key.set_integer ("meta", "transfers", 3);
+    key.set_string ("transfer-0", "account", "acc-a");
+    key.set_string ("transfer-0", "from", "INBOX");
+    key.set_string ("transfer-0", "destination", "Archive/2026");
+    key.set_boolean ("transfer-0", "delete_original", true);
+    key.set_string_list ("transfer-0", "uids", { "11", "12" });
+    key.set_string ("transfer-1", "account", "acc-b");
+    key.set_string ("transfer-1", "from", "INBOX");
+    key.set_string ("transfer-1", "destination", "Trash");
+    key.set_boolean ("transfer-1", "delete_original", true);
+    key.set_string_list ("transfer-1", "uids", { "5" });
+    key.set_string ("transfer-2", "account", "acc-a");
+    key.set_string ("transfer-2", "from", "Work");
+    key.set_string ("transfer-2", "destination", "INBOX");
+    key.set_boolean ("transfer-2", "delete_original", false);
+    key.set_string_list ("transfer-2", "uids", { "" });
+    var path = Path.build_filename (Environment.get_tmp_dir (), "letter-test-pending-%s".printf (Uuid.string_random ()));
+    try {
+        key.save_to_file (path);
+    } catch (Error e) {
+        assert_not_reached ();
+    }
+    var jobs = Mail.CamelMigration.pending_transfers ("acc-a", path);
+    FileUtils.remove (path);
+    assert (jobs.length == 1); /* the empty one is dropped */
+    assert (jobs[0].from == "INBOX" && jobs[0].destination == "Archive/2026");
+    assert (jobs[0].delete_original && jobs[0].uids.length == 2 && jobs[0].uids[1] == "12");
+    assert (Mail.CamelMigration.pending_transfers ("acc-c", path).length == 0);
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/camel/imap-paths", test_imap_paths);
@@ -134,5 +167,6 @@ int main (string[] args) {
     Test.add_func ("/camel/m365", test_m365);
     Test.add_func ("/camel/has-cache", test_has_cache);
     Test.add_func ("/camel/store-db", test_store_db);
+    Test.add_func ("/camel/pending-transfers", test_pending_transfers);
     return Test.run ();
 }

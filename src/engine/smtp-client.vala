@@ -287,7 +287,7 @@ public class LetterSmtp.MimeBuilder : Object {
         var inlines = new GenericArray<Mail.Attachment> ();
         var use_html = html;
         if (html != null && html.contains ("data:image/"))
-            use_html = Mail.MailSession.extract_inline_data_images (html, inlines);
+            use_html = Mail.MailCache.extract_inline_data_images (html, inlines);
 
         var has_html = use_html != null && use_html.strip ().length > 0;
         var has_files = attachments != null && attachments.length > 0;

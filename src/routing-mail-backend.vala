@@ -2,12 +2,9 @@
  * Routes mail I/O by account:
  *   letter-imap → ImapMailBackend
  *   letter-graph → GraphMailBackend
- *   else → Camel MailSession (when a registry exists)
- * Lets Identity accounts use the Letter engine while GOA/EDS accounts keep Camel
- * in the same session (no LETTER_SKIP_GOA required for Identity mail).
+ * Online Accounts accounts run on the same engines (GOA is only the sign-in).
  */
 public class Mail.RoutingMailBackend : Object, MailBackend {
-    private MailSession? camel;
     private ImapMailBackend imap;
     private GraphMailBackend graph;
     private MailBackend? last_list_backend;
@@ -15,8 +12,7 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
     public bool header_sync_busy {
         get {
             return this.imap.header_sync_busy
-                || this.graph.header_sync_busy
-                || (this.camel != null && this.camel.header_sync_busy);
+                || this.graph.header_sync_busy;
         }
     }
 
@@ -48,25 +44,11 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         }
     }
 
-    public RoutingMailBackend (E.SourceRegistry? registry) {
-        if (registry != null)
-            attach_registry (registry);
+    public RoutingMailBackend () {
         this.imap = new ImapMailBackend ();
         this.graph = new GraphMailBackend ();
         wire_signals (this.imap);
         wire_signals (this.graph);
-    }
-
-    /** EDS arrived after the window opened with a null registry. */
-    public bool attach_registry (E.SourceRegistry registry) {
-        if (this.camel != null)
-            return false;
-        ensure_camel_types ();
-        this.camel = new MailSession (registry);
-        wire_signals (this.camel);
-        if (this.camel.load_mutation_registry () > 0)
-            this.camel.flush_pending_local_changes ();
-        return true;
     }
 
     private void wire_signals (MailBackend backend) {
@@ -101,8 +83,6 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
             return this.graph;
         if (account.backend_name == "letter-imap")
             return this.imap;
-        if (this.camel != null)
-            return this.camel;
         return this.imap;
     }
 
@@ -192,7 +172,6 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
     public void unwatch_all_folders () {
         this.imap.unwatch_all_folders ();
         this.graph.unwatch_all_folders ();
-        this.camel?.unwatch_all_folders ();
     }
 
     public GenericArray<string> apply_live_flags (
@@ -315,25 +294,21 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
     public void reset_prefetch_progress (Account? account = null) {
         this.imap.reset_prefetch_progress (account);
         this.graph.reset_prefetch_progress (account);
-        this.camel?.reset_prefetch_progress (account);
     }
 
     public void flush_prefetch_progress () {
         this.imap.flush_prefetch_progress ();
         this.graph.flush_prefetch_progress ();
-        this.camel?.flush_prefetch_progress ();
     }
 
     public void release_transient_memory () {
         this.imap.release_transient_memory ();
         this.graph.release_transient_memory ();
-        this.camel?.release_transient_memory ();
     }
 
     public void relieve_memory_pressure () {
         this.imap.relieve_memory_pressure ();
         this.graph.relieve_memory_pressure ();
-        this.camel?.relieve_memory_pressure ();
     }
 
     public async string copy_message (
@@ -379,34 +354,27 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
     public void flush_pending_local_changes () {
         this.imap.flush_pending_local_changes ();
         this.graph.flush_pending_local_changes ();
-        this.camel?.flush_pending_local_changes ();
     }
 
     public bool has_blocking_local_flushes () {
         return this.imap.has_blocking_local_flushes ()
-            || this.graph.has_blocking_local_flushes ()
-            || (this.camel != null && this.camel.has_blocking_local_flushes ());
+            || this.graph.has_blocking_local_flushes ();
     }
 
     public void unpark_heavy_transfers () {
         this.imap.unpark_heavy_transfers ();
         this.graph.unpark_heavy_transfers ();
-        this.camel?.unpark_heavy_transfers ();
     }
 
     public async bool flush_pending_local_changes_with_timeout (uint seconds) {
         var imap_ok = yield this.imap.flush_pending_local_changes_with_timeout (seconds);
         var graph_ok = yield this.graph.flush_pending_local_changes_with_timeout (seconds);
-        var camel_ok = true;
-        if (this.camel != null)
-            camel_ok = yield this.camel.flush_pending_local_changes_with_timeout (seconds);
-        return imap_ok && graph_ok && camel_ok;
+        return imap_ok && graph_ok;
     }
 
     public void persist_mutation_registry_now () {
         this.imap.persist_mutation_registry_now ();
         this.graph.persist_mutation_registry_now ();
-        this.camel?.persist_mutation_registry_now ();
     }
 
     /** Reuse the cache Letter 1.x left in Camel for an account now on Letter's engine. */
@@ -422,28 +390,22 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
     public uint load_mutation_registry () {
         uint n = this.imap.load_mutation_registry ();
         n += this.graph.load_mutation_registry ();
-        if (this.camel != null)
-            n += this.camel.load_mutation_registry ();
         return n;
     }
 
     public void foreach_queued_move_hide (QueuedMoveHideFunc func) {
         this.imap.foreach_queued_move_hide (func);
         this.graph.foreach_queued_move_hide (func);
-        this.camel?.foreach_queued_move_hide (func);
     }
 
     public bool has_pending_local_flushes () {
         return this.imap.has_pending_local_flushes ()
-            || this.graph.has_pending_local_flushes ()
-            || (this.camel != null && this.camel.has_pending_local_flushes ());
+            || this.graph.has_pending_local_flushes ();
     }
 
     public async void flush_pending_local_changes_async () {
         yield this.imap.flush_pending_local_changes_async ();
         yield this.graph.flush_pending_local_changes_async ();
-        if (this.camel != null)
-            yield this.camel.flush_pending_local_changes_async ();
     }
 
     public async void flush_pending_local_changes_for_folder (

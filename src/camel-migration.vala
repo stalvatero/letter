@@ -322,4 +322,49 @@ namespace Mail.CamelMigration {
         } catch (FileError e) {
         }
     }
+
+    /* Moves and copies Letter 1.x queued while offline, not yet on the server. */
+    public class PendingTransfer {
+        public string from;
+        public string destination;
+        public GenericArray<string> uids = new GenericArray<string> ();
+        public bool delete_original;
+    }
+
+    public string pending_registry_file () {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", "mutation-registry", "pending");
+    }
+
+    /** Letter 1.x's queued moves and copies for one account (Camel folder names, Camel uids). */
+    public GenericArray<PendingTransfer> pending_transfers (string account_uid, string? path = null) {
+        var result = new GenericArray<PendingTransfer> ();
+        var key = new KeyFile ();
+        try {
+            key.load_from_file (path ?? pending_registry_file (), KeyFileFlags.NONE);
+            var n = key.has_key ("meta", "transfers") ? key.get_integer ("meta", "transfers") : 0;
+            for (int i = 0; i < n; i++) {
+                var group = "transfer-%d".printf (i);
+                if (!key.has_group (group) || key.get_string (group, "account") != account_uid)
+                    continue;
+                var job = new PendingTransfer () {
+                    from = key.get_string (group, "from"),
+                    destination = key.get_string (group, "destination"),
+                    delete_original = key.get_boolean (group, "delete_original"),
+                };
+                foreach (var uid in key.get_string_list (group, "uids")) {
+                    if (uid.length > 0)
+                        job.uids.add (uid);
+                }
+                if (job.uids.length > 0)
+                    result.add (job);
+            }
+        } catch (Error e) {
+        }
+        return result;
+    }
+
+    /** Letter 1.x's registry once no Camel account is left: its queue now lives in the engines. */
+    public void drop_pending_registry () {
+        FileUtils.remove (pending_registry_file ());
+    }
 }

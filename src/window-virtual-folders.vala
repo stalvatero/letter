@@ -21,13 +21,6 @@ public partial class Mail.Window {
         if (messages.length == 0) {
             this.message_store.remove_all ();
             var empty_detail = _("Bookmark a message to collect it here. Bookmarks sync with the flag used by Outlook, Gmail, and IMAP.");
-            if (account.kind == AccountKind.MICROSOFT
-                && Utils.has_microsoft365_mail_backend ()
-                && !Utils.microsoft365_maps_outlook_followup ()) {
-                empty_detail = _(
-                    "This system’s Microsoft 365 mail provider is older than evolution-ews 3.58, so Outlook Flags are not imported into Letter. Use the Flatpak build (bundles 3.58+) or upgrade evolution-ews. Bookmarks you set here still work locally."
-                );
-            }
             show_conversation_placeholder (_("No Bookmarks"), empty_detail);
             update_folder_heading (folder, 0);
             return;

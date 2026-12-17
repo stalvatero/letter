@@ -336,7 +336,7 @@ public partial class Mail.Window {
         } catch (Error e) {
             /* Graph often reports ErrorItemNotFound for items already purged in
              * a partial batch — the folder is empty; do not toast that noise. */
-            if (MailSession.error_text_means_missing (e.message)) {
+            if (MailCache.error_text_means_missing (e.message)) {
                 Utils.sync_log ("empty “%s” finished with already-gone items".printf (folder.name));
                 refresh_folder_badge (folder);
                 return;

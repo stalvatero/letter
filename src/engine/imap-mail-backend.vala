@@ -179,12 +179,12 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         try {
             var names = client.list_mailboxes (cancellable);
             /* Same nest / Gmail lift / sort_rank / flatten as Camel list_folders. */
-            var folders = MailSession.folders_from_imap_paths (names);
+            var folders = MailCache.folders_from_imap_paths (names);
             for (uint i = 0; i < folders.length; i++) {
                 var folder = folders[i];
                 /* Display leaf in Unicode; full_name stays wire Modified UTF-7 for SELECT. */
                 folder.name = LetterImap.Client.decode_mailbox_name (folder.name);
-                MailSession.apply_folder_display_name (folder);
+                MailCache.apply_folder_display_name (folder);
 
                 if (folder.is_gmail_namespace || folder.is_virtual_view)
                     continue;
@@ -272,7 +272,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
              * FETCH never drops older UIDs already on disk/RAM.
              * Until-done slices accumulate inside list_messages_sync — do not
              * tip-merge on the finished walk (that would keep deleted ghosts). */
-            var until_done = refresh_timeout_seconds == MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
+            var until_done = refresh_timeout_seconds == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
             if (incomplete && !until_done && previous != null && previous.length > 0)
                 listed = merge_tip_into_previous (previous, listed);
             /* Keep local-sent-* until the server UID lands (subject/date match). */
@@ -297,7 +297,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         out bool incomplete
     ) throws Error {
         incomplete = false;
-        var until_done = refresh_timeout_seconds == MailSession.REFRESH_INFO_FORCE_UNTIL_DONE;
+        var until_done = refresh_timeout_seconds == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
         if (Account.looks_like_graph_folder_id (folder.full_name)) {
             throw new IOError.FAILED (
                 _("Folder “%s” still has a Graph id (AQMk…). Re-open the account with LETTER_MS_MAIL=graph, or clear the folder cache and use IMAP.")
@@ -567,8 +567,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 list_address = outgoing_folder && to_raw.length > 0
                     ? to_raw
                     : format_from_display (from_raw),
-                msgid_hash = MailSession.hash_message_id_raw (msgid),
-                msgid_refs = MailSession.msgid_refs_from_raw_headers (in_reply, references),
+                msgid_hash = MailCache.hash_message_id_raw (msgid),
+                msgid_refs = MailCache.msgid_refs_from_raw_headers (in_reply, references),
             });
         }
     }
@@ -1155,7 +1155,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 cutoff = then.to_unix ();
         }
 
-        uint limit = MailSession.PREFETCH_NETWORK_CHUNK;
+        uint limit = MailCache.PREFETCH_NETWORK_CHUNK;
         var cursor_key = prefetch_cursor_key (account, folder);
         ensure_prefetch_cursors_loaded ();
         int start = 0;
@@ -1348,7 +1348,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         if (this.prefetch_cursors_loaded)
             return;
         this.prefetch_cursors_loaded = true;
-        var path = MailSession.prefetch_cursor_cache_file ();
+        var path = MailCache.prefetch_cursor_cache_file ();
         if (!FileUtils.test (path, FileTest.IS_REGULAR))
             return;
         try {
@@ -1375,7 +1375,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
 
     private void save_prefetch_cursors () {
         try {
-            File.new_for_path (MailSession.prefetch_cursor_cache_dir ()).make_directory_with_parents ();
+            File.new_for_path (MailCache.prefetch_cursor_cache_dir ()).make_directory_with_parents ();
         } catch (Error e) {
             if (!(e is IOError.EXISTS)) {
                 debug ("ImapMailBackend: prefetch cursor dir: %s", e.message);
@@ -1387,7 +1387,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             key.set_integer ("cursors", ck, value);
         });
         try {
-            key.save_to_file (MailSession.prefetch_cursor_cache_file ());
+            key.save_to_file (MailCache.prefetch_cursor_cache_file ());
         } catch (Error e) {
             debug ("ImapMailBackend: could not write prefetch cursors: %s", e.message);
         }
@@ -1395,7 +1395,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
 
     private static void delete_prefetch_cursor_file () {
         try {
-            File.new_for_path (MailSession.prefetch_cursor_cache_file ()).delete ();
+            File.new_for_path (MailCache.prefetch_cursor_cache_file ()).delete ();
         } catch (Error e) {
             if (!(e is IOError.NOT_FOUND))
                 debug ("ImapMailBackend: could not delete prefetch cursors: %s", e.message);
@@ -2917,15 +2917,15 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             preview = preview.length > 0 ? preview : null,
             has_attachment = attachments != null && attachments.length > 0,
             important = high_priority,
-            msgid_hash = MailSession.hash_message_id_raw (msgid),
-            msgid_refs = MailSession.msgid_refs_from_raw_headers (in_reply, references),
-            conversation_key = MailSession.conversation_key_from_raw_headers (
+            msgid_hash = MailCache.hash_message_id_raw (msgid),
+            msgid_refs = MailCache.msgid_refs_from_raw_headers (in_reply, references),
+            conversation_key = MailCache.conversation_key_from_raw_headers (
                 header_value (hdrs, "conversation-id"),
                 header_value (hdrs, "x-gm-thrid"),
                 header_value (hdrs, "thread-index")
             ),
         };
-        MailSession.apply_reply_thread (sent, reply_of);
+        MailCache.apply_reply_thread (sent, reply_of);
         return sent;
     }
 
@@ -2962,6 +2962,8 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     LetterImap.Client.decode_mailbox_name (names[i]), delimiter);
                 by_path.set (path.ascii_casecmp ("INBOX") == 0 ? "INBOX" : path, names[i]);
             }
+            /* Camel folder name → server name, for folders whose UIDs still hold. */
+            var reusable = new HashTable<string, string> (str_hash, str_equal);
             var paths = new GenericArray<string> ();
             CamelMigration.imap_folder_paths (Path.build_filename (camel_dir, "folders"), null, paths);
             for (uint i = 0; i < paths.length; i++) {
@@ -3000,7 +3002,9 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     message ("Camel import: flags of “%s”: %s", path, e.message);
                 }
                 CamelMigration.move_body_index (camel_uid, account.source_uid ?? account.uid, path, wire);
+                reusable.set (path, wire);
             }
+            replay_camel_transfers (client, camel_uid, reusable, by_path, cancellable);
         } finally {
             client.logout (null);
         }
@@ -3016,6 +3020,35 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         var backend = new ImapMailBackend ();
         return backend.import_camel_cache_sync (identity.to_account (),
             CamelMigration.cache_dir (camel_uid), camel_uid, cancellable);
+    }
+
+    /** Moves and copies Letter 1.x had queued but not sent (offline at quit). */
+    private static void replay_camel_transfers (
+        LetterImap.Client client,
+        string camel_uid,
+        HashTable<string, string> reusable,
+        HashTable<string, string> by_path,
+        Cancellable? cancellable
+    ) {
+        var jobs = CamelMigration.pending_transfers (camel_uid);
+        for (uint i = 0; i < jobs.length; i++) {
+            var job = jobs[i];
+            var from = reusable.get (job.from.ascii_casecmp ("INBOX") == 0 ? "INBOX" : job.from);
+            var to = by_path.get (job.destination.ascii_casecmp ("INBOX") == 0 ? "INBOX" : job.destination);
+            if (from == null || to == null)
+                continue;
+            try {
+                client.select (from, cancellable);
+                if (job.delete_original)
+                    client.uid_move (job.uids, to, cancellable);
+                else
+                    client.uid_copy (job.uids, to, cancellable);
+                message ("Camel import: sent %u queued %s from “%s”", job.uids.length,
+                    job.delete_original ? "moves" : "copies", job.from);
+            } catch (Error e) {
+                message ("Camel import: queued transfer from “%s”: %s", job.from, e.message);
+            }
+        }
     }
 
     private static void replay_camel_flags (

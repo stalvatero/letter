@@ -325,10 +325,11 @@ public class Mail.Application : Adw.Application {
         if (pending.length == 0)
             return false;
 
-        /* Changes Letter 1.x queued for Camel go out first. */
+        /* Changes queued on Letter's engine go out first; Letter 1.x's own
+         * queue is sent by the import below. */
         var window = main_window ();
         if (window != null && !(yield window.flush_before_engine_switch ())) {
-            message ("GOA engine switch: Camel changes still pending, next launch");
+            message ("GOA engine switch: changes still pending, next launch");
             return false;
         }
 
@@ -349,7 +350,7 @@ public class Mail.Application : Adw.Application {
                 /* Camel's Microsoft 365 header lists are keyed by folder
                  * path, the engine's by Graph id: they would never be read. */
                 if (source_uid != null && pending[i].provider_type == "ms_graph")
-                    MailSession.delete_header_list_cache (source_uid);
+                    MailCache.delete_header_list_cache (source_uid);
             } catch (Error e) {
                 message ("GOA engine switch %s account %s: %s", pending[i].provider_type, pending[i].goa_id, e.message);
             }
@@ -488,9 +489,12 @@ public class Mail.Application : Adw.Application {
             CamelMigration.delete_tree (dir);
             CamelMigration.delete_tree (CamelMigration.data_dir (camel_uid));
             if (camel_uid != account.uid)
-                MailSession.delete_header_list_cache (camel_uid);
+                MailCache.delete_header_list_cache (camel_uid);
         }
         this.camel_import_running = false;
+        /* Letter 1.x's queued moves went out with each import. */
+        if (!CamelMigration.any_cache ())
+            CamelMigration.drop_pending_registry ();
         if (kept > 0)
             show_mail_toast (ngettext (
                 "%u downloaded message moved to Letter’s engine",
@@ -500,9 +504,9 @@ public class Mail.Application : Adw.Application {
     public const string EXCHANGE_ISSUES_URL = "https://github.com/stalvatero/letter/issues";
 
     /**
-     * Exchange (EWS) accounts of Online Accounts still run on the Evolution
-     * stack: Letter's engine has no EWS. Say once per account that this
-     * support is ending, and where to ask for it to stay.
+     * Exchange (EWS) accounts of Online Accounts: Letter's engine has no EWS,
+     * and Microsoft turns EWS off in Exchange Online (Oct 2026 – Apr 2027).
+     * Say once per account what to do instead.
      */
     private async void warn_exchange_ending () {
         if (!this.accounts.using_goa)
@@ -529,17 +533,21 @@ public class Mail.Application : Adw.Application {
         for (uint i = 0; i < fresh.length; i++)
             addresses.append ("\n• %s".printf (fresh[i].email));
         var dialog = new Adw.AlertDialog (
-            _("Exchange support is ending"),
-            _("These Exchange accounts still go through the GNOME/Evolution stack:%s\n\nLetter is moving every account to its own engine, which does not speak Exchange (EWS). Letter will keep supporting Exchange accounts only for a short time.\n\nIf you still need one, please open an issue on Letter’s project page and say so: it decides whether Exchange support stays.")
+            _("Exchange Is No Longer Supported"),
+            _("Letter does not read the mail of these Exchange accounts:%s\n\nLetter now runs every account on its own engine, which does not speak Exchange (EWS); Microsoft is also switching EWS off in Exchange Online.\n\n• Exchange Online (work or school Microsoft 365): add the account again as Microsoft 365. Mail, calendars and contacts then work in Letter.\n• Your organization’s Exchange server: add it as IMAP if the server allows it, or open an issue on Letter’s project page.")
                 .printf (addresses.str)
         );
-        dialog.add_response ("later", _("OK"));
         dialog.add_response ("issue", _("Open an Issue"));
-        dialog.set_response_appearance ("issue", Adw.ResponseAppearance.SUGGESTED);
+        dialog.add_response ("later", _("Later"));
+        dialog.add_response ("microsoft", _("Add as Microsoft 365"));
+        dialog.set_response_appearance ("microsoft", Adw.ResponseAppearance.SUGGESTED);
+        dialog.default_response = "microsoft";
         dialog.close_response = "later";
         var response = yield dialog.choose (parent, null);
         if (response == "issue")
             new Gtk.UriLauncher (EXCHANGE_ISSUES_URL).launch.begin (parent, null);
+        else if (response == "microsoft")
+            on_add_mail_account ();
     }
 
     private async void maybe_reenable_goa_for_existing_mail () {

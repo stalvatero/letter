@@ -1112,50 +1112,21 @@ public partial class Mail.Window : Adw.ApplicationWindow {
     }
 
     private void ensure_mail_backend (AccountStore store) {
-        var has_engine = store_has_letter_engine (store);
-        /* Camel only runs for an account that still needs it (Exchange). */
-        var camel_registry = store_has_camel_account (store) ? store.registry : null;
-        if (this.mail_session == null) {
-            if (camel_registry == null && !has_engine)
-                return;
-            this.mail_session = MailBackend.open_for_store (camel_registry, has_engine);
-            if (has_engine)
-                message ("Window: RoutingMailBackend (Identity IMAP/Graph + optional Camel)");
-            else
-                message ("Window: using Camel MailSession (GOA/EDS)");
-            this.mail_session.folder_changed.connect (on_camel_folder_changed);
-            this.mail_session.headers_arrived.connect (on_headers_arrived);
-            this.mail_session.send_starting.connect (on_send_starting);
-            this.mail_session.send_finished.connect (on_send_finished);
-            this.mail_session.message_sent.connect (on_message_sent);
-            this.mail_session.draft_saved.connect (on_draft_saved);
-            this.mail_session.draft_removed.connect (on_draft_removed);
-            this.mail_session.transfer_failed.connect (on_transfer_failed);
-            bind_reader_mailbox ();
-            ensure_outbox_store ();
-            restore_mutation_registry ();
+        if (this.mail_session != null || !store_has_letter_engine (store))
             return;
-        }
-
-        /* Already open — rebind if GOA was toggled and the shape no longer matches.
-         * A routing backend opened before EDS existed still needs its Camel session. */
-        var want_routing = has_engine;
-        var want_camel = camel_registry != null && !has_engine;
-        var have_routing = this.mail_session is RoutingMailBackend;
-        var have_camel = this.mail_session is MailSession && !have_routing;
-        if (want_routing && have_routing) {
-            var routing = this.mail_session as RoutingMailBackend;
-            if (routing != null && camel_registry != null && routing.attach_registry (camel_registry)) {
-                routing.foreach_queued_move_hide ((account, from, uid) => {
-                    this.hidden_uids.set (hide_key (account, from, uid), 1);
-                });
-            }
-            return;
-        }
-        if (want_camel && have_camel)
-            return;
-        release_mail_backend ();
-        ensure_mail_backend (store);
+        this.mail_session = MailBackend.open_for_store ();
+        message ("Window: Letter mail engine (IMAP / Microsoft Graph)");
+        this.mail_session.folder_changed.connect (on_camel_folder_changed);
+        this.mail_session.headers_arrived.connect (on_headers_arrived);
+        this.mail_session.send_starting.connect (on_send_starting);
+        this.mail_session.send_finished.connect (on_send_finished);
+        this.mail_session.message_sent.connect (on_message_sent);
+        this.mail_session.draft_saved.connect (on_draft_saved);
+        this.mail_session.draft_removed.connect (on_draft_removed);
+        this.mail_session.transfer_failed.connect (on_transfer_failed);
+        bind_reader_mailbox ();
+        ensure_outbox_store ();
+        restore_mutation_registry ();
     }
 
     /* Reload soft moves/flags left on disk from a previous quit/crash and
@@ -1316,15 +1287,6 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             if (account == null || !account.has_mail)
                 continue;
             if (Account.is_letter_engine_backend (account.backend_name))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool store_has_camel_account (AccountStore store) {
-        for (uint i = 0; i < store.items.get_n_items (); i++) {
-            var account = store.items.get_item (i) as Account;
-            if (account != null && account.has_mail && !Account.is_letter_engine_backend (account.backend_name))
                 return true;
         }
         return false;

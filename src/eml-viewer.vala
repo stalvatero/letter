@@ -62,14 +62,15 @@ public class Mail.EmlViewerWindow : Adw.ApplicationWindow {
         if (bytes.get_size () == 0)
             throw new IOError.INVALID_DATA (_("This file is empty."));
 
-        var input = new MemoryInputStream.from_bytes (bytes);
-        var mime = new Camel.MimeMessage ();
-        if (!mime.construct_from_input_stream_sync (input, null))
+        /* Letter's own MIME parser, as for every IMAP message. */
+        var raw = new StringBuilder.sized (bytes.get_size () + 1);
+        raw.append_len ((string) bytes.get_data (), (ssize_t) bytes.get_size ());
+        if (!raw.str.contains (":"))
             throw new IOError.INVALID_DATA (_("Could not read this message file."));
 
         var path = file.get_path () ?? file.get_uri ();
         var uid = "eml-file-%08x".printf ((uint) path.hash ());
-        return MessageContent.from_mime (uid, mime);
+        return ImapMailBackend.content_from_rfc822 (uid, raw.str);
     }
 
     public static bool looks_like_eml (File file) {
