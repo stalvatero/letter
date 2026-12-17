@@ -997,6 +997,45 @@ public partial class Mail.Window : Adw.ApplicationWindow {
     }
 
     /** A toast that stays until dismissed; the caller updates its title. */
+    /* Accounts just switched to Letter's engine: their first header walk
+     * can take minutes on a big mailbox, with nothing on screen meanwhile. */
+    private Adw.Toast? first_mail_toast;
+    private GenericSet<string>? first_mail_waiting;
+
+    public void wait_for_first_mail (GenericArray<string> account_ids) {
+        if (account_ids.length == 0)
+            return;
+        this.first_mail_waiting = new GenericSet<string> (str_hash, str_equal);
+        for (uint i = 0; i < account_ids.length; i++)
+            this.first_mail_waiting.add (account_ids[i]);
+        this.first_mail_toast?.dismiss ();
+        this.first_mail_toast = show_lasting_toast (
+            _("Aligning the local cache with the server. Mail appears in a few minutes…"));
+        var toast = this.first_mail_toast;
+        Timeout.add_seconds (15 * 60, () => {
+            if (this.first_mail_toast == toast)
+                first_mail_done ();
+            return Source.REMOVE;
+        });
+    }
+
+    private void first_mail_seen (Account account) {
+        if (this.first_mail_waiting == null)
+            return;
+        if (account.uid != null)
+            this.first_mail_waiting.remove (account.uid);
+        if (account.source_uid != null)
+            this.first_mail_waiting.remove (account.source_uid);
+        if (this.first_mail_waiting.length == 0)
+            first_mail_done ();
+    }
+
+    private void first_mail_done () {
+        this.first_mail_waiting = null;
+        this.first_mail_toast?.dismiss ();
+        this.first_mail_toast = null;
+    }
+
     public Adw.Toast show_lasting_toast (string message) {
         var toast = new Adw.Toast (Markup.escape_text (message)) { timeout = 0 };
         this.toast_overlay.add_toast (toast);

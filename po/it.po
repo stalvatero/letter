@@ -5820,3 +5820,30 @@ msgstr "Letter è pensato per un’esperienza di posta moderna e funziona su qua
 
 msgid "Add a mail account: Google, Microsoft (work, school or personal), or IMAP. The sign-in opens in Online Accounts."
 msgstr "Aggiungi un account di posta: Google, Microsoft (aziendale, scolastico o personale) o IMAP. L’accesso si apre in Account online."
+
+#, c-format
+msgid "“%s” was removed from Online Accounts, so Letter removed it too"
+msgstr "«%s» è stato rimosso dagli Account online, quindi Letter lo ha rimosso"
+
+msgid "Mail left by Letter 1.x"
+msgstr "Posta lasciata da Letter 1.x"
+
+#, c-format
+msgid "%s · from accounts Letter no longer reads, such as Exchange"
+msgstr "%s · di account che Letter non legge più, come Exchange"
+
+msgid "Delete this old copy from the disk"
+msgstr "Elimina questa vecchia copia dal disco"
+
+msgid "Delete Mail Left by Letter 1.x?"
+msgstr "Eliminare la posta lasciata da Letter 1.x?"
+
+#, c-format
+msgid "Letter 1.x downloaded this mail (%s) for accounts Letter no longer reads, such as Exchange. Messages on the server are not touched."
+msgstr "Letter 1.x aveva scaricato questa posta (%s) per account che Letter non legge più, come Exchange. I messaggi sul server non vengono toccati."
+
+msgid "Mail left by Letter 1.x deleted"
+msgstr "Posta lasciata da Letter 1.x eliminata"
+
+msgid "Aligning the local cache with the server. Mail appears in a few minutes…"
+msgstr "Allineamento della cache locale con il server. La posta compare fra qualche minuto…"

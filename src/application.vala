@@ -278,15 +278,134 @@ public class Mail.Application : Adw.Application {
      * through Camel switch here, keeping their id, and the mail Camel already
      * downloaded is reused instead of fetched again.
      */
+    private bool goa_switch_running;
+    private bool goa_switch_again;
+
     private async void switch_goa_accounts_to_engine () {
         if (!this.accounts.using_goa)
             return;
-        if (yield link_goa_accounts ()) {
-            /* Let the window rebuild on the new engine first. */
-            Timeout.add_seconds (3, switch_goa_accounts_to_engine.callback);
-            yield;
+        if (this.goa_switch_running) {
+            this.goa_switch_again = true;
+            return;
         }
-        yield import_camel_caches ();
+        this.goa_switch_running = true;
+        watch_goa_accounts.begin ();
+        do {
+            this.goa_switch_again = false;
+            yield remove_goa_accounts_gone ();
+            if (yield link_goa_accounts ()) {
+                /* Let the window rebuild on the new engine first. */
+                Timeout.add_seconds (3, switch_goa_accounts_to_engine.callback);
+                yield;
+            }
+            yield import_camel_caches ();
+            yield refine_account_names ();
+        } while (this.goa_switch_again);
+        this.goa_switch_running = false;
+    }
+
+    private bool names_refined;
+
+    /* Once per run: labels and sender names that are just the address. */
+    private async void refine_account_names () {
+        if (this.names_refined)
+            return;
+        this.names_refined = true;
+        var changed = false;
+        SourceFunc callback = refine_account_names.callback;
+        new Thread<void*> ("letter-account-names", () => {
+            changed = IdentityGoa.refine_all_names_sync ();
+            Idle.add ((owned) callback);
+            return null;
+        });
+        yield;
+        if (changed)
+            this.accounts.reload_identity ();
+    }
+
+    /* Online Accounts changes while Letter runs: an account added, removed,
+     * or its mail turned on or off there. */
+    private Goa.Client? goa_watch;
+    private uint goa_watch_source;
+
+    private async void watch_goa_accounts () {
+        if (this.goa_watch != null)
+            return;
+        try {
+            this.goa_watch = yield new Goa.Client (null);
+        } catch (Error e) {
+            debug ("GOA watch: %s", e.message);
+            return;
+        }
+        this.goa_watch.account_added.connect (() => goa_accounts_changed ());
+        this.goa_watch.account_removed.connect (() => goa_accounts_changed ());
+        this.goa_watch.account_changed.connect (() => goa_accounts_changed ());
+    }
+
+    private void goa_accounts_changed () {
+        if (this.goa_watch_source != 0)
+            Source.remove (this.goa_watch_source);
+        this.goa_watch_source = Timeout.add_seconds (2, () => {
+            this.goa_watch_source = 0;
+            switch_goa_accounts_to_engine.begin ();
+            return Source.REMOVE;
+        });
+    }
+
+    /**
+     * The user removed an account in Online Accounts, or turned its mail off
+     * there: Letter follows and removes it, local mail included.
+     */
+    private async void remove_goa_accounts_gone () {
+        IdentityCatalog catalog;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            return;
+        }
+        var ids = new GenericArray<string> ();
+        for (uint i = 0; i < catalog.accounts.length; i++) {
+            var acc = catalog.accounts[i];
+            if (acc.uses_goa () && acc.goa_id != null && acc.goa_id.length > 0)
+                ids.add (acc.goa_id);
+        }
+        if (ids.length == 0)
+            return;
+        var gone = yield IdentityGoa.gone_accounts (ids);
+        if (gone == null || gone.length == 0)
+            return;
+        var removed = new GenericArray<string> ();
+        for (uint i = 0; i < catalog.accounts.length; i++) {
+            var acc = catalog.accounts[i];
+            if (!acc.uses_goa () || acc.goa_id == null)
+                continue;
+            var is_gone = false;
+            for (uint g = 0; g < gone.length; g++)
+                is_gone = is_gone || gone[g] == acc.goa_id;
+            if (!is_gone)
+                continue;
+            try {
+                IdentityCatalog.remove_account (acc.id, true);
+                removed.add (acc.email);
+                message ("GOA: %s account %s left Online Accounts — removed from Letter", acc.kind ?? "", acc.goa_id);
+            } catch (Error e) {
+                warning ("GOA: could not remove %s: %s", acc.goa_id, e.message);
+            }
+        }
+        if (removed.length == 0)
+            return;
+        foreach (var w in get_windows ()) {
+            var mail = w as Window;
+            mail?.release_mail_backend ();
+        }
+        this.accounts.reload_identity ();
+        foreach (var w in get_windows ()) {
+            var mail = w as Window;
+            mail?.on_accounts_changed_public ();
+        }
+        on_identity_account_removed ();
+        for (uint i = 0; i < removed.length; i++)
+            show_mail_toast (_("“%s” was removed from Online Accounts, so Letter removed it too").printf (removed[i]));
     }
 
     private async bool link_goa_accounts () {
@@ -322,6 +441,7 @@ public class Mail.Application : Adw.Application {
         }
 
         var linked = 0;
+        var linked_ids = new GenericArray<string> ();
         var to_import = new GenericArray<IdentityAccount> ();
         var import_from = new GenericArray<string> ();
         for (uint i = 0; i < pending.length; i++) {
@@ -329,6 +449,8 @@ public class Mail.Application : Adw.Application {
             try {
                 var acc = IdentityGoa.link_account (pending[i], source_uid);
                 linked++;
+                if (source_uid != null)
+                    linked_ids.add (acc.id);
                 if (source_uid != null && CamelMigration.has_cache (source_uid)) {
                     to_import.add (acc);
                     import_from.add (source_uid);
@@ -417,6 +539,9 @@ public class Mail.Application : Adw.Application {
             show_mail_toast (ngettext (
                 "%u downloaded message moved to Letter’s engine",
                 "%u downloaded messages moved to Letter’s engine", kept).printf (kept));
+        /* Letter 1.x accounts only: a new one has no mail to wait for. Queued
+         * after the toast above. */
+        main_window ()?.wait_for_first_mail (linked_ids);
         return true;
     }
 

@@ -126,6 +126,34 @@ public class Mail.IdentityGoa : Object {
     }
 
     /**
+     * Of these Online Accounts ids, the ones the user removed there or whose
+     * mail they turned off. Null when Online Accounts cannot be asked: then
+     * nothing must be taken for gone.
+     */
+    public static async GenericArray<string>? gone_accounts (GenericArray<string> goa_ids) {
+        if (!available ())
+            return null;
+        var present = new HashTable<string, bool> (str_hash, str_equal);
+        try {
+            var client = yield new Goa.Client (null);
+            foreach (var object in client.get_accounts ()) {
+                var account = object.get_account ();
+                if (account != null && account.id != null)
+                    present.set (account.id, !account.mail_disabled);
+            }
+        } catch (Error e) {
+            debug ("GOA accounts: %s", e.message);
+            return null;
+        }
+        var gone = new GenericArray<string> ();
+        for (uint i = 0; i < goa_ids.length; i++) {
+            if (!present.contains (goa_ids[i]) || !present.get (goa_ids[i]))
+                gone.add (goa_ids[i]);
+        }
+        return gone;
+    }
+
+    /**
      * Put a GOA account in Letter's catalog: GOA keeps the sign-in, Letter's
      * engine runs mail (and calendar and contacts where it can). Worker
      * thread or main loop; reads GOA over D-Bus.
@@ -157,8 +185,122 @@ public class Mail.IdentityGoa : Object {
          * settings, the outbox and the search index stay attached. */
         if (!existed && keep_id != null && keep_id.length > 0 && !catalog.has_id (keep_id))
             acc.id = keep_id;
+        if (!existed)
+            refine_names_sync (acc);
         catalog.save ();
         return acc;
+    }
+
+    /** What the account is, for its label: “Gmail”, “Outlook.com”, the IMAP host… */
+    public static string provider_label (IdentityAccount account) {
+        var email = (account.email ?? "").down ();
+        var at = email.last_index_of_char ('@');
+        var domain = at >= 0 ? email.substring (at + 1) : "";
+        switch ((account.kind ?? "").down ()) {
+        case "google":
+            return domain == "gmail.com" || domain == "googlemail.com" ? "Gmail" : "Google Workspace";
+        case "microsoft":
+        case "ms365":
+            if (domain.has_prefix ("outlook.") || domain.has_prefix ("hotmail.")
+                || domain.has_prefix ("live.") || domain == "msn.com")
+                return "Outlook.com";
+            return "Microsoft 365";
+        default:
+            return domain.length > 0 ? domain : "IMAP";
+        }
+    }
+
+    private static bool looks_like_address (string? name) {
+        return name == null || name.strip ().length == 0 || name.index_of_char ('@') > 0;
+    }
+
+    /**
+     * Online Accounts often names an account by its address. The label then
+     * says what the account is, and the sender name is the person's own name
+     * from Google or Microsoft. Names the user typed are left alone. Blocking
+     * (one HTTP request): worker thread or a short wait on the main loop.
+     *
+     * @return whether a name changed
+     */
+    public static bool refine_names_sync (IdentityAccount account) {
+        var changed = false;
+        if (looks_like_address (account.display_name)) {
+            account.display_name = provider_label (account);
+            changed = true;
+        }
+        if (looks_like_address (account.sender_name) || account.sender_name == account.email) {
+            var name = person_name_sync (account);
+            if (name != null && name != account.sender_name) {
+                account.sender_name = name;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /* The account holder's name as Google or Microsoft has it; IMAP has
+     * only what was typed in Online Accounts. */
+    private static string? person_name_sync (IdentityAccount account) {
+        string url;
+        string member;
+        switch ((account.kind ?? "").down ()) {
+        case "google":
+            url = "https://www.googleapis.com/oauth2/v3/userinfo";
+            member = "name";
+            break;
+        case "microsoft":
+        case "ms365":
+            url = "https://graph.microsoft.com/v1.0/me?$select=displayName";
+            member = "displayName";
+            break;
+        default:
+            return null;
+        }
+        try {
+            var token = access_token_sync (account);
+            var session = new Soup.Session () { timeout = 8 };
+            var msg = new Soup.Message ("GET", url);
+            msg.request_headers.append ("Authorization", "Bearer %s".printf (token));
+            var bytes = session.send_and_read (msg, null);
+            if (msg.status_code != 200)
+                return null;
+            var parser = new Json.Parser ();
+            parser.load_from_data ((string) bytes.get_data (), (ssize_t) bytes.get_size ());
+            var obj = parser.get_root ().get_object ();
+            if (obj == null || !obj.has_member (member))
+                return null;
+            var name = obj.get_string_member (member);
+            return looks_like_address (name) ? null : name.strip ();
+        } catch (Error e) {
+            debug ("Account holder name: %s", e.message);
+            return null;
+        }
+    }
+
+    /** Accounts linked by an earlier build keep their address as names. */
+    public static bool refine_all_names_sync () {
+        IdentityCatalog catalog;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            return false;
+        }
+        var changed = false;
+        for (uint i = 0; i < catalog.accounts.length; i++) {
+            var acc = catalog.accounts[i];
+            if (acc.uses_goa () && (looks_like_address (acc.display_name)
+                    || looks_like_address (acc.sender_name) || acc.sender_name == acc.email))
+                changed = refine_names_sync (acc) || changed;
+        }
+        if (changed) {
+            try {
+                catalog.save ();
+            } catch (Error e) {
+                warning ("Account names: %s", e.message);
+                return false;
+            }
+        }
+        return changed;
     }
 
     /** Google accounts in GOA whose mail is enabled. */

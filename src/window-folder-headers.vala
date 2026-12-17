@@ -57,6 +57,8 @@ public partial class Mail.Window {
         bool accept_server_shrink = false,
         bool announce_arrivals = true
     ) {
+        if (messages.length > 0)
+            first_mail_seen (account);
         var key = message_cache_key (account, folder);
         var previous = this.message_cache.get (key);
         var known = known_uids;

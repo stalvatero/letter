@@ -491,7 +491,7 @@ public class Mail.MailCache : Object {
         }
     }
 
-    private static uint64 directory_size (string path) {
+    public static uint64 directory_size (string path) {
         var file = File.new_for_path (path);
         if (!file.query_exists ())
             return 0;

@@ -25,9 +25,24 @@ void test_goa_accounts () {
     assert (ms.to_account ().backend_name == "letter-graph");
 }
 
+void test_provider_label () {
+    var acc = new Mail.IdentityAccount () { kind = "google", email = "someone@gmail.com" };
+    assert (Mail.IdentityGoa.provider_label (acc) == "Gmail");
+    acc.email = "someone@example.com";
+    assert (Mail.IdentityGoa.provider_label (acc) == "Google Workspace");
+    acc.kind = "microsoft";
+    assert (Mail.IdentityGoa.provider_label (acc) == "Microsoft 365");
+    acc.email = "someone@hotmail.it";
+    assert (Mail.IdentityGoa.provider_label (acc) == "Outlook.com");
+    acc.kind = "imap";
+    acc.email = "someone@mail.example.org";
+    assert (Mail.IdentityGoa.provider_label (acc) == "mail.example.org");
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/goa/split-host", test_split_host);
     Test.add_func ("/goa/accounts", test_goa_accounts);
+    Test.add_func ("/goa/provider-label", test_provider_label);
     return Test.run ();
 }

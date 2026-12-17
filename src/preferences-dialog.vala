@@ -1328,8 +1328,56 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         return true;
     }
 
+    private Adw.ActionRow? leftover_row;
+
+    /* Mail Letter 1.x downloaded for accounts its engine no longer reads
+     * (Exchange): offered for deletion, never deleted behind the user. */
+    private void fill_leftover_row () {
+        if (this.leftover_row != null) {
+            this.cache_group.remove (this.leftover_row);
+            this.leftover_row = null;
+        }
+        var sources = CamelMigration.leftover_sources (this.store);
+        if (sources.length == 0)
+            return;
+        var bytes = CamelMigration.leftover_bytes (sources);
+        var row = new Adw.ActionRow () {
+            title = _("Mail left by Letter 1.x"),
+            subtitle = _("%s · from accounts Letter no longer reads, such as Exchange").printf (format_size (bytes)),
+        };
+        var button = new Gtk.Button.with_label (_("Delete")) {
+            valign = Gtk.Align.CENTER,
+            tooltip_text = _("Delete this old copy from the disk"),
+        };
+        button.add_css_class ("flat");
+        button.clicked.connect (() => confirm_delete_leftovers.begin (sources, bytes));
+        row.add_suffix (button);
+        add_prefs_row (this.cache_group, row);
+        this.leftover_row = row;
+    }
+
+    private async void confirm_delete_leftovers (GenericArray<string> sources, uint64 bytes) {
+        var dialog = new Adw.AlertDialog (
+            _("Delete Mail Left by Letter 1.x?"),
+            _("Letter 1.x downloaded this mail (%s) for accounts Letter no longer reads, such as Exchange. Messages on the server are not touched.").printf (format_size (bytes))
+        );
+        dialog.add_response ("cancel", _("Cancel"));
+        dialog.add_response ("delete", _("Delete"));
+        dialog.set_response_appearance ("delete", Adw.ResponseAppearance.DESTRUCTIVE);
+        dialog.default_response = "cancel";
+        dialog.close_response = "cancel";
+        if ((yield dialog.choose (this, null)) != "delete")
+            return;
+        CamelMigration.delete_leftovers (sources);
+        fill_leftover_row ();
+        add_toast (new Adw.Toast (_("Mail left by Letter 1.x deleted")) {
+            timeout = 4,
+        });
+    }
+
     private void fill_cache_accounts () {
         refresh_total_row ();
+        fill_leftover_row ();
         for (uint i = 0; i < this.cache_account_rows.length; i++)
             this.cache_group.remove (this.cache_account_rows[i]);
         this.cache_account_rows = new GenericArray<Adw.ActionRow> ();

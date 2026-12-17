@@ -66,6 +66,59 @@ namespace Mail.CamelMigration {
         return false;
     }
 
+    /** Every EDS source uid Letter 1.x left a Camel cache for. */
+    public GenericArray<string> cached_sources () {
+        var result = new GenericArray<string> ();
+        var root = Path.build_filename (Environment.get_user_cache_dir (), "letter", "mail");
+        try {
+            var listing = Dir.open (root, 0);
+            string? name;
+            while ((name = listing.read_name ()) != null) {
+                if (has_cache (name))
+                    result.add (name);
+            }
+        } catch (FileError e) {
+        }
+        return result;
+    }
+
+    /** Letter 1.x mail no account will reuse: Exchange, or accounts gone. */
+    public GenericArray<string> leftover_sources (AccountStore store) {
+        var reused = new GenericSet<string> (str_hash, str_equal);
+        for (uint i = 0; i < store.items.get_n_items (); i++) {
+            var account = store.items.get_item (i) as Account;
+            /* Switched, or about to be: its mail is reused. Exchange never is. */
+            if (account == null || account.goa_id == null || account.kind == AccountKind.EXCHANGE)
+                continue;
+            var uid = store.camel_mail_source (account.goa_id);
+            if (uid != null)
+                reused.add (uid);
+        }
+        var result = new GenericArray<string> ();
+        var all = cached_sources ();
+        for (uint i = 0; i < all.length; i++) {
+            if (!reused.contains (all[i]))
+                result.add (all[i]);
+        }
+        return result;
+    }
+
+    public uint64 leftover_bytes (GenericArray<string> sources) {
+        uint64 total = 0;
+        for (uint i = 0; i < sources.length; i++)
+            total += MailCache.directory_size (cache_dir (sources[i])) + MailCache.directory_size (data_dir (sources[i]));
+        return total;
+    }
+
+    public void delete_leftovers (GenericArray<string> sources) {
+        for (uint i = 0; i < sources.length; i++) {
+            delete_tree (cache_dir (sources[i]));
+            delete_tree (data_dir (sources[i]));
+        }
+        if (!any_cache ())
+            drop_pending_registry ();
+    }
+
     public Camel.StoreDB open_db (string camel_dir, Cancellable? cancellable) throws Error {
         return new Camel.StoreDB (Path.build_filename (camel_dir, "folders.db"), cancellable);
     }
