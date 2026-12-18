@@ -165,6 +165,11 @@
       <summary>Desktop notifications</summary>
       <description>Show a notification when new mail arrives, with actions to archive or delete it.</description>
     </key>
+    <key name="notifications-inbox-only" type="b">
+      <default>false</default>
+      <summary>Notify only for the main Inbox</summary>
+      <description>When enabled, new-mail notifications come only from each account's main Inbox, not from its subfolders or other folders.</description>
+    </key>
     <key name="notification-sound" type="s">
       <default>'message-new-instant'</default>
       <summary>Notification sound</summary>

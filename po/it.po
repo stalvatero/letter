@@ -5898,3 +5898,19 @@ msgstr "Il server in questo momento non risponde. Letter riprova alla prossima s
 
 msgid "Letter is designed for a modern email experience and works on any desktop environment.\n\nAccounts sign in through GNOME Online Accounts, which keeps passwords and tokens safe in the system keyring. Letter’s own engine then syncs mail, calendars and contacts, with solid sync and fast local search.\n\nOn KDE, Cinnamon, Xfce and other desktops, Letter asks you to install Online Accounts the first time you add an account. It is a small set of light libraries: it changes neither the look nor the behaviour of your desktop."
 msgstr "Letter è pensato per un’esperienza di posta moderna e funziona su qualsiasi ambiente desktop.\n\nGli account accedono tramite Account online di GNOME, che custodisce password e token nel portachiavi del sistema. Il motore di Letter sincronizza poi posta, calendari e contatti, con una sincronizzazione solida e una ricerca locale veloce.\n\nSu KDE, Cinnamon, Xfce e altri desktop, la prima volta che aggiungi un account Letter ti chiede di installare Account online. Sono poche librerie leggere: non cambiano né l’aspetto né il funzionamento del tuo desktop."
+
+#: src/preferences-dialog.vala
+msgid "Mail notifications"
+msgstr "Notifiche e-mail"
+
+#: src/preferences-dialog.vala
+msgid "Notify only for the main Inbox"
+msgstr "Notifica solo casella principale"
+
+#: src/preferences-dialog.vala
+msgid ""
+"Turn on to get notifications only from the main Inbox, leaving out any "
+"subfolders."
+msgstr ""
+"Attiva per ricevere notifiche solo dalla casella principale Posta in arrivo, "
+"escludendo eventuali sottocartelle."

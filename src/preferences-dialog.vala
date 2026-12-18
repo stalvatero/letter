@@ -234,19 +234,34 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         add_prefs_row (reading, conversation_row);
 
         var notifications = new Adw.PreferencesGroup () {
-            title = _("Notifications"),
+            title = _("Mail notifications"),
         };
         var notify_row = new Adw.SwitchRow () {
             title = _("Notifications"),
             subtitle = _("Desktop alerts for new mail."),
             active = this.settings.get_boolean ("notifications"),
         };
+        Adw.SwitchRow? inbox_only_row = null;
         notify_row.notify["active"].connect (() => {
             this.settings.set_boolean ("notifications", notify_row.active);
-            this.sound_row.sensitive = notify_row.active;
-            this.aggregate_sound_row.sensitive = notify_row.active;
+            if (inbox_only_row != null)
+                inbox_only_row.visible = notify_row.active;
+            this.sound_row.visible = notify_row.active;
+            this.aggregate_sound_row.visible = notify_row.active;
         });
         add_prefs_row (notifications, notify_row);
+
+        inbox_only_row = new Adw.SwitchRow () {
+            title = _("Notify only for the main Inbox"),
+            subtitle = _("Turn on to get notifications only from the main Inbox, leaving out any subfolders."),
+            subtitle_lines = 4,
+            active = this.settings.get_boolean ("notifications-inbox-only"),
+            visible = notify_row.active,
+        };
+        inbox_only_row.notify["active"].connect (() => {
+            this.settings.set_boolean ("notifications-inbox-only", inbox_only_row.active);
+        });
+        add_prefs_row (notifications, inbox_only_row);
 
         this.sound_row = new SoundRow (
             this.settings,
@@ -255,7 +270,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             { _("Default"), _("Message"), _("Complete"), _("Bell") },
             _("Played with new-mail alerts.")
         ) {
-            sensitive = notify_row.active,
+            visible = notify_row.active,
         };
         add_prefs_row (notifications, this.sound_row);
 
@@ -264,7 +279,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             subtitle = _("On: one sound for all new mail in a check cycle. Off: a sound for every new message."),
             subtitle_lines = 4,
             active = this.settings.get_boolean ("notification-sound-aggregate"),
-            sensitive = notify_row.active,
+            visible = notify_row.active,
         };
         this.aggregate_sound_row.notify["active"].connect (() => {
             this.settings.set_boolean ("notification-sound-aggregate", this.aggregate_sound_row.active);

@@ -116,6 +116,10 @@ public partial class Mail.Window {
             return;
         if (!folder.watch_new_mail && folder.kind != FolderKind.INBOX)
             return;
+        /* Server rules that file mail into subfolders would otherwise flood
+         * the desktop: the user can ask for the main Inbox only. */
+        if (folder.kind != FolderKind.INBOX && this.settings.get_boolean ("notifications-inbox-only"))
+            return;
 
         var fresh = new GenericArray<Message> ();
         for (uint i = 0; i < messages.length; i++) {
