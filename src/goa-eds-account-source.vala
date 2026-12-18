@@ -59,8 +59,10 @@ public class Mail.GoaEdsAccountSource : Object, AccountSource {
             try {
                 this._registry = yield new E.SourceRegistry (null);
             } catch (Error e) {
-                warning ("Could not connect to Evolution Data Server: %s", e.message);
-                this._error_message = e.message;
+                /* Expected outside GNOME: Letter's engine does not need it
+                 * (it only reads Letter 1.x mail settings and system
+                 * calendars and address books from it). Not an error. */
+                message ("Evolution Data Server not available (%s): calendars and address books of other apps are not read", e.message);
             }
 
             try {
