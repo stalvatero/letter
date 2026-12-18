@@ -119,8 +119,43 @@ namespace Mail.CamelMigration {
             drop_pending_registry ();
     }
 
-    public Camel.StoreDB open_db (string camel_dir, Cancellable? cancellable) throws Error {
-        return new Camel.StoreDB (Path.build_filename (camel_dir, "folders.db"), cancellable);
+    /**
+     * Camel's summary database (folders.db), read with SQLite itself: the
+     * host's libcamel may predate the 3.58 layout Letter 1.x wrote.
+     * 3.58+: folders(folder_name, bdata, folder_id) and messages_<folder_id>;
+     * older: one message table per folder, named after it.
+     */
+    public class SummaryDb {
+        internal Sqlite.Database db;
+        internal bool has_folder_ids;
+
+        internal string? message_table (string folder_name, out string? bdata) {
+            bdata = null;
+            Sqlite.Statement stmt;
+            var sql = this.has_folder_ids
+                ? "SELECT bdata, folder_id FROM folders WHERE folder_name = ?1 COLLATE NOCASE"
+                : "SELECT bdata FROM folders WHERE folder_name = ?1 COLLATE NOCASE";
+            if (this.db.prepare_v2 (sql, -1, out stmt) != Sqlite.OK)
+                return null;
+            stmt.bind_text (1, folder_name);
+            if (stmt.step () != Sqlite.ROW)
+                return null;
+            bdata = stmt.column_text (0);
+            if (!this.has_folder_ids)
+                return folder_name;
+            var id = stmt.column_int64 (1);
+            return id > 0 ? "messages_%lld".printf (id) : null;
+        }
+    }
+
+    public SummaryDb open_db (string camel_dir, Cancellable? cancellable) throws Error {
+        var path = Path.build_filename (camel_dir, "folders.db");
+        var result = new SummaryDb ();
+        if (Sqlite.Database.open_v2 (path, out result.db, Sqlite.OPEN_READONLY) != Sqlite.OK)
+            throw new IOError.FAILED ("Camel summary %s: %s", path, result.db != null ? result.db.errmsg () : "");
+        Sqlite.Statement stmt;
+        result.has_folder_ids = result.db.prepare_v2 ("SELECT folder_id FROM folders LIMIT 1", -1, out stmt) == Sqlite.OK;
+        return result;
     }
 
     /** Camel's folder path for a decoded IMAP mailbox: the delimiter becomes "/". */
@@ -174,30 +209,32 @@ namespace Mail.CamelMigration {
     }
 
     /** UIDVALIDITY Camel saw: second number of the IMAPX summary bdata. */
-    public uint64 imap_validity (Camel.StoreDB db, string folder_name) {
-        Camel.StoreDBFolderRecord record;
-        try {
-            if (!db.read_folder (folder_name, out record))
-                return 0;
-        } catch (Error e) {
-            return 0;
-        }
-        var bdata = record.bdata != null ? record.bdata.dup () : "";
-        record.clear ();
-        var parts = bdata.strip ().split (" ");
+    public uint64 imap_validity (SummaryDb db, string folder_name) {
+        string? bdata;
+        db.message_table (folder_name, out bdata);
+        var parts = (bdata ?? "").strip ().split (" ");
         uint64 value = 0;
         if (parts.length >= 2)
             uint64.try_parse (parts[1], out value);
         return value;
     }
 
-    public HashTable<string, uint32> uids_with_flags (Camel.StoreDB db, string folder_name) {
+    public HashTable<string, uint32> uids_with_flags (SummaryDb db, string folder_name) {
         var result = new HashTable<string, uint32> (str_hash, str_equal);
-        try {
-            var table = db.dup_uids_with_flags (folder_name);
-            table.foreach ((uid, flags) => result.set (uid, flags));
-        } catch (Error e) {
-            debug ("Camel uids %s: %s", folder_name, e.message);
+        string? bdata;
+        var table = db.message_table (folder_name, out bdata);
+        if (table == null)
+            return result;
+        Sqlite.Statement stmt;
+        var sql = "SELECT uid, flags FROM \"%s\"".printf (table.replace ("\"", "\"\""));
+        if (db.db.prepare_v2 (sql, -1, out stmt) != Sqlite.OK) {
+            debug ("Camel uids %s: %s", folder_name, db.db.errmsg ());
+            return result;
+        }
+        while (stmt.step () == Sqlite.ROW) {
+            var uid = stmt.column_text (0);
+            if (uid != null)
+                result.set (uid, (uint32) stmt.column_int64 (1));
         }
         return result;
     }

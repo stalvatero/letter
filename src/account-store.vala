@@ -115,10 +115,15 @@ public class Mail.AccountStore : Object {
         }
     }
 
+    /* Some account Letter uses: for mail, or a Letter account used only
+     * for calendars or contacts (the main window opens for it too). */
     public bool has_mail_accounts () {
         for (uint i = 0; i < this.items.get_n_items (); i++) {
             var account = this.items.get_item (i) as Account;
-            if (account == null || !account.has_mail)
+            if (account == null)
+                continue;
+            if (!account.has_mail
+                && !(account.is_letter_identity && (account.has_calendar || account.has_contacts)))
                 continue;
             if (account.kind == AccountKind.LOCAL)
                 continue;
@@ -207,6 +212,17 @@ public class Mail.AccountStore : Object {
             var enrichment = source.enrichment_accounts ();
             for (uint j = 0; j < enrichment.length; j++)
                 merge_into_existing (enrichment[j]);
+        }
+
+        /* Letter's engine accounts: what the user chose in Letter, within
+         * what Online Accounts has turned on. */
+        for (uint i = 0; i < this.items.get_n_items (); i++) {
+            var account = (Account) this.items.get_item (i);
+            if (!account.is_letter_identity)
+                continue;
+            account.has_mail = account.use_mail && !account.goa_mail_off;
+            account.has_calendar = account.offers_calendar && account.use_calendar;
+            account.has_contacts = account.offers_contacts && account.use_contacts;
         }
 
         /* Online Accounts entries the user removed from Letter: no mail row
@@ -298,6 +314,19 @@ public class Mail.AccountStore : Object {
         /* Keep Letter Identity as the mail engine when the same address
          * exists in GOA — RoutingMailBackend keys off letter-imap / letter-graph. */
         var identity = into.is_letter_identity || from.is_letter_identity;
+
+        if (from.is_letter_identity) {
+            into.use_mail = from.use_mail;
+            into.use_calendar = from.use_calendar;
+            into.use_contacts = from.use_contacts;
+            into.can_calendar = from.can_calendar;
+            into.can_contacts = from.can_contacts;
+        }
+        if (from.provider_icon != null) {
+            into.goa_mail_off = from.goa_mail_off;
+            into.goa_calendar_off = from.goa_calendar_off;
+            into.goa_contacts_off = from.goa_contacts_off;
+        }
 
         if (from.provider_icon != null) {
             into.has_mail = from.has_mail || into.has_mail;

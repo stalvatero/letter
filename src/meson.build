@@ -60,6 +60,7 @@ mail_sources = files(
   'identity-reconsent.vala',
   'identity-imap-dialog.vala',
   'identity-edit-dialog.vala',
+  'account-services.vala',
   'identity-mail-verify.vala',
   'letter-identity-account-source.vala',
   'header-list-policy.vala',

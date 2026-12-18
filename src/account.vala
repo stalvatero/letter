@@ -67,6 +67,13 @@ public enum Mail.AccountKind {
     }
 }
 
+/* What a Letter account can be used for. */
+public enum Mail.AccountService {
+    MAIL,
+    CALENDAR,
+    CONTACTS,
+}
+
 public class Mail.Account : Object {
     public string uid { get; set; }
     public string display_name { get; set; }
@@ -80,6 +87,29 @@ public class Mail.Account : Object {
     public string? source_uid { get; set; }
     public string? provider_icon { get; set; }
     public bool enabled { get; set; default = true; }
+    /* Letter Identity accounts: what the user chose to use in Letter
+     * (mail also off when the account is disabled)… */
+    public bool use_mail { get; set; default = true; }
+    public bool use_calendar { get; set; default = true; }
+    public bool use_contacts { get; set; default = true; }
+    /* …what Letter's engine can sync for the provider… */
+    public bool can_calendar { get; set; }
+    public bool can_contacts { get; set; }
+    /* …and what is turned off in Online Accounts. The has_* flags are what
+     * all three allow (AccountStore). */
+    public bool goa_mail_off { get; set; }
+    public bool goa_calendar_off { get; set; }
+    public bool goa_contacts_off { get; set; }
+
+    /* What Letter can offer for this account: mail always, calendars and
+     * contacts where the engine syncs them and Online Accounts allows. */
+    public bool offers_calendar {
+        get { return this.can_calendar && !this.goa_calendar_off; }
+    }
+
+    public bool offers_contacts {
+        get { return this.can_contacts && !this.goa_contacts_off; }
+    }
 
     /* Stable id for settings (signatures, rail order). Prefer GOA, then EDS. */
     public string stable_id {

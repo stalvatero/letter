@@ -56,7 +56,14 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
     public IdentityImapDialog () {
         Object (title: _("Add Mail Account"), content_width: 460, content_height: 560);
         build_ui ();
-        this.closed.connect (() => this.google_cancel.cancel ());
+        /* While it is open, accounts it adds wait for the user's choice of
+         * what to use them for; when it closes, any left are linked. */
+        IdentityGoa.choosing++;
+        this.closed.connect (() => {
+            this.google_cancel.cancel ();
+            IdentityGoa.choosing--;
+            (GLib.Application.get_default () as Application)?.relink_goa_accounts ();
+        });
     }
 
     private void build_ui () {
@@ -790,9 +797,50 @@ public class Mail.IdentityImapDialog : Adw.Dialog {
         add_google_group (group);
     }
 
+    /* Google and Microsoft: first ask what to use the account for. */
     private void use_goa_account (IdentityGoa.GoogleAccount found) {
+        if (!found.offers_calendar_contacts ()) {
+            link_goa_account (found, true, true, true);
+            return;
+        }
+        if (this.nav.find_page ("services") != null)
+            return;
+        this.nav.push (build_services_page (found));
+    }
+
+    private Adw.NavigationPage build_services_page (IdentityGoa.GoogleAccount found) {
+        var header = new Adw.HeaderBar ();
+        var group = new AccountServicesGroup (true, true, true, true,
+            found.mail_off, found.calendar_off, found.contacts_off);
+        group.title = found.email;
+        group.description = _("Letter syncs only what is turned on. You can change it later in Preferences, under Accounts.");
+        var done = new Gtk.Button.with_label (_("Add")) {
+            valign = Gtk.Align.CENTER,
+        };
+        done.add_css_class ("suggested-action");
+        done.clicked.connect (() => {
+            done.sensitive = false;
+            link_goa_account (found, group.mail_on, group.calendar_on, group.contacts_on);
+        });
+        header.pack_end (done);
+        var page = new Adw.PreferencesPage ();
+        page.add (group);
+        var toolbar = new Adw.ToolbarView () {
+            content = page,
+        };
+        toolbar.add_top_bar (header);
+        return new Adw.NavigationPage (toolbar, _("Use This Account For")) {
+            tag = "services",
+        };
+    }
+
+    /* What Online Accounts has off was not the user's choice here: it
+     * stays wanted, and comes on in Letter when turned on there. */
+    private void link_goa_account (IdentityGoa.GoogleAccount found, bool mail, bool calendar, bool contacts) {
         try {
             var acc = IdentityGoa.link_account (found);
+            IdentityCatalog.set_services (acc.id, mail || found.mail_off,
+                calendar || found.calendar_off, contacts || found.contacts_off);
             account_added (acc.id);
             close ();
         } catch (Error e) {

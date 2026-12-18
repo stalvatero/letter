@@ -342,6 +342,12 @@ public class Mail.Application : Adw.Application {
         this.goa_watch.account_changed.connect (() => goa_accounts_changed ());
     }
 
+    /** An add dialog closed: link what it left in Online Accounts. */
+    public void relink_goa_accounts () {
+        if (this.accounts.using_goa)
+            goa_accounts_changed ();
+    }
+
     private void goa_accounts_changed () {
         if (this.goa_watch_source != 0)
             Source.remove (this.goa_watch_source);
@@ -426,7 +432,9 @@ public class Mail.Application : Adw.Application {
             var removed = IdentityGoa.removed_from_letter (found[i].goa_id);
             message ("GOA engine switch: %s account %s — %s", found[i].provider_type, found[i].goa_id,
                 known ? "already on Letter’s engine" : removed ? "removed from Letter" : "to switch");
-            if (!known && !removed)
+            /* Letter's add dialog links the accounts it adds itself, with
+             * what the user chose to use them for. */
+            if (!known && !removed && IdentityGoa.choosing == 0)
                 pending.add (found[i]);
         }
         if (pending.length == 0)
@@ -664,6 +672,108 @@ public class Mail.Application : Adw.Application {
     }
 
     /** After Preferences removes an Identity account (may open SetupWindow). */
+    /**
+     * Turn a Letter account's mail, calendars or contacts on or off. Off
+     * asks first, then deletes Letter's copy on this computer (the server
+     * keeps everything); on syncs it again from the server.
+     *
+     * @return whether the change was made
+     */
+    public async bool set_account_service (string account_id, AccountService service, bool on,
+                                          Gtk.Widget? parent) {
+        IdentityCatalog catalog;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            warning ("Account services: %s", e.message);
+            return false;
+        }
+        IdentityAccount? acc = null;
+        for (uint i = 0; i < catalog.accounts.length; i++) {
+            if (catalog.accounts[i].id == account_id)
+                acc = catalog.accounts[i];
+        }
+        if (acc == null)
+            return false;
+
+        if (!on) {
+            var name = acc.display_name ?? acc.email ?? "";
+            string title, body;
+            switch (service) {
+            case AccountService.MAIL:
+                title = _("Turn Off Mail?");
+                body = _("Letter stops syncing the mail of “%s” and deletes its copy on this computer (%s). The mail stays on the server.")
+                    .printf (name, format_size (IdentityCatalog.local_library_bytes (account_id)));
+                break;
+            case AccountService.CALENDAR:
+                title = _("Turn Off Calendars?");
+                body = _("Letter stops syncing the calendars of “%s” and deletes its copy of them on this computer. They stay on the server; changes not sent yet are lost.").printf (name);
+                break;
+            default:
+                title = _("Turn Off Contacts?");
+                body = _("Letter stops syncing the contacts of “%s” and deletes its copy of them on this computer. They stay on the server; changes not sent yet are lost.").printf (name);
+                break;
+            }
+            var dialog = new Adw.AlertDialog (title, body);
+            dialog.add_response ("cancel", _("Cancel"));
+            dialog.add_response ("off", _("Turn Off"));
+            dialog.set_response_appearance ("off", Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.default_response = "cancel";
+            dialog.close_response = "cancel";
+            if ((yield dialog.choose (parent, null)) != "off")
+                return false;
+            /* Moves and flags still on their way go out first. */
+            if (service == AccountService.MAIL) {
+                var window = main_window ();
+                if (window != null && !(yield window.flush_before_engine_switch ())) {
+                    var wait = new Adw.AlertDialog (_("Mail Not Turned Off"),
+                        _("Some changes to this mail have not reached the server yet. Try again when Letter is online."));
+                    wait.add_response ("ok", _("OK"));
+                    wait.present (parent);
+                    return false;
+                }
+            }
+        }
+
+        switch (service) {
+        case AccountService.MAIL:
+            acc.use_mail = on;
+            break;
+        case AccountService.CALENDAR:
+            acc.use_calendar = on;
+            break;
+        default:
+            acc.use_contacts = on;
+            break;
+        }
+        try {
+            catalog.save ();
+        } catch (Error e) {
+            warning ("Account services: %s", e.message);
+            return false;
+        }
+
+        if (service == AccountService.MAIL) {
+            foreach (var w in get_windows ())
+                (w as Window)?.release_mail_backend ();
+            if (!on)
+                IdentityCatalog.wipe_local_library_files (account_id);
+        }
+        this.accounts.reload_identity ();
+        foreach (var w in get_windows ()) {
+            var mail = w as Window;
+            if (mail == null)
+                continue;
+            mail.on_accounts_changed_public ();
+            if (!on)
+                mail.forget_account_service (account_id, service);
+        }
+        message ("Account %s: %s %s in Letter", account_id,
+            service == AccountService.MAIL ? "mail" : service == AccountService.CALENDAR ? "calendars" : "contacts",
+            on ? "on" : "off");
+        return true;
+    }
+
     public void on_identity_account_removed () {
         show_window_for_accounts ();
     }

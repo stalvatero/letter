@@ -5847,3 +5847,51 @@ msgstr "Posta lasciata da Letter 1.x eliminata"
 
 msgid "Aligning the local cache with the server. Mail appears in a few minutes…"
 msgstr "Allineamento della cache locale con il server. La posta compare fra qualche minuto…"
+
+msgid "Use This Account For"
+msgstr "Usa questo account per"
+
+msgid "Letter syncs only what is turned on here. To stop using the account altogether, remove it."
+msgstr "Letter sincronizza solo ciò che è attivo qui. Per smettere del tutto di usare l’account, rimuovilo."
+
+msgid "Mail"
+msgstr "Posta"
+
+msgid "Turned off in Online Accounts"
+msgstr "Disattivato in Account online"
+
+msgid "Turn Off Mail?"
+msgstr "Disattivare la posta?"
+
+msgid "Letter stops syncing the mail of “%s” and deletes its copy on this computer (%s). The mail stays on the server."
+msgstr "Letter smette di sincronizzare la posta di «%s» ed elimina la copia su questo computer (%s). La posta resta sul server."
+
+msgid "Turn Off Calendars?"
+msgstr "Disattivare i calendari?"
+
+msgid "Letter stops syncing the calendars of “%s” and deletes its copy of them on this computer. They stay on the server; changes not sent yet are lost."
+msgstr "Letter smette di sincronizzare i calendari di «%s» ed elimina la copia su questo computer. I calendari restano sul server; le modifiche non ancora inviate vanno perse."
+
+msgid "Turn Off Contacts?"
+msgstr "Disattivare i contatti?"
+
+msgid "Letter stops syncing the contacts of “%s” and deletes its copy of them on this computer. They stay on the server; changes not sent yet are lost."
+msgstr "Letter smette di sincronizzare i contatti di «%s» ed elimina la copia su questo computer. I contatti restano sul server; le modifiche non ancora inviate vanno perse."
+
+msgid "Turn Off"
+msgstr "Disattiva"
+
+msgid "Mail Not Turned Off"
+msgstr "Posta non disattivata"
+
+msgid "Some changes to this mail have not reached the server yet. Try again when Letter is online."
+msgstr "Alcune modifiche a questa posta non sono ancora arrivate al server. Riprova quando Letter è online."
+
+msgid "Letter syncs only what is turned on. You can change it later in Preferences, under Accounts."
+msgstr "Letter sincronizza solo ciò che è attivo. Puoi cambiarlo in seguito in Preferenze, nella sezione Account."
+
+msgid "Change what Letter uses the account for, its label, sender name, or connection"
+msgstr "Cambia per cosa Letter usa l’account, l’etichetta, il nome del mittente o la connessione"
+
+msgid "The server is not answering right now. Letter tries again at the next sync."
+msgstr "Il server in questo momento non risponde. Letter riprova alla prossima sincronizzazione."

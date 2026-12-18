@@ -133,7 +133,7 @@ public partial class Mail.Window {
             if (this.selected_folder != null)
                 present_folder_sync_failure (account, this.selected_folder, e.message);
             else
-                show_toast (_("Could not refresh folders: %s").printf (e.message));
+                show_toast (_("Could not refresh folders: %s").printf (Utils.readable_sync_error (e.message)));
             return false;
         }
         if (!is_current_account (account) || cancellable.is_cancelled () || folders.length == 0)

@@ -86,45 +86,49 @@ void test_has_cache () {
     assert (!Mail.CamelMigration.has_cache ("no-such-account-example"));
 }
 
+void sql (Sqlite.Database db, string statement) {
+    string err;
+    if (db.exec (statement, null, out err) != Sqlite.OK)
+        error ("%s: %s", statement, err);
+}
+
+/* Camel 3.58 layout (folders.folder_id + messages_<id>) and the older one
+ * (one table per folder name). */
 void test_store_db () {
-    var root = scratch ();
-    try {
-        var db = Mail.CamelMigration.open_db (root, null);
-        var folder = Camel.StoreDBFolderRecord () {
-            folder_name = "INBOX",
-            version = 1,
-            bdata = "4 1700000123 42 0",
-        };
-        db.write_folder ("INBOX", folder);
-        string[] uids = { "7", "8", "9" };
-        uint32[] flags = {
+    foreach (var modern in new bool[] { true, false }) {
+        var root = scratch ();
+        Sqlite.Database raw;
+        assert (Sqlite.Database.open (Path.build_filename (root, "folders.db"), out raw) == Sqlite.OK);
+        if (modern) {
+            sql (raw, "CREATE TABLE folders (folder_name TEXT PRIMARY KEY, version REAL, flags INTEGER, bdata TEXT, folder_id INTEGER)");
+            sql (raw, "INSERT INTO folders VALUES ('INBOX', 1, 0, '4 1700000123 42 0', 3)");
+            sql (raw, "CREATE TABLE messages_3 (uid TEXT, flags INTEGER, PRIMARY KEY (uid))");
+        } else {
+            sql (raw, "CREATE TABLE folders (folder_name TEXT PRIMARY KEY, version REAL, flags INTEGER, bdata TEXT)");
+            sql (raw, "INSERT INTO folders VALUES ('INBOX', 1, 0, '4 1700000123 42 0')");
+            sql (raw, "CREATE TABLE 'INBOX' (uid TEXT, flags INTEGER, PRIMARY KEY (uid))");
+        }
+        var table = modern ? "messages_3" : "'INBOX'";
+        sql (raw, "INSERT INTO %s VALUES ('7', %u), ('8', %u), ('9', %u)".printf (table,
             Mail.CamelMigration.FLAG_SEEN,
             Mail.CamelMigration.FLAG_DELETED,
-            Mail.CamelMigration.FLAG_FLAGGED | Mail.CamelMigration.FLAG_FOLDER_FLAGGED,
-        };
-        for (int i = 0; i < uids.length; i++) {
-            var record = Camel.StoreDBMessageRecord () {
-                folder_id = db.get_folder_id ("INBOX"),
-                uid = uids[i],
-                flags = flags[i],
-                subject = "", from = "a@example.com", to = "b@example.com", cc = "",
-                mlist = "", part = "", labels = "", usertags = "", cinfo = "",
-                bdata = "", userheaders = "", preview = "",
-            };
-            db.write_message ("INBOX", record);
+            Mail.CamelMigration.FLAG_FLAGGED | Mail.CamelMigration.FLAG_FOLDER_FLAGGED));
+        raw = null;
+        try {
+            var db = Mail.CamelMigration.open_db (root, null);
+            assert (Mail.CamelMigration.imap_validity (db, "INBOX") == 1700000123);
+            assert (Mail.CamelMigration.imap_validity (db, "inbox") == 1700000123);
+            assert (Mail.CamelMigration.imap_validity (db, "Missing") == 0);
+            var read = Mail.CamelMigration.uids_with_flags (db, "INBOX");
+            assert (read.size () == 3);
+            assert ((read.get ("8") & Mail.CamelMigration.FLAG_DELETED) != 0);
+            assert ((read.get ("9") & Mail.CamelMigration.FLAG_FOLDER_FLAGGED) != 0);
+            assert (Mail.CamelMigration.uids_with_flags (db, "Missing").size () == 0);
+        } catch (Error e) {
+            error (e.message);
         }
-        db = null;
-        db = Mail.CamelMigration.open_db (root, null);
-        assert (Mail.CamelMigration.imap_validity (db, "INBOX") == 1700000123);
-        assert (Mail.CamelMigration.imap_validity (db, "Missing") == 0);
-        var read = Mail.CamelMigration.uids_with_flags (db, "INBOX");
-        assert (read.size () == 3);
-        assert ((read.get ("8") & Mail.CamelMigration.FLAG_DELETED) != 0);
-        assert ((read.get ("9") & Mail.CamelMigration.FLAG_FOLDER_FLAGGED) != 0);
-    } catch (Error e) {
-        error (e.message);
+        wipe (root);
     }
-    wipe (root);
 }
 
 void test_pending_transfers () {

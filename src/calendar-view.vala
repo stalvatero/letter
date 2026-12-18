@@ -351,7 +351,11 @@ public class Mail.CalendarView : Adw.Bin {
             hexpand = true,
         };
         this.mini.add_css_class ("calendar-mini");
+#if HAVE_GTK_CALENDAR_SET_DATE
         this.mini.set_date (this.shown_day);
+#else
+        this.mini.select_day (this.shown_day);
+#endif
         this.mini.day_selected.connect (() => {
             if (this.syncing_mini)
                 return;
@@ -530,7 +534,7 @@ public class Mail.CalendarView : Adw.Bin {
         this.accounts = new GenericArray<Account> ();
         for (uint i = 0; i < next.length; i++) {
             var account = next[i];
-            if (!account.enabled)
+            if (!account.enabled || !account.has_calendar)
                 continue;
             if (account.backend_name == "letter-graph" || google_calendar_account (account))
                 this.accounts.add (account);
@@ -545,6 +549,38 @@ public class Mail.CalendarView : Adw.Bin {
         sync_mini ();
         rebuild_timeline ();
         refresh_system.begin ();
+    }
+
+    /**
+     * Calendars turned off for this account in Letter: its events and
+     * calendars leave Letter's copy, with the changes still waiting for its
+     * server. Call after set_accounts no longer lists it.
+     */
+    public void forget_account (string account_id) {
+        if (!this.opened)
+            load_remote_cache ();
+        var calendars = new GenericArray<RemoteCalendar> ();
+        for (uint i = 0; i < this.remote_calendars.length; i++) {
+            if (this.remote_calendars[i].account_id != account_id)
+                calendars.add (this.remote_calendars[i]);
+        }
+        var events = new GenericArray<EventItem> ();
+        for (uint i = 0; i < this.remote_events.length; i++) {
+            string acc, calendar_id;
+            if (split_remote_key (this.remote_events[i].calendar_key, out acc, out calendar_id) && acc == account_id)
+                continue;
+            events.add (this.remote_events[i]);
+        }
+        this.remote_calendars = calendars;
+        this.remote_events = events;
+        /* Read every month again if the calendars come back. */
+        this.covered_months.remove_all ();
+        save_remote_cache ();
+        journal ().drop_account (account_id);
+        if (this.opened) {
+            rebuild_sidebar ();
+            rebuild_timeline ();
+        }
     }
 
     private void prepare_store () {
@@ -677,7 +713,11 @@ public class Mail.CalendarView : Adw.Bin {
 
     private void sync_mini () {
         this.syncing_mini = true;
+#if HAVE_GTK_CALENDAR_SET_DATE
         this.mini.set_date (this.shown_day);
+#else
+        this.mini.select_day (this.shown_day);
+#endif
         this.syncing_mini = false;
     }
 
@@ -2553,7 +2593,11 @@ public class Mail.CalendarView : Adw.Bin {
         if (event == null)
             return false;
         this.shown_day = start_of_day (event.start);
+#if HAVE_GTK_CALENDAR_SET_DATE
         this.mini.set_date (this.shown_day);
+#else
+        this.mini.select_day (this.shown_day);
+#endif
         rebuild_timeline ();
         cover_shown_day ();
         var dialog = new EventEditor (event, this, null);
@@ -3070,7 +3114,11 @@ public class Mail.CalendarView : Adw.Bin {
             return;
         }
         this.shown_day = start_of_day (event.start);
+#if HAVE_GTK_CALENDAR_SET_DATE
         this.mini.set_date (this.shown_day);
+#else
+        this.mini.select_day (this.shown_day);
+#endif
         rebuild_timeline ();
         cover_shown_day ();
         open_editor (event);

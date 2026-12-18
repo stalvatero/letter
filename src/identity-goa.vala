@@ -21,6 +21,31 @@ public class Mail.IdentityGoa : Object {
         public string display_name { get; set; }
         /* GOA provider type: "google", "ms_graph" (Microsoft 365) or "imap_smtp". */
         public string provider_type { get; set; default = "google"; }
+        /* Turned off in Online Accounts: Letter does not offer them either. */
+        public bool mail_off { get; set; }
+        public bool calendar_off { get; set; }
+        public bool contacts_off { get; set; }
+
+        /* Calendars and contacts Letter's engine can sync for this provider. */
+        public bool offers_calendar_contacts () {
+            return this.provider_type == "google" || this.provider_type == "ms_graph";
+        }
+    }
+
+    /**
+     * Letter's add dialog is asking what to use an account for: the account
+     * watch leaves new Online Accounts entries alone meanwhile, the dialog
+     * links the one it added with the user's choice.
+     */
+    public static int choosing;
+
+    /* Something of the account Letter can use is turned on in Online
+     * Accounts: mail, or for Google and Microsoft calendars or contacts. */
+    private static bool offers_letter_service (Goa.Account account) {
+        var type = account.provider_type ?? "";
+        if (type == "google" || type == "ms_graph")
+            return !account.mail_disabled || !account.calendar_disabled || !account.contacts_disabled;
+        return !account.mail_disabled;
     }
 
     /** The host GOA daemon is running or can be started. */
@@ -59,8 +84,12 @@ public class Mail.IdentityGoa : Object {
     /**
      * Ask the session bus to rescan its service files, so a daemon installed
      * a moment ago becomes activatable without logging out. Best effort.
+     * In the Flatpak the bus proxy refuses the call (and logs "Unknown bus
+     * method ReloadConfig"); the host bus rescans its service files itself.
      */
     public static void reload_bus_services () {
+        if (Utils.running_in_flatpak ())
+            return;
         try {
             var conn = Bus.get_sync (BusType.SESSION, null);
             conn.call_sync (
@@ -80,9 +109,10 @@ public class Mail.IdentityGoa : Object {
     }
 
     /**
-     * Mail accounts in GOA (mail turned on) that Letter's engine can run:
-     * Google and Microsoft 365 by token, IMAP/SMTP by password. Exchange
-     * (EWS) is listed apart: Letter's engine has no EWS.
+     * Accounts in GOA that Letter's engine can run, with something Letter
+     * uses turned on there: Google and Microsoft 365 by token (mail,
+     * calendars, contacts), IMAP/SMTP by password (mail). Exchange (EWS) is
+     * listed apart: Letter's engine has no EWS.
      */
     public static async GenericArray<GoogleAccount> list_mail_accounts (Cancellable? cancellable = null,
                                                                        string[]? only = null) {
@@ -94,15 +124,16 @@ public class Mail.IdentityGoa : Object {
             var client = yield new Goa.Client (cancellable);
             foreach (var object in client.get_accounts ()) {
                 var account = object.get_account ();
-                if (account == null || account.mail_disabled)
+                if (account == null || !offers_letter_service (account))
                     continue;
                 var type = account.provider_type ?? "";
                 if (!(type in providers))
                     continue;
                 var mail = object.get_mail ();
-                /* Microsoft 365 may publish no Mail interface: the account
-                 * identity is the address. */
-                if (mail == null && type != "ms_graph")
+                /* Microsoft 365 may publish no Mail interface, and Google
+                 * none with its mail off: the account identity is the
+                 * address. */
+                if (mail == null && type == "imap_smtp")
                     continue;
                 var email = mail != null && mail.email_address != null ? mail.email_address : account.identity;
                 if (email == null || email.index_of_char ('@') <= 0)
@@ -117,6 +148,9 @@ public class Mail.IdentityGoa : Object {
                     email = email,
                     display_name = name,
                     provider_type = type,
+                    mail_off = account.mail_disabled,
+                    calendar_off = account.calendar_disabled,
+                    contacts_off = account.contacts_disabled,
                 });
             }
         } catch (Error e) {
@@ -126,8 +160,8 @@ public class Mail.IdentityGoa : Object {
     }
 
     /**
-     * Of these Online Accounts ids, the ones the user removed there or whose
-     * mail they turned off. Null when Online Accounts cannot be asked: then
+     * Of these Online Accounts ids, the ones the user removed there or where
+     * they turned off everything Letter uses. Null when Online Accounts cannot be asked: then
      * nothing must be taken for gone.
      */
     public static async GenericArray<string>? gone_accounts (GenericArray<string> goa_ids) {
@@ -139,7 +173,7 @@ public class Mail.IdentityGoa : Object {
             foreach (var object in client.get_accounts ()) {
                 var account = object.get_account ();
                 if (account != null && account.id != null)
-                    present.set (account.id, !account.mail_disabled);
+                    present.set (account.id, offers_letter_service (account));
             }
         } catch (Error e) {
             debug ("GOA accounts: %s", e.message);

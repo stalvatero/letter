@@ -36,6 +36,7 @@ gtk_dep = dependency('gtk4', version: '>= 4.16')
 adw_dep = dependency('libadwaita-1', version: '>= 1.8')
 gdk_pixbuf_dep = dependency('gdk-pixbuf-2.0', version: '>= 2.42')
 camel_dep = dependency('camel-1.2', version: '>= 3.50')
+sqlite_dep = dependency('sqlite3')
 eds_dep = dependency('libedataserver-1.2', version: '>= 3.50')
 edsui_dep = dependency('libedataserverui4-1.0', version: '>= 3.50')
 ebook_dep = dependency('libebook-1.2', version: '>= 3.50')
@@ -67,6 +68,19 @@ if have_camel_3_58
   add_project_arguments('--define=HAVE_CAMEL_3_58', language: 'vala')
 endif
 
+# The gtk4 VAPI that ships with valac changes faster than distributions:
+# Gtk.Calendar.set_date (GTK 4.20) and DragIcon.get_for_drag as a creation
+# method are missing from older ones (valac 0.56 on Ubuntu/Mint).
+valac = meson.get_compiler('vala')
+if valac.compiles('void f (Gtk.Calendar c) { c.set_date (new DateTime.now_local ()); }',
+    args: ['--pkg', 'gtk4'], name: 'Gtk.Calendar.set_date')
+  add_project_arguments('--define=HAVE_GTK_CALENDAR_SET_DATE', language: 'vala')
+endif
+if valac.compiles('void f (Gdk.Drag d) { var i = new Gtk.DragIcon.get_for_drag (d); i.child = null; }',
+    args: ['--pkg', 'gtk4'], name: 'new Gtk.DragIcon.get_for_drag')
+  add_project_arguments('--define=HAVE_GTK_DRAG_ICON_NEW', language: 'vala')
+endif
+
 sushi = find_program('sushi', required: false)
 if not sushi.found()
   warning('sushi is not installed. Attachment preview will fall back to the default app.')
@@ -86,6 +100,7 @@ mail_deps = [
   adw_dep,
   gdk_pixbuf_dep,
   camel_dep,
+  sqlite_dep,
   eds_dep,
   edsui_dep,
   ebook_dep,

@@ -902,9 +902,10 @@ public partial class Mail.Window {
 
     /* Align failed (or finished with no list): never leave the full-page
      * “Aligning local cache” spinner up after folder sync says finished. */
-    private void present_folder_sync_failure (Account account, Folder folder, string? error_message) {
+    private void present_folder_sync_failure (Account account, Folder folder, string? raw_message) {
         if (!is_current_account (account) || !is_current_folder (folder))
             return;
+        var error_message = raw_message != null ? Utils.readable_sync_error (raw_message) : null;
         var cached = this.message_cache.get (message_cache_key (account, folder));
         if (cached != null && cached.length > 0) {
             display_messages (account, folder, cached);

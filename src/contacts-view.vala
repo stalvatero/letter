@@ -573,7 +573,8 @@ public class Mail.ContactsView : Adw.Bin {
         this.accounts = new GenericArray<Account> ();
         for (uint i = 0; i < next.length; i++) {
             var account = next[i];
-            if (account.enabled && (account.backend_name == "letter-graph" || google_account (account)))
+            if (account.enabled && account.has_contacts
+                && (account.backend_name == "letter-graph" || google_account (account)))
                 this.accounts.add (account);
         }
         rebuild_sidebar ();
@@ -1626,6 +1627,33 @@ public class Mail.ContactsView : Adw.Bin {
                 this.people_cache.remove_member (key);
         }
         write_json (people_cache_path (), this.people_cache);
+    }
+
+    /**
+     * Contacts turned off for this account in Letter: its address books
+     * leave Letter's copy, with the changes still waiting for its server.
+     * Call after set_accounts no longer lists it.
+     */
+    public void forget_account (string account_id) {
+        if (this.people_cache == null) {
+            this.people_cache = new Json.Object ();
+            try {
+                var parser = new Json.Parser ();
+                parser.load_from_file (people_cache_path ());
+                var root = parser.get_root ();
+                if (root != null && root.get_node_type () == Json.NodeType.OBJECT)
+                    this.people_cache = root.get_object ();
+            } catch (Error e) {
+                /* No cache yet. */
+            }
+        }
+        foreach (var key in this.people_cache.get_members ()) {
+            var parts = key.split (":");
+            if (parts.length >= 2 && parts[1] == account_id)
+                this.people_cache.remove_member (key);
+        }
+        write_json (people_cache_path (), this.people_cache);
+        journal ().drop_account (account_id);
     }
 
     private void present_people () {

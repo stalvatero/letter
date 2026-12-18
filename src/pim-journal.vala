@@ -124,6 +124,20 @@ public class Mail.PimJournal : Object {
         persist ();
     }
 
+    /* The account no longer syncs this domain in Letter: what still
+     * waited for its server is dropped with Letter's copy. */
+    public void drop_account (string account_id) {
+        var kept = new GenericArray<PimOp> ();
+        for (uint i = 0; i < this.ops.length; i++) {
+            if (this.ops[i].account_id != account_id)
+                kept.add (this.ops[i]);
+        }
+        if (kept.length == this.ops.length)
+            return;
+        this.ops = kept;
+        persist ();
+    }
+
     /* Oldest change that may be tried now, or null. Items keep their order:
      * a later change to an item never overtakes an earlier one. */
     public PimOp? next_due (int64 now_us) {

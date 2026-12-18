@@ -133,6 +133,21 @@ namespace Mail.Utils {
     }
 
     /** High-level sync milestones (default on). */
+    /**
+     * A sync error as the user reads it: a server that is busy for a moment
+     * (Microsoft and Google answer 429, 502, 503, 504 now and then) says so
+     * instead of showing its HTTP answer; other errors stay as they are.
+     */
+    public static string readable_sync_error (string message) {
+        try {
+            var busy = new Regex ("HTTP (429|502|503|504)\\b");
+            if (busy.match (message))
+                return _("The server is not answering right now. Letter tries again at the next sync.");
+        } catch (RegexError e) {
+        }
+        return message;
+    }
+
     public static void sync_log (string text) {
         var stamp = new DateTime.now_local ().format ("%H:%M:%S");
         message ("[letter-sync %s] %s", stamp, text);

@@ -912,13 +912,17 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             accounts.add (account);
         }
         Account.sort_for_display (accounts, this.settings.get_strv ("account-order"));
-        for (uint i = 0; i < accounts.length; i++)
-            this.account_list.append (new AccountRow (accounts[i]));
+        /* Letter accounts used only for calendars or contacts stay out of
+         * the mail list. */
+        for (uint i = 0; i < accounts.length; i++) {
+            if (accounts[i].has_mail || !accounts[i].is_letter_identity)
+                this.account_list.append (new AccountRow (accounts[i]));
+        }
 
         fill_account_rail ();
         this.contacts_view?.set_accounts (accounts);
         this.calendar_view?.set_accounts (accounts);
-        var letter_accounts = store_has_letter_engine (store);
+        var letter_accounts = store_has_letter_services (store);
         this.account_rail_separator.visible = letter_accounts;
         this.account_rail_modes.visible = letter_accounts;
         if (!letter_accounts && this.shell_stack != null) {
@@ -1097,6 +1101,15 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             return true;
         yield this.mail_session.flush_pending_local_changes_with_timeout (30);
         return !this.mail_session.has_pending_local_flushes ();
+    }
+
+    /* A service turned off for an account: Letter's copy of its calendars
+     * or contacts goes (mail: Application wipes the library). */
+    public void forget_account_service (string account_id, AccountService service) {
+        if (service == AccountService.CALENDAR)
+            this.calendar_view?.forget_account (account_id);
+        else if (service == AccountService.CONTACTS)
+            this.contacts_view?.forget_account (account_id);
     }
 
     public void release_mail_backend () {
@@ -1320,6 +1333,18 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             if (account == null || !account.has_mail)
                 continue;
             if (Account.is_letter_engine_backend (account.backend_name))
+                return true;
+        }
+        return false;
+    }
+
+    /* Calendars and contacts views: some Letter account syncs anything. */
+    private static bool store_has_letter_services (AccountStore store) {
+        for (uint i = 0; i < store.items.get_n_items (); i++) {
+            var account = store.items.get_item (i) as Account;
+            if (account == null || !Account.is_letter_engine_backend (account.backend_name))
+                continue;
+            if (account.has_mail || account.has_calendar || account.has_contacts)
                 return true;
         }
         return false;

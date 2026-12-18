@@ -7,7 +7,22 @@
 # 5 the account already exists, 6 other error (message on stderr),
 # 4 this host cannot do it (Letter then opens the Online Accounts window).
 import ctypes
+import os
 import sys
+
+# The sign-in opens the browser, and a browser started here would inherit
+# Letter's stdout/stderr pipes and keep them open after this script ends:
+# Letter, reading to the end, would wait until the browser quits. Children
+# get /dev/null; the result goes through private copies (os.dup is
+# close-on-exec), closed when the script exits.
+result_out = os.fdopen(os.dup(1), "w")
+result_err = os.fdopen(os.dup(2), "w")
+_null = os.open(os.devnull, os.O_RDWR)
+os.dup2(_null, 1)
+os.dup2(_null, 2)
+os.close(_null)
+sys.stdout = result_out
+sys.stderr = result_err
 
 P = ctypes.c_void_p
 
@@ -92,4 +107,6 @@ def finished(source, result, data):
 callback = Done(finished)
 backend.goa_provider_add_account(provider, client, parent, None, callback, None)
 glib.g_main_loop_run(loop)
+result_out.flush()
+result_err.flush()
 sys.exit(status[0])

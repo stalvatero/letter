@@ -1055,7 +1055,7 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             if (account.is_letter_identity) {
                 var edit = new Gtk.Button.with_label (_("Edit")) {
                     valign = Gtk.Align.CENTER,
-                    tooltip_text = _("Change account label, sender name, or connection"),
+                    tooltip_text = _("Change what Letter uses the account for, its label, sender name, or connection"),
                 };
                 edit.add_css_class ("flat");
                 edit.clicked.connect (() => open_identity_edit (captured));
@@ -1082,7 +1082,8 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
                 });
                 row.add_suffix (edit);
             }
-            row.add_suffix (firms);
+            if (account.has_mail)
+                row.add_suffix (firms);
             setup_account_row_dnd (row, handle, account);
             add_prefs_row (this.accounts_group, row);
             this.account_rows.add (row);
@@ -1205,7 +1206,9 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             var account = this.store.items.get_item (i) as Account;
             if (account == null || account.kind == AccountKind.LOCAL)
                 continue;
-            if (mail_only && !account.has_mail)
+            /* Letter accounts used only for calendars or contacts are listed
+             * too: their Edit turns mail back on. */
+            if (mail_only && !account.has_mail && !account.is_letter_identity)
                 continue;
             if (!mail_only && account.source_uid == null)
                 continue;
@@ -1229,7 +1232,11 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             /* Compact chip under the cursor — full-row WidgetPaintable was
              * centered on the pointer and spilled out of the dialog. */
             var preview = build_account_drag_preview (account);
+#if HAVE_GTK_DRAG_ICON_NEW
             var drag_icon = new Gtk.DragIcon.get_for_drag (gdk_drag);
+#else
+            var drag_icon = (Gtk.DragIcon) Gtk.DragIcon.get_for_drag (gdk_drag);
+#endif
             drag_icon.child = preview;
         });
         drag.drag_end.connect ((gdk_drag, delete_data) => {

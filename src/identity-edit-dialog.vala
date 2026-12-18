@@ -58,6 +58,37 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
         build_ui ();
     }
 
+    /* Mail, calendars, contacts: applied at once, not by Save. Only for
+     * providers where Letter syncs more than mail. */
+    private void add_services (Adw.PreferencesPage page) {
+        if (!this.account.can_calendar ())
+            return;
+        var app = GLib.Application.get_default () as Application;
+        Account? live = null;
+        for (uint i = 0; app != null && i < app.accounts.items.get_n_items (); i++) {
+            var item = app.accounts.items.get_item (i) as Account;
+            if (item != null && (item.source_uid ?? item.uid) == this.account_id)
+                live = item;
+        }
+        var group = new AccountServicesGroup (true,
+            this.account.enabled && this.account.use_mail,
+            this.account.use_calendar, this.account.use_contacts,
+            live != null && live.goa_mail_off,
+            live != null && live.goa_calendar_off,
+            live != null && live.goa_contacts_off);
+        group.toggled.connect ((service, on) => {
+            if (app == null)
+                return;
+            app.set_account_service.begin (this.account_id, service, on, this, (obj, res) => {
+                if (app.set_account_service.end (res))
+                    account_updated (this.account_id);
+                else
+                    group.set_active (service, !on);
+            });
+        });
+        page.add (group);
+    }
+
     private void build_ui () {
         var header = new Adw.HeaderBar ();
         this.save_button = new Gtk.Button.with_label (_("Save")) {
@@ -72,6 +103,7 @@ public class Mail.IdentityEditDialog : Adw.Dialog {
         };
 
         var page = new Adw.PreferencesPage ();
+        add_services (page);
 
         var basics = new Adw.PreferencesGroup () {
             title = _("Account"),

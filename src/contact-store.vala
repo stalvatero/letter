@@ -316,7 +316,8 @@ public class Mail.ContactStore : Object {
                 IdentityAccount? preferred = null;
                 for (uint i = 0; i < catalog.accounts.length; i++) {
                     var acc = catalog.accounts[i];
-                    if (!acc.enabled)
+                    /* Contacts turned off for it in Letter: not searched. */
+                    if (!acc.enabled || !acc.use_contacts)
                         continue;
                     var kind = (acc.kind ?? "").down ();
                     if (kind != "microsoft" && kind != "ms365")

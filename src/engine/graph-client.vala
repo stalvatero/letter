@@ -6,7 +6,9 @@ public errordomain LetterGraph.ApiError {
     HTTP,
     JSON,
     /** Delta token expired / invalid — caller must clear cursor and re-seed. */
-    DELTA_GONE
+    DELTA_GONE,
+    /** 429, 502, 503, 504: the server is busy for a moment (retried). */
+    BUSY
 }
 
 public class LetterGraph.ContactFolder : Object {
@@ -3110,6 +3112,35 @@ public class LetterGraph.Client : Object {
         Cancellable? cancellable,
         string? prefer = null
     ) throws GLib.Error {
+        /* Graph answers 502/503/504 (and 429) now and then for a moment: a
+         * GET is safe to ask again, twice, before the caller sees it. */
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return get_json_once (url, eventual, cancellable, prefer);
+            } catch (ApiError.BUSY e) {
+                if (attempt >= 2)
+                    throw new ApiError.HTTP (e.message);
+                var wait_ms = int.min (this.retry_after_ms, 5000);
+                if (wait_ms <= 0)
+                    wait_ms = 1000 * (attempt + 1);
+                for (int slept = 0; slept < wait_ms; slept += 100) {
+                    if (cancellable != null && cancellable.is_cancelled ())
+                        throw new IOError.CANCELLED ("cancelled");
+                    Thread.usleep (100 * 1000);
+                }
+            }
+        }
+    }
+
+    /* Retry-After of the last BUSY answer on this client, in ms (0: none). */
+    private int retry_after_ms;
+
+    private Json.Object get_json_once (
+        string url,
+        bool eventual,
+        Cancellable? cancellable,
+        string? prefer
+    ) throws GLib.Error {
         var msg = new Soup.Message ("GET", url);
         msg.request_headers.append ("Authorization", "Bearer " + this.access_token);
         msg.request_headers.append ("Accept", "application/json");
@@ -3141,6 +3172,17 @@ public class LetterGraph.Client : Object {
         if (msg.status_code == 410) {
             throw new ApiError.DELTA_GONE (
                 "Graph HTTP 410: delta token gone — %s".printf (bytes_to_utf8 (data))
+            );
+        }
+        if (msg.status_code == 429 || msg.status_code == 502
+            || msg.status_code == 503 || msg.status_code == 504) {
+            this.retry_after_ms = 0;
+            var after = msg.response_headers.get_one ("Retry-After");
+            int seconds = 0;
+            if (after != null && int.try_parse (after.strip (), out seconds) && seconds > 0)
+                this.retry_after_ms = seconds * 1000;
+            throw new ApiError.BUSY (
+                "Graph HTTP %u: %s".printf (msg.status_code, bytes_to_utf8 (data))
             );
         }
         if (msg.status_code < 200 || msg.status_code >= 300) {

@@ -86,6 +86,19 @@ void test_defer_and_order () {
     assert (j.next_due (0).item_id == "e1");
 }
 
+/* An account's calendars or contacts turned off in Letter. */
+void test_drop_account () {
+    var j = new Mail.PimJournal (null);
+    j.enqueue_upsert ("calendar", "a", "cal", "e1", fields ("One"));
+    j.enqueue_upsert ("calendar", "b", "cal", "e2", fields ("Two"));
+    j.enqueue_delete ("calendar", "a", "cal", "e3");
+    j.drop_account ("a");
+    assert (j.length == 1);
+    assert (j.get_op (0).account_id == "b");
+    j.drop_account ("missing");
+    assert (j.length == 1);
+}
+
 void test_disk () {
     var dir = DirUtils.make_tmp ("letter-journal-XXXXXX");
     var path = Path.build_filename (dir, "pending.json");
@@ -109,6 +122,7 @@ int main (string[] args) {
     Test.add_func ("/pim-journal/in-flight-create", test_in_flight_create);
     Test.add_func ("/pim-journal/delete-during-create", test_delete_during_create);
     Test.add_func ("/pim-journal/defer-and-order", test_defer_and_order);
+    Test.add_func ("/pim-journal/drop-account", test_drop_account);
     Test.add_func ("/pim-journal/disk", test_disk);
     return Test.run ();
 }
