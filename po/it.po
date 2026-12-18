@@ -19,7 +19,7 @@ msgstr ""
 #: data/io.github.stalvatero.Letter.desktop.in.in:3
 #: data/io.github.stalvatero.Letter.metainfo.xml.in.in:4
 msgid "@app_name@"
-msgstr "Lettera"
+msgstr "Letter"
 
 #: data/io.github.stalvatero.Letter.desktop.in.in:4
 #: data/io.github.stalvatero.Letter.metainfo.xml.in.in:5
@@ -47,7 +47,7 @@ msgid ""
 "Contacts, so Google, Microsoft 365, Exchange, and IMAP accounts already "
 "configured on the desktop appear here without a second setup."
 msgstr ""
-"Lettera è un client di posta GNOME basato su GTK 4 e libadwaita. Usa Account "
+"Letter è un client di posta GNOME basato su GTK 4 e libadwaita. Usa Account "
 "online GNOME e Evolution Data Server, lo stesso stack di Calendario e "
 "Contatti, così gli account Google, Microsoft 365, Exchange e IMAP già "
 "configurati sul desktop compaiono qui senza una seconda configurazione."
@@ -58,7 +58,7 @@ msgid ""
 "accounts in Settings → Online Accounts. Letter needs GNOME 50 or later."
 msgstr ""
 "Leggi le conversazioni, cerca, componi posta HTML e ricevi notifiche. "
-"Aggiungi gli account in Impostazioni → Account online. Lettera richiede "
+"Aggiungi gli account in Impostazioni → Account online. Letter richiede "
 "GNOME 50 o successivo."
 
 #: data/io.github.stalvatero.Letter.metainfo.xml.in.in:61
@@ -616,7 +616,7 @@ msgid ""
 "Letter; on GNOME you can also share accounts with Calendar and Contacts."
 msgstr ""
 "Un client di posta moderno per il tuo desktop. Letter Identity gestisce "
-"l’accesso da Lettera; su GNOME puoi anche condividere gli account con "
+"l’accesso da Letter; su GNOME puoi anche condividere gli account con "
 "Calendario e Contatti."
 
 #: src/application.vala:433
@@ -679,7 +679,7 @@ msgstr "Scorciatoie da tastiera"
 
 #: src/application.vala:528
 msgid "Letter shortcuts"
-msgstr "Scorciatoie di Lettera"
+msgstr "Scorciatoie di Letter"
 
 #: src/application.vala:529 src/window.vala:328 src/window.vala:1945
 #: src/window.blp:314 src/search-field.vala:20
@@ -906,7 +906,7 @@ msgstr "Evolution Data Server non disponibile"
 #: src/window.vala:3167
 msgid "Letter needs the same data server used by Calendar and Contacts."
 msgstr ""
-"Lettera ha bisogno dello stesso data server usato da Calendario e Contatti."
+"Letter ha bisogno dello stesso data server usato da Calendario e Contatti."
 
 #: src/window.vala:3179 src/window.vala:3221 src/window.vala:3311
 msgid "Loading Folders"
@@ -1499,7 +1499,7 @@ msgstr "Questa cartella non può ricevere messaggi."
 #: src/window.blp:5 src/window.blp:332 src/message-reader.vala:1276
 #: src/utils.vala:5
 msgid "Letter"
-msgstr "Lettera"
+msgstr "Letter"
 
 #: src/window.blp:118 src/window.blp:130 src/welcome-tour.vala:34
 msgid "Online Accounts"
@@ -1514,7 +1514,7 @@ msgid ""
 "Add Google, Microsoft 365, or IMAP in GNOME Settings. Letter uses the same "
 "accounts as Calendar and Contacts."
 msgstr ""
-"Aggiungi Google, Microsoft 365 o IMAP in Impostazioni. Lettera usa gli "
+"Aggiungi Google, Microsoft 365 o IMAP in Impostazioni. Letter usa gli "
 "stessi account di Calendario e Contatti."
 
 #: src/window.blp:156
@@ -1604,7 +1604,7 @@ msgstr "Controlla gli _aggiornamenti…"
 
 #: src/window.blp:562
 msgid "_About Letter"
-msgstr "I_nformazioni su Lettera"
+msgstr "I_nformazioni su Letter"
 
 #: src/account.vala:12
 msgid "IMAP"
@@ -1804,7 +1804,7 @@ msgstr "Questo account non ha una libreria di posta locale."
 
 #: src/mail-session.vala:6378
 msgid "Refusing to delete files outside Letter’s library."
-msgstr "Rifiuto di eliminare file fuori dalla libreria di Lettera."
+msgstr "Rifiuto di eliminare file fuori dalla libreria di Letter."
 
 #: src/mail-session.vala:6447
 msgid "Add at least one recipient."
@@ -2673,7 +2673,7 @@ msgid ""
 "download when you open a message and then stay on disk until you Reset. "
 "First fill can take hours; Inbox checks and sending stay responsive."
 msgstr ""
-"Lettera memorizza intestazioni e corpi dei messaggi per ogni cartella sotto. "
+"Letter memorizza intestazioni e corpi dei messaggi per ogni cartella sotto. "
 "Gli allegati si scaricano quando apri un messaggio e restano su disco fino a "
 "Ripristina. Il primo riempimento può richiedere ore; i controlli della Posta "
 "in arrivo e l’invio restano reattivi."
@@ -2719,7 +2719,7 @@ msgid ""
 "and uses Letter."
 msgstr ""
 "Gli account GNOME condividono l’accesso con Calendario e Contatti e usano "
-"lo stack di posta Evolution. Letter Identity usa il motore di Lettera: "
+"lo stack di posta Evolution. Letter Identity usa il motore di Letter: "
 "sincronizzazione più flessibile e ricerca locale più rapida. Lo stesso "
 "indirizzo in entrambi viene mostrato una sola volta e usa Letter."
 
@@ -2737,7 +2737,7 @@ msgstr "Dipendenze e pacchetti consigliati"
 
 #: src/preferences-dialog.vala:436
 msgid "Check the software requirements for Letter to work correctly."
-msgstr "Verifica i requisiti software per il corretto funzionamento di Lettera"
+msgstr "Verifica i requisiti software per il corretto funzionamento di Letter"
 
 #: src/preferences-dialog.vala:422
 msgid "Behavior"
@@ -2777,7 +2777,7 @@ msgstr "In evidenza"
 
 #: src/preferences-dialog.vala:902
 msgid "How often to refresh mail while Letter is open."
-msgstr "Ogni quanto aggiornare la posta mentre Lettera è aperta."
+msgstr "Ogni quanto aggiornare la posta mentre Letter è aperto."
 
 #: src/preferences-dialog.vala:906
 msgid "Very frequent checks may hit server rate limits."
@@ -2813,7 +2813,7 @@ msgstr "Ripristina"
 
 #: src/preferences-dialog.vala:1174
 msgid "Delete Letter’s local copy and rebuild it from the server"
-msgstr "Elimina la copia locale di Lettera e ricostruiscila dal server"
+msgstr "Elimina la copia locale di Letter e ricostruiscila dal server"
 
 #: src/preferences-dialog.vala:1197
 #, c-format
@@ -2827,7 +2827,7 @@ msgid ""
 "the server. The next sync rebuilds headers and recent bodies from scratch. "
 "Use this if the account is damaged or stuck."
 msgstr ""
-"Elimina la libreria locale di Lettera per questo account (%s). I messaggi "
+"Elimina la libreria locale di Letter per questo account (%s). I messaggi "
 "restano sul server. La sincronizzazione successiva ricostruisce da zero "
 "intestazioni e corpi recenti. Usalo se l’account è danneggiato o bloccato."
 
@@ -2837,12 +2837,12 @@ msgstr "Ripristina la libreria locale"
 
 #: src/preferences-dialog.vala:1212
 msgid "Open a Letter window first, then try again."
-msgstr "Apri prima una finestra di Lettera, poi riprova."
+msgstr "Apri prima una finestra di Letter, poi riprova."
 
 #: src/preferences-dialog.vala:1224
 #, c-format
 msgid "Local library cleared. Letter is rebuilding “%s”."
-msgstr "Libreria locale svuotata. Lettera sta ricostruendo «%s»."
+msgstr "Libreria locale svuotata. Letter sta ricostruendo «%s»."
 
 #: src/preferences-dialog.vala:1278
 msgid "No notification sound."
@@ -2924,7 +2924,7 @@ msgstr ""
 
 #: src/utils.vala:4
 msgid "Letter (Development)"
-msgstr "Lettera (Sviluppo)"
+msgstr "Letter (Sviluppo)"
 
 #: src/utils.vala:560
 #, c-format
@@ -3000,7 +3000,7 @@ msgstr "Benvenuto"
 
 #: src/welcome-tour.vala:25
 msgid "Welcome to Letter"
-msgstr "Benvenuto in Lettera"
+msgstr "Benvenuto in Letter"
 
 #: src/welcome-tour.vala:26
 msgid ""
@@ -3010,13 +3010,13 @@ msgid ""
 "Contacts. Letter Identity is Letter’s own engine: solid and stable sync, smoother "
 "local search, and Google, Microsoft 365, or IMAP signed in from Letter."
 msgstr ""
-"Lettera è pensata per offrire un’esperienza moderna nella gestione della "
+"Letter è pensato per offrire un’esperienza moderna nella gestione della "
 "posta elettronica e può essere utilizzata in qualsiasi ambiente desktop.\n"
 "\n"
 "Su GNOME puoi usare Account online così la posta resta insieme a Calendario "
-"e Contatti. Letter Identity è il motore di account di Lettera: "
+"e Contatti. Letter Identity è il motore di account di Letter: "
 "sincronizzazione stabile e affidabile, ricerca locale più fluida e accesso a Google, "
-"Microsoft 365 o IMAP direttamente da Lettera."
+"Microsoft 365 o IMAP direttamente da Letter."
 
 #: src/welcome-tour.vala
 msgid "One experience, one interface"
@@ -3029,7 +3029,7 @@ msgid ""
 "(GNOME, KDE, COSMIC, Cinnamon…). GNOME users from version 44 onward will find "
 "a coherent, familiar interface."
 msgstr ""
-"Lettera usa GTK4 per un’interfaccia pulita, elegante e un aspetto moderno ed "
+"Letter usa GTK4 per un’interfaccia pulita, elegante e un aspetto moderno ed "
 "equilibrato. Grazie alla versione Flatpak può essere installata su tutti gli "
 "ambienti desktop (Gnome, KDE, Cosmic, Cinnamon…). Gli utenti Gnome dalla "
 "versione 44 in poi troveranno un’interfaccia coerente e familiare."
@@ -3039,7 +3039,7 @@ msgid ""
 "Add a mail account in Letter: Google, Microsoft 365, or IMAP. Letter "
 "Identity includes what you need to sign in."
 msgstr ""
-"Aggiungi un account di posta in Lettera: Google, Microsoft 365 o IMAP. "
+"Aggiungi un account di posta in Letter: Google, Microsoft 365 o IMAP. "
 "Letter Identity include ciò che serve per accedere."
 
 #: src/welcome-tour.vala:38
@@ -3049,7 +3049,7 @@ msgid ""
 "\n"
 "On GNOME you can instead use Settings → Online Accounts."
 msgstr ""
-"Aggiungi un account di posta in Lettera: Google, Microsoft 365 o IMAP. "
+"Aggiungi un account di posta in Letter: Google, Microsoft 365 o IMAP. "
 "Letter Identity include ciò che serve per accedere.\n"
 "\n"
 "Su GNOME puoi invece usare Impostazioni → Account online."
@@ -3079,8 +3079,8 @@ msgid ""
 "Letter did not detect any mail accounts. Add Google, Microsoft 365, or IMAP "
 "in Letter, or on GNOME use Settings → Online Accounts."
 msgstr ""
-"Lettera non ha rilevato alcun account di posta. Aggiungi Google, Microsoft "
-"365 o IMAP in Lettera, oppure su GNOME usa Impostazioni → Account online."
+"Letter non ha rilevato alcun account di posta. Aggiungi Google, Microsoft "
+"365 o IMAP in Letter, oppure su GNOME usa Impostazioni → Account online."
 
 #: src/identity-imap-dialog.vala:28 src/identity-imap-dialog.vala:133
 msgid "Add Mail Account"
@@ -3253,9 +3253,9 @@ msgid ""
 "them for Google, Microsoft 365, or IMAP signed in from Letter. Check the "
 "optional packages only if you need them."
 msgstr ""
-"Lettera usa GTK 4 e libadwaita su GNOME. I pacchetti indispensabili sotto "
+"Letter usa GTK 4 e libadwaita su GNOME. I pacchetti indispensabili sotto "
 "contano se usi GNOME Online Accounts. Letter Identity non li richiede per "
-"Google, Microsoft 365 o IMAP aggiunti da Lettera. Controlla i pacchetti "
+"Google, Microsoft 365 o IMAP aggiunti da Letter. Controlla i pacchetti "
 "facoltativi solo se ti servono."
 
 #: src/dependency-page.vala:42
@@ -3303,7 +3303,7 @@ msgid ""
 msgstr ""
 "Account online può effettuare l’accesso senza questo pacchetto, ma il data "
 "server di sistema pubblica una casella Microsoft 365 solo se è installato "
-"evolution-ews. La copia di Lettera scarica poi la posta. Lo stesso pacchetto "
+"evolution-ews. La copia di Letter scarica poi la posta. Lo stesso pacchetto "
 "host serve Calendario e Contatti del desktop."
 
 #: src/dependency-page.vala:119
@@ -3340,14 +3340,14 @@ msgid ""
 "it, Letter opens the file in the default application."
 msgstr ""
 "Anteprima rapida degli allegati tramite Sushi / Nautilus Previewer "
-"sull’host. Se manca, Lettera apre il file con l’applicazione predefinita."
+"sull’host. Se manca, Letter apre il file con l’applicazione predefinita."
 
 #: src/dependency-page.vala:145
 msgid ""
 "Quick attachment preview. Without it, Letter opens the file in the default "
 "application."
 msgstr ""
-"Anteprima rapida degli allegati. Se manca, Lettera apre il file con "
+"Anteprima rapida degli allegati. Se manca, Letter apre il file con "
 "l’applicazione predefinita."
 
 #: src/dependency-page.vala:156
@@ -3526,7 +3526,7 @@ msgstr "Accesso effettuato"
 
 #: src/identity-oauth.vala
 msgid "You can close this tab and return to Letter."
-msgstr "Puoi chiudere questa scheda e tornare a Lettera."
+msgstr "Puoi chiudere questa scheda e tornare a Letter."
 
 #: src/identity-oauth.vala
 #, c-format
@@ -3534,7 +3534,7 @@ msgid ""
 "Microsoft Graph needs updated permissions for “%s”. Letter will ask you to "
 "sign in again — your local mail stays on this device."
 msgstr ""
-"Microsoft Graph richiede autorizzazioni aggiornate per «%s». Lettera ti "
+"Microsoft Graph richiede autorizzazioni aggiornate per «%s». Letter ti "
 "chiederà di accedere di nuovo — la posta locale resta su questo dispositivo."
 
 #: src/identity-oauth.vala
@@ -3595,7 +3595,7 @@ msgid ""
 "No OAuth refresh token for “%s”. Sign in again from Letter to update "
 "Microsoft permissions."
 msgstr ""
-"Nessun refresh token OAuth per «%s». Accedi di nuovo da Lettera per "
+"Nessun refresh token OAuth per «%s». Accedi di nuovo da Letter per "
 "aggiornare le autorizzazioni Microsoft."
 
 #: src/identity-oauth.vala
@@ -3711,7 +3711,7 @@ msgid ""
 "Letter checks IMAP and SMTP before saving when these change. Port 587 uses "
 "STARTTLS; 465 uses TLS."
 msgstr ""
-"Lettera verifica IMAP e SMTP prima di salvare quando questi cambiano. La "
+"Letter verifica IMAP e SMTP prima di salvare quando questi cambiano. La "
 "porta 587 usa STARTTLS; la 465 usa TLS."
 
 #: src/identity-edit-dialog.vala
@@ -3779,7 +3779,7 @@ msgstr ""
 "• Account GNOME — un unico accesso condiviso con Calendario e Contatti; la "
 "posta usa lo stack Evolution già fornito da GNOME.\n"
 "\n"
-"• Letter Identity — gli account aggiunti in Lettera usano il motore di "
+"• Letter Identity — gli account aggiunti in Letter usano il motore di "
 "Letter: sincronizzazione più flessibile, ricerca locale più fluida e "
 "comportamento cache-first pensato per questa app.\n"
 "\n"
@@ -3912,7 +3912,7 @@ msgstr "Accedi con Google"
 #: src/identity-imap-dialog.vala
 msgid "Complete sign-in in your browser. Letter is waiting for the redirect…"
 msgstr ""
-"Completa l’accesso nel browser. Lettera è in attesa del reindirizzamento…"
+"Completa l’accesso nel browser. Letter è in attesa del reindirizzamento…"
 
 #: src/identity-imap-dialog.vala
 msgid "Could not sign in"
@@ -3987,7 +3987,7 @@ msgid ""
 "\n"
 "Local library on disk: %s."
 msgstr ""
-"Questa operazione non si può annullare. Lettera elimina l’account e i "
+"Questa operazione non si può annullare. Letter elimina l’account e i "
 "segreti di accesso (password o token OAuth). La posta sul server non viene "
 "eliminata.\n"
 "\n"
@@ -4013,7 +4013,7 @@ msgstr "Account rimosso (cache locale mantenuta)"
 msgid ""
 "Add Google, Microsoft, or an IMAP mailbox from inside Letter."
 msgstr ""
-"Aggiungi Google, Microsoft o una casella IMAP da dentro Lettera."
+"Aggiungi Google, Microsoft o una casella IMAP da dentro Letter."
 
 #: src/window.blp
 msgid ""
@@ -4189,7 +4189,7 @@ msgstr "Download degli allegati…"
 #~ "bodies outside your download window. Clearing an account removes only "
 #~ "that local copy; mail stays on the server."
 #~ msgstr ""
-#~ "Lettera conserva intestazioni e corpi recenti. All’avvio elimina i corpi "
+#~ "Letter conserva intestazioni e corpi recenti. All’avvio elimina i corpi "
 #~ "fuori dalla finestra di scaricamento. Svuotare un account cancella solo "
 #~ "la copia locale; la posta resta sul server."
 
@@ -4208,12 +4208,12 @@ msgstr "Download degli allegati…"
 #~ "Letter uses the same accounts as Calendar and Contacts. Add Google, "
 #~ "Microsoft 365, or IMAP in Settings → Online Accounts, then return here."
 #~ msgstr ""
-#~ "Lettera usa gli stessi account di Calendario e Contatti. Aggiungi Google, "
+#~ "Letter usa gli stessi account di Calendario e Contatti. Aggiungi Google, "
 #~ "Microsoft 365 o IMAP in Impostazioni → Account online, poi torna qui."
 
 #~ msgid "Letter stays closed until at least one mail account is available."
 #~ msgstr ""
-#~ "Lettera resta chiusa finché non è disponibile almeno un account di posta."
+#~ "Letter resta chiusa finché non è disponibile almeno un account di posta."
 
 #~ msgid "Shares a calendar with Calendar"
 #~ msgstr "Condivide un calendario con Calendario"
@@ -4222,7 +4222,7 @@ msgstr "Download degli allegati…"
 #~ msgstr "Condivide una rubrica con Contatti"
 
 #~ msgid "Letter is disabled in Online Accounts"
-#~ msgstr "Lettera è disabilitata negli Account online"
+#~ msgstr "Letter è disabilitata negli Account online"
 
 #~ msgid "Open Calendar"
 #~ msgstr "Apri Calendario"
@@ -4275,7 +4275,7 @@ msgstr "Download degli allegati…"
 #~ "Libraries Letter is built against. They are present if the application is "
 #~ "running."
 #~ msgstr ""
-#~ "Librerie con cui Lettera è compilata. Sono presenti se l’applicazione è "
+#~ "Librerie con cui Letter è compilata. Sono presenti se l’applicazione è "
 #~ "in esecuzione."
 
 #~ msgid "Application toolkit"
@@ -4426,7 +4426,7 @@ msgstr "Download degli allegati…"
 #~ "Letter keeps a local copy of headers and of recent messages, then checks "
 #~ "the server in the background."
 #~ msgstr ""
-#~ "Lettera tiene una copia locale delle intestazioni e dei messaggi recenti, "
+#~ "Letter tiene una copia locale delle intestazioni e dei messaggi recenti, "
 #~ "poi controlla il server in background."
 
 #~ msgid "Every 30 seconds"
@@ -5895,3 +5895,6 @@ msgstr "Cambia per cosa Letter usa l’account, l’etichetta, il nome del mitte
 
 msgid "The server is not answering right now. Letter tries again at the next sync."
 msgstr "Il server in questo momento non risponde. Letter riprova alla prossima sincronizzazione."
+
+msgid "Letter is designed for a modern email experience and works on any desktop environment.\n\nAccounts sign in through GNOME Online Accounts, which keeps passwords and tokens safe in the system keyring. Letter’s own engine then syncs mail, calendars and contacts, with solid sync and fast local search.\n\nOn KDE, Cinnamon, Xfce and other desktops, Letter asks you to install Online Accounts the first time you add an account. It is a small set of light libraries: it changes neither the look nor the behaviour of your desktop."
+msgstr "Letter è pensato per un’esperienza di posta moderna e funziona su qualsiasi ambiente desktop.\n\nGli account accedono tramite Account online di GNOME, che custodisce password e token nel portachiavi del sistema. Il motore di Letter sincronizza poi posta, calendari e contatti, con una sincronizzazione solida e una ricerca locale veloce.\n\nSu KDE, Cinnamon, Xfce e altri desktop, la prima volta che aggiungi un account Letter ti chiede di installare Account online. Sono poche librerie leggere: non cambiano né l’aspetto né il funzionamento del tuo desktop."

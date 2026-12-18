@@ -7,7 +7,6 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
     private Adw.SwitchRow aggregate_sound_row;
     private Adw.ComboRow interval_row;
     private Adw.ComboRow cache_days_row;
-    private Adw.SwitchRow rail_enabled_row;
     private Adw.ComboRow rail_color_row;
     private Adw.ActionRow rail_palette_row;
     private Adw.SwitchRow avatars_row;
@@ -112,20 +111,6 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
             );
         });
         add_prefs_row (appearance, body_bg_row);
-
-        migrate_account_rail_settings (this.settings);
-
-        this.rail_enabled_row = new Adw.SwitchRow () {
-            title = _("Enable account rail"),
-            subtitle = _("Show or hide the sidebar for quick account switching."),
-            subtitle_lines = 2,
-            active = this.settings.get_boolean ("account-rail-enabled"),
-        };
-        this.rail_enabled_row.notify["active"].connect (() => {
-            this.settings.set_boolean ("account-rail-enabled", this.rail_enabled_row.active);
-            update_rail_prefs_visibility ();
-        });
-        add_prefs_row (appearance, this.rail_enabled_row);
 
         this.rail_color_row = new Adw.ComboRow () {
             title = _("Account rail colour"),
@@ -663,18 +648,8 @@ public class Mail.PreferencesDialog : Adw.PreferencesDialog {
         return null;
     }
 
-    private static void migrate_account_rail_settings (Settings settings) {
-        if (settings.get_string ("account-rail") != "hide")
-            return;
-        settings.set_boolean ("account-rail-enabled", false);
-        settings.set_string ("account-rail", "default");
-    }
-
     private void update_rail_prefs_visibility () {
-        var enabled = this.rail_enabled_row.active;
-        this.rail_color_row.visible = enabled;
-        this.avatars_row.visible = enabled;
-        this.rail_palette_row.visible = enabled && this.rail_color_row.selected == 2;
+        this.rail_palette_row.visible = this.rail_color_row.selected == 2;
         if (this.rail_palette_row.visible)
             sync_rail_swatches ();
     }

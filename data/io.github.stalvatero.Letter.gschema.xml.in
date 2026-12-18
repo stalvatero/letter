@@ -60,11 +60,6 @@
       <summary>UI icon set</summary>
       <description>Toolbar and list icons: system theme (value adwaita) or Letter’s IconOven set. Takes effect on the next launch. Outside GNOME, Letter always uses IconOven.</description>
     </key>
-    <key name="account-rail-enabled" type="b">
-      <default>true</default>
-      <summary>Enable accounts rail</summary>
-      <description>Whether the account switcher rail is shown.</description>
-    </key>
     <key name="account-rail" type="s">
       <choices>
         <choice value="default"/>

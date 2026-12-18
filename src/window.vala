@@ -402,7 +402,6 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         } else {
             apply_account_sidebar (false);
         }
-        this.settings.changed["account-rail-enabled"].connect (apply_account_rail);
         this.settings.changed["account-rail"].connect (apply_account_rail);
         this.settings.changed["account-rail-color"].connect (apply_account_rail);
         this.settings.changed["account-avatars"].connect (fill_account_rail);

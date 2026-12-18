@@ -475,22 +475,11 @@ public partial class Mail.Window {
     }
 
     private void apply_account_rail () {
-        /* Legacy: "hide" was a colour-mode choice; migrate to the enable switch. */
-        if (this.settings.get_string ("account-rail") == "hide") {
-            this.settings.set_boolean ("account-rail-enabled", false);
-            this.settings.set_string ("account-rail", "default");
-        }
-
-        var enabled = this.settings.get_boolean ("account-rail-enabled");
+        /* Always shown: it also leads to Calendar and Contacts. */
         var mode = this.settings.get_string ("account-rail");
         this.account_rail.remove_css_class ("rail-theme");
         this.account_rail.remove_css_class ("rail-custom");
         clear_account_rail_custom_css ();
-
-        if (!enabled) {
-            this.account_rail.visible = false;
-            return;
-        }
 
         this.account_rail.visible = true;
         if (mode == "theme") {

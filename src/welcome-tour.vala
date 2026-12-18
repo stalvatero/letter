@@ -24,7 +24,7 @@ public class Mail.WelcomeTour : Object {
         this.carousel.append (status_page (
             "mail-unread-symbolic",
             _("Welcome to Letter"),
-            _("Letter is designed for a modern email experience and it can be used on any desktop environment.\n\nYour accounts sign in through Online Accounts, shared with the rest of the desktop. Letter’s own engine syncs mail, calendars and contacts: solid sync and fast local search.")
+            _("Letter is designed for a modern email experience and works on any desktop environment.\n\nAccounts sign in through GNOME Online Accounts, which keeps passwords and tokens safe in the system keyring. Letter’s own engine then syncs mail, calendars and contacts, with solid sync and fast local search.\n\nOn KDE, Cinnamon, Xfce and other desktops, Letter asks you to install Online Accounts the first time you add an account. It is a small set of light libraries: it changes neither the look nor the behaviour of your desktop.")
         ));
         this.carousel.append (build_appearance_page ());
 
@@ -145,18 +145,6 @@ public class Mail.WelcomeTour : Object {
             group.add (icons_row);
         }
 
-        migrate_account_rail_settings (this.settings);
-
-        var rail_enabled = new Adw.SwitchRow () {
-            title = _("Enable account rail"),
-            active = this.settings.get_boolean ("account-rail-enabled"),
-        };
-        rail_enabled.notify["active"].connect (() => {
-            this.settings.set_boolean ("account-rail-enabled", rail_enabled.active);
-            update_rail_color_visibility (rail_enabled.active);
-        });
-        group.add (rail_enabled);
-
         this.rail_color_row = new Adw.ComboRow () {
             title = _("Account rail colour"),
             model = new Gtk.StringList ({
@@ -194,16 +182,10 @@ public class Mail.WelcomeTour : Object {
         this.rail_color_button.clicked.connect (pick_rail_color);
         this.rail_color_row.add_suffix (this.rail_color_button);
 
-        update_rail_color_visibility (rail_enabled.active);
         update_rail_color_button ();
 
         page.append (group);
         return page;
-    }
-
-    private void update_rail_color_visibility (bool enabled) {
-        if (this.rail_color_row != null)
-            this.rail_color_row.visible = enabled;
     }
 
     private void update_rail_color_button () {
@@ -241,13 +223,6 @@ public class Mail.WelcomeTour : Object {
             (int) (rgba.green * 255.0 + 0.5),
             (int) (rgba.blue * 255.0 + 0.5)
         );
-    }
-
-    private static void migrate_account_rail_settings (Settings settings) {
-        if (settings.get_string ("account-rail") != "hide")
-            return;
-        settings.set_boolean ("account-rail-enabled", false);
-        settings.set_string ("account-rail", "default");
     }
 
     private static Adw.StatusPage status_page (string icon, string title, string description) {
