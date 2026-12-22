@@ -73,6 +73,34 @@ public class Mail.Application : Adw.Application {
         add_main_option_entries (options);
     }
 
+    /* WebKitGTK aborts when a surface enters or leaves a NULL monitor: it
+     * adds the pointer to a hash set that refuses NULL. GTK emits that on
+     * Wayland when an output goes away and comes back — screen lock, monitor
+     * power saving, docking. Letter crashed this way during a pause, with an
+     * unsaved message open. Our handler is connected at realize, before
+     * WebKit's, and stops the emission for NULL monitors only. */
+    private void guard_monitor_signals (Gtk.Window window) {
+        ((Gtk.Widget) window).realize.connect (() => {
+            var surface = window.get_surface ();
+            if (surface == null)
+                return;
+            /* Plain C callbacks: a Vala lambda would assert the non-null
+             * monitor argument and return before stopping the emission. */
+            GLib.Signal.connect (surface, "enter-monitor", (GLib.Callback) stop_null_monitor_enter, null);
+            GLib.Signal.connect (surface, "leave-monitor", (GLib.Callback) stop_null_monitor_leave, null);
+        });
+    }
+
+    private static void stop_null_monitor_enter (Gdk.Surface surface, Gdk.Monitor? monitor, void* data) {
+        if (monitor == null)
+            GLib.Signal.stop_emission_by_name (surface, "enter-monitor");
+    }
+
+    private static void stop_null_monitor_leave (Gdk.Surface surface, Gdk.Monitor? monitor, void* data) {
+        if (monitor == null)
+            GLib.Signal.stop_emission_by_name (surface, "leave-monitor");
+    }
+
     public override void startup () {
         /* Camel and EDS stay off this path. They block the main thread for
          * seconds; the window maps first and ensure_camel_types() runs after
@@ -87,6 +115,9 @@ public class Mail.Application : Adw.Application {
                 "/io/github/stalvatero/Letter/icons"
             );
         }
+
+        /* Every window (main, compose, event editor…) may hold a WebKit view. */
+        this.window_added.connect (guard_monitor_signals);
 
         Utils.bind_app_settings (this.settings);
         Utils.migrate_legacy_app_dirs ();

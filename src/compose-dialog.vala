@@ -44,6 +44,10 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
     private bool attachment_offer_done;
     private bool draft_save_in_progress;
     private bool draft_save_queued;
+    /* Saved by the timer, not by the user: closing still asks, and Discard
+     * removes that draft. */
+    private bool autosaved_unconfirmed;
+    private const uint AUTOSAVE_SECONDS = 30;
     private GenericSet<string> original_participants = new GenericSet<string> (str_hash, str_equal);
     private uint signature_index;
     private string compose_id;
@@ -295,6 +299,12 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
         add_file_drop_target (this);
 
         close_request.connect (on_close_request);
+        Timeout.add_seconds (AUTOSAVE_SECONDS, () => {
+            if (this.force_close)
+                return Source.REMOVE;
+            autosave_draft.begin ();
+            return Source.CONTINUE;
+        });
         add_send_shortcut ();
         update_send_sensitive ();
     }
@@ -444,7 +454,7 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
         } catch (Error e) {
         }
 
-        if (!has_unsaved_changes (body)) {
+        if (!has_unsaved_changes (body) && !this.autosaved_unconfirmed) {
             this.force_close = true;
             this.prompting = false;
             close ();
@@ -673,7 +683,7 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
     private async void prompt_close () {
         this.prompting = true;
         present_for_attention ();
-        var updating = this.editing_draft != null;
+        var updating = this.editing_draft != null && !this.autosaved_unconfirmed;
         var dialog = new Adw.AlertDialog (
             updating ? _("Save changes to draft?") : _("Save this message as a draft?"),
             updating
@@ -715,7 +725,34 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
     }
 
     private async bool save_draft () throws Error {
-        return yield save_draft_to_folder ();
+        var saved = yield save_draft_to_folder ();
+        if (saved)
+            this.autosaved_unconfirmed = false;
+        return saved;
+    }
+
+    /* A crash, a power cut or a forgotten window must not cost a long
+     * message: changed content goes to Drafts every AUTOSAVE_SECONDS. */
+    private async void autosave_draft () {
+        if (this.force_close || this.sending || this.prompting
+            || !this.toolbar_live || this.draft_save_in_progress)
+            return;
+        string body;
+        try {
+            body = yield this.body_view.get_plain ();
+        } catch (Error e) {
+            return;
+        }
+        if (!has_unsaved_changes (body) || this.force_close || this.sending)
+            return;
+        try {
+            if (yield save_draft_to_folder ()) {
+                this.autosaved_unconfirmed = true;
+                Utils.sync_log ("compose: draft autosaved");
+            }
+        } catch (Error e) {
+            debug ("Draft autosave failed: %s", e.message);
+        }
     }
 
     private async bool save_draft_to_folder () throws Error {
@@ -826,6 +863,11 @@ public class Mail.ComposeWindow : Adw.ApplicationWindow {
         this.send_button.sensitive = false;
         Idle.add (send.callback);
         yield;
+        /* An autosave in flight would leave its draft behind after sending. */
+        while (this.draft_save_in_progress) {
+            Timeout.add (50, send.callback);
+            yield;
+        }
 
         string plain;
         string html;
