@@ -44,6 +44,14 @@ public class Mail.RoutingMailBackend : Object, MailBackend {
         }
     }
 
+    public ListOutcome list_outcome (Account account, Folder folder) {
+        return engine (account).list_outcome (account, folder);
+    }
+
+    public bool folder_has_pending_mutations (Account account, Folder folder) {
+        return engine (account).folder_has_pending_mutations (account, folder);
+    }
+
     public RoutingMailBackend () {
         this.imap = new ImapMailBackend ();
         this.graph = new GraphMailBackend ();

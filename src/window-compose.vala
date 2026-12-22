@@ -1,6 +1,52 @@
 /* Mail.Window — sent and draft handling, compose, reply and forward. */
 
 public partial class Mail.Window {
+    private static bool compose_recovery_done;
+
+    /* Reopen messages whose window never closed (crash, power cut). */
+    private void restore_unsaved_compose () {
+        if (compose_recovery_done)
+            return;
+        compose_recovery_done = true;
+        var app = get_application () as Application;
+        if (app == null || this.mail_session == null)
+            return;
+        var copies = ComposeRecovery.leftovers ();
+        for (uint i = 0; i < copies.length; i++) {
+            var copy = copies[i];
+            Account? account = null;
+            for (uint n = 0; n < app.accounts.items.get_n_items (); n++) {
+                var a = app.accounts.items.get_item (n) as Account;
+                if (a != null && (a.source_uid ?? a.uid) == copy.account_uid) {
+                    account = a;
+                    break;
+                }
+            }
+            account = account ?? this.selected_account;
+            Utils.sync_log ("compose recovery — reopening an unsaved message");
+            var compose = new ComposeWindow (
+                app,
+                this.mail_session,
+                app.accounts,
+                account,
+                copy.to,
+                copy.cc,
+                copy.subject,
+                copy.content (),
+                copy.is_forward,
+                copy.bcc,
+                true
+            );
+            compose.adopt_compose_id (copy.id);
+            var thread = copy.thread_parent ();
+            if (thread != null)
+                compose.set_thread_parent (thread);
+            if (copy.attachments.length > 0)
+                compose.attach_pending_files (copy.attachments);
+            compose.present ();
+            compose.mark_recovered ();
+        }
+    }
     private void on_message_sent (Account account, Message? sent) {
         if (sent == null || !is_current_account (account))
             return;

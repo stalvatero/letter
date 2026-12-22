@@ -13,14 +13,15 @@ public class Mail.ImapMailBackend : Object, MailBackend {
     /* Per align call (until-done): 4×500 so Window can paint/save between slices. */
     public const uint LIST_HEADER_UNTIL_DONE_SLICES = 4;
 
-    private bool _header_sync_busy;
+    private int header_sync_depth;
+    private HashTable<string, ListOutcome> list_outcomes = new HashTable<string, ListOutcome> (str_hash, str_equal);
     private bool _last_list_refresh_incomplete;
     private bool _last_list_refresh_failed;
     private bool _last_list_refresh_completed;
     private bool _last_list_refresh_authoritative;
 
     public bool header_sync_busy {
-        get { return this._header_sync_busy; }
+        get { return this.header_sync_depth > 0; }
     }
     public bool last_list_refresh_incomplete {
         get { return this._last_list_refresh_incomplete; }
@@ -109,6 +110,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         public GenericArray<string> uids;
         public string flag_atom; /* \\Seen / \\Flagged */
         public bool add;
+        public uint attempts;
     }
 
     private class TransferJob {
@@ -117,6 +119,7 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         public Folder destination;
         public GenericArray<string> uids;
         public bool delete_original;
+        public uint attempts;
     }
 
     public ImapMailBackend () {
@@ -226,10 +229,13 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             this._last_list_refresh_failed = false;
             this._last_list_refresh_incomplete = false;
             this._last_list_refresh_authoritative = false;
+            this.list_outcomes.set (folder_key (account, folder), new ListOutcome () {
+                completed = true,
+            });
             return previous ?? new GenericArray<Message> ();
         }
 
-        this._header_sync_busy = true;
+        this.header_sync_depth++;
         this._last_list_refresh_incomplete = false;
         this._last_list_refresh_failed = false;
         this._last_list_refresh_completed = false;
@@ -261,11 +267,19 @@ public class Mail.ImapMailBackend : Object, MailBackend {
             yield;
             if (error != null) {
                 this._last_list_refresh_failed = true;
+                this.list_outcomes.set (folder_key (account, folder), new ListOutcome () {
+                    failed = true,
+                });
                 throw error;
             }
             this._last_list_refresh_incomplete = incomplete;
             this._last_list_refresh_completed = !incomplete;
             this._last_list_refresh_authoritative = !incomplete;
+            this.list_outcomes.set (folder_key (account, folder), new ListOutcome () {
+                incomplete = incomplete,
+                completed = !incomplete,
+                authoritative = !incomplete,
+            });
             var listed = result ?? new GenericArray<Message> ();
             sort_by_date_desc (listed);
             /* Tip (incomplete): merge into prior Letter headers so a 2500-cap
@@ -284,8 +298,27 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 prune_orphan_bodies (account, folder, listed);
             return listed;
         } finally {
-            this._header_sync_busy = false;
+            this.header_sync_depth--;
         }
+    }
+
+    public ListOutcome list_outcome (Account account, Folder folder) {
+        return this.list_outcomes.get (folder_key (account, folder))
+            ?? new ListOutcome () { failed = true };
+    }
+
+    public bool folder_has_pending_mutations (Account account, Folder folder) {
+        for (uint i = 0; i < this.flag_queue.length; i++) {
+            var job = this.flag_queue[i];
+            if (imap_job_touches_folder (account, folder, job.account, job.folder))
+                return true;
+        }
+        for (uint i = 0; i < this.transfer_queue.length; i++) {
+            var job = this.transfer_queue[i];
+            if (imap_job_touches_folder (account, folder, job.account, job.from, job.destination))
+                return true;
+        }
+        return false;
     }
 
     private GenericArray<Message> list_messages_sync (
@@ -2107,8 +2140,15 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         Account? scope_account = null,
         Folder? scope_folder = null
     ) throws Error {
-        if (this.flush_running)
+        if (this.flush_running) {
+            /* Wait for the flush in progress: the caller reads the server
+             * next and must not see a move that is still on its way. */
+            while (this.flush_running) {
+                Timeout.add (100, flush_queues_async.callback);
+                yield;
+            }
             return;
+        }
         this.flush_running = true;
         try {
             uint fi = 0;
@@ -2121,15 +2161,31 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                     continue;
                 }
                 this.flag_queue.remove_index (fi);
-                yield run_on_imap_thread (() => {
-                    var client = open_client (job.account, cancellable);
-                    try {
-                        client.select (job.folder.full_name, cancellable);
-                        client.uid_store_flags (job.uids, job.flag_atom, job.add, cancellable);
-                    } finally {
-                        client.logout (null);
+                try {
+                    yield run_on_imap_thread (() => {
+                        var client = open_client (job.account, cancellable);
+                        try {
+                            client.select (job.folder.full_name, cancellable);
+                            client.uid_store_flags (job.uids, job.flag_atom, job.add, cancellable);
+                        } finally {
+                            client.logout (null);
+                        }
+                    });
+                } catch (Error e) {
+                    /* The job used to be lost here (removed, then the error
+                     * escaped). Keep it unless the server keeps refusing. */
+                    if (!keep_failed_job (ref job.attempts, e, "flag %s in “%s”".printf (
+                            job.flag_atom, job.folder.name))) {
+                        maybe_clear_folder_pending_flags (job.account, job.folder);
+                        continue;
                     }
-                });
+                    this.flag_queue.insert ((int) fi, job);
+                    if (MutationErrors.is_permanent (e)) {
+                        fi++;
+                        continue;
+                    }
+                    throw e;
+                }
                 maybe_clear_folder_pending_flags (job.account, job.folder);
                 Utils.sync_log ("imap flag flushed %s %s %u in “%s”".printf (
                     job.add ? "+" : "-",
@@ -2152,18 +2208,39 @@ public class Mail.ImapMailBackend : Object, MailBackend {
                 uint limit = uint.min (job.uids.length, 25);
                 for (uint i = 0; i < limit; i++)
                     chunk.add (job.uids[i]);
-                yield run_on_imap_thread (() => {
-                    var client = open_client (job.account, cancellable);
-                    try {
-                        client.select (job.from.full_name, cancellable);
-                        if (job.delete_original)
-                            client.uid_move (chunk, job.destination.full_name, cancellable);
-                        else
-                            client.uid_copy (chunk, job.destination.full_name, cancellable);
-                    } finally {
-                        client.logout (null);
+                try {
+                    yield run_on_imap_thread (() => {
+                        var client = open_client (job.account, cancellable);
+                        try {
+                            client.select (job.from.full_name, cancellable);
+                            if (job.delete_original)
+                                client.uid_move (chunk, job.destination.full_name, cancellable);
+                            else
+                                client.uid_copy (chunk, job.destination.full_name, cancellable);
+                        } finally {
+                            client.logout (null);
+                        }
+                    });
+                } catch (Error e) {
+                    var what = "%s “%s” → “%s”".printf (
+                        job.delete_original ? "move" : "copy",
+                        job.from.name,
+                        job.destination.name
+                    );
+                    if (!keep_failed_job (ref job.attempts, e, what)) {
+                        /* Give the messages back to the source folder. */
+                        for (uint i = 0; i < job.uids.length; i++)
+                            unretire_moved_uid (job.account, job.from, job.uids[i]);
+                        this.transfer_queue.remove_index (ti);
+                        transfer_failed (job.account, job.from, job.uids, e.message);
+                        continue;
                     }
-                });
+                    if (MutationErrors.is_permanent (e)) {
+                        ti++;
+                        continue;
+                    }
+                    throw e;
+                }
                 for (uint i = 0; i < chunk.length; i++) {
                     unretire_moved_uid (job.account, job.from, chunk[i]);
                     if (job.delete_original)
@@ -2184,6 +2261,24 @@ public class Mail.ImapMailBackend : Object, MailBackend {
         } finally {
             this.flush_running = false;
         }
+    }
+
+    /* Count a failed push and say whether to keep the job. Only answers from
+     * the server count: offline, the job waits however long it takes. */
+    private static bool keep_failed_job (ref uint attempts, Error e, string what) {
+        if (e is IOError.CANCELLED)
+            return true;
+        if (MutationErrors.server_answered (e))
+            attempts++;
+        var limit = MutationErrors.is_permanent (e)
+            ? MutationErrors.PERMANENT_ATTEMPTS
+            : MutationErrors.TRANSIENT_ATTEMPTS;
+        if (attempts < limit) {
+            Utils.sync_log ("imap %s failed (try %u): %s".printf (what, attempts, e.message));
+            return true;
+        }
+        Utils.sync_log ("imap %s dropped after %u tries: %s".printf (what, attempts, e.message));
+        return false;
     }
 
     private void maybe_clear_folder_pending_flags (Account account, Folder folder) {

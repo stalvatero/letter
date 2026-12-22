@@ -22,14 +22,15 @@ public class Mail.GraphMailBackend : Object, MailBackend {
      * Matches Window.LARGE_HEADER_GAP. */
     private const int HEADER_SYNC_GAP = 500;
 
-    private bool _header_sync_busy;
+    private int header_sync_depth;
+    private HashTable<string, ListOutcome> list_outcomes;
     private bool _last_list_refresh_incomplete;
     private bool _last_list_refresh_failed;
     private bool _last_list_refresh_completed;
     private bool _last_list_refresh_authoritative;
 
     public bool header_sync_busy {
-        get { return this._header_sync_busy; }
+        get { return this.header_sync_depth > 0; }
     }
     public bool last_list_refresh_incomplete {
         get { return this._last_list_refresh_incomplete; }
@@ -50,6 +51,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         public GenericArray<string> uids;
         public bool is_seen; /* false → flagged */
         public bool add;
+        public uint attempts;
     }
 
     private class TransferJob {
@@ -58,6 +60,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         public Folder destination;
         public GenericArray<string> uids;
         public bool delete_original;
+        public uint attempts;
     }
 
     private const int64 BODY_RAM_TTL_US = 10 * 60 * TimeSpan.SECOND;
@@ -100,6 +103,7 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         this.header_list_next = new HashTable<string, string> (str_hash, str_equal);
         this.header_list_accum = new HashTable<string, GenericArray<Message>> (str_hash, str_equal);
         this.prefetch_cursor = new HashTable<string, int> (str_hash, str_equal);
+        this.list_outcomes = new HashTable<string, ListOutcome> (str_hash, str_equal);
         this.flag_queue = new GenericArray<FlagJob> ();
         this.transfer_queue = new GenericArray<TransferJob> ();
         this.folders_pending_flags = new HashTable<string, uint8> (str_hash, str_equal);
@@ -258,18 +262,18 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         bool high = false,
         uint refresh_timeout_seconds = 0
     ) throws Error {
-        this._header_sync_busy = true;
         this._last_list_refresh_incomplete = false;
         this._last_list_refresh_failed = false;
         this._last_list_refresh_completed = false;
         this._last_list_refresh_authoritative = false;
 
         if (!refresh && previous != null && previous.length > 0) {
-            this._header_sync_busy = false;
             this._last_list_refresh_completed = true;
             this._last_list_refresh_authoritative = true;
+            note_list_outcome (account, folder, false, false);
             return previous;
         }
+        this.header_sync_depth++;
 
         GenericArray<Message>? result = null;
         Error? error = null;
@@ -300,14 +304,16 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         });
         yield;
 
-        this._header_sync_busy = false;
+        this.header_sync_depth--;
         if (error != null) {
             this._last_list_refresh_failed = true;
+            note_list_outcome (account, folder, false, true);
             throw error;
         }
         this._last_list_refresh_incomplete = incomplete;
         this._last_list_refresh_completed = !incomplete;
         this._last_list_refresh_authoritative = !incomplete;
+        note_list_outcome (account, folder, incomplete, false);
         var listed = result ?? new GenericArray<Message> ();
         /* Delta path already merged upserts/@removed into the full list.
          * Legacy tip merge would resurrect deleted UIDs from previous. */
@@ -321,6 +327,35 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                 listed = merge_tip_into_previous (previous, listed);
         }
         return listed;
+    }
+
+    private void note_list_outcome (Account account, Folder folder, bool incomplete, bool failed) {
+        var outcome = new ListOutcome () {
+            incomplete = incomplete,
+            failed = failed,
+            completed = !failed && !incomplete,
+            authoritative = !failed && !incomplete,
+        };
+        this.list_outcomes.set (folder_key (account, folder), outcome);
+    }
+
+    public ListOutcome list_outcome (Account account, Folder folder) {
+        return this.list_outcomes.get (folder_key (account, folder))
+            ?? new ListOutcome () { failed = true };
+    }
+
+    public bool folder_has_pending_mutations (Account account, Folder folder) {
+        for (uint i = 0; i < this.flag_queue.length; i++) {
+            var job = this.flag_queue[i];
+            if (job_touches_folder (account, folder, job.account, job.folder))
+                return true;
+        }
+        for (uint i = 0; i < this.transfer_queue.length; i++) {
+            var job = this.transfer_queue[i];
+            if (job_touches_folder (account, folder, job.account, job.from, job.destination))
+                return true;
+        }
+        return false;
     }
 
     internal static GenericArray<Message> merge_tip_into_previous (
@@ -2617,9 +2652,21 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         ));
     }
 
+    /* A second flush waits for the one in progress instead of returning at
+     * once: callers flush before reading the server (R1) and must not read
+     * while a move is still on its way. */
+    private async void wait_for_running_flush () {
+        while (this.flush_running) {
+            Timeout.add (100, wait_for_running_flush.callback);
+            yield;
+        }
+    }
+
     private async void flush_pending_mutations_async () throws Error {
-        if (this.flush_running)
+        if (this.flush_running) {
+            yield wait_for_running_flush ();
             return;
+        }
         if (this.flag_queue.length == 0 && this.transfer_queue.length == 0)
             return;
         this.flush_running = true;
@@ -2639,8 +2686,10 @@ public class Mail.GraphMailBackend : Object, MailBackend {
         Account account,
         Folder folder
     ) throws Error {
-        if (this.flush_running)
+        if (this.flush_running) {
+            yield wait_for_running_flush ();
             return;
+        }
         if (this.flag_queue.length == 0 && this.transfer_queue.length == 0)
             return;
         this.flush_running = true;
@@ -2797,8 +2846,33 @@ public class Mail.GraphMailBackend : Object, MailBackend {
                     );
                     continue;
                 }
+                if (MutationErrors.server_answered (push_error))
+                    job.attempts++;
+                var permanent = MutationErrors.is_permanent (push_error);
+                var limit = permanent
+                    ? MutationErrors.PERMANENT_ATTEMPTS
+                    : MutationErrors.TRANSIENT_ATTEMPTS;
+                if (job.attempts >= limit && limit > 0) {
+                    /* Refused too often: drop it so it stops holding the
+                     * folder. The next align shows the server's flag. */
+                    clear_folder_pending_flags (job.account, job.folder);
+                    Utils.sync_log (
+                        "graph flag dropped after %u tries in “%s” (%u): %s".printf (
+                            job.attempts,
+                            job.folder.name,
+                            job.uids.length,
+                            push_error.message
+                        )
+                    );
+                    continue;
+                }
                 this.flag_queue.insert ((int) i, job);
-                warning ("GraphMailBackend flag push: %s", push_error.message);
+                warning ("GraphMailBackend flag push (try %u): %s", job.attempts, push_error.message);
+                if (permanent) {
+                    /* This job only — later jobs may still get through. */
+                    i++;
+                    continue;
+                }
                 break;
             }
             clear_folder_pending_flags (job.account, job.folder);
@@ -2879,13 +2953,38 @@ public class Mail.GraphMailBackend : Object, MailBackend {
             }
             if (retry.length > 0) {
                 job.uids = retry;
+                if (push_error != null && MutationErrors.server_answered (push_error))
+                    job.attempts++;
+                var permanent = push_error != null && MutationErrors.is_permanent (push_error);
+                var limit = permanent
+                    ? MutationErrors.PERMANENT_ATTEMPTS
+                    : MutationErrors.TRANSIENT_ATTEMPTS;
+                var reason = push_error != null ? push_error.message : _("Move failed");
+                if (job.attempts >= limit) {
+                    /* Refused too often: give the messages back to the source
+                     * folder (transfer_failed un-hides them) and stop holding
+                     * the folder's header sync. */
+                    Utils.sync_log ("graph %s dropped after %u tries “%s” → “%s” %u: %s".printf (
+                        delete_original ? "move" : "copy",
+                        job.attempts,
+                        job.from.name,
+                        job.destination.name,
+                        retry.length,
+                        reason
+                    ));
+                    transfer_failed (job.account, job.from, retry, reason);
+                    continue;
+                }
                 this.transfer_queue.insert ((int) i, job);
-                warning ("GraphMailBackend %s push: %s".printf (
+                warning ("GraphMailBackend %s push (try %u): %s".printf (
                     delete_original ? "move" : "copy",
-                    push_error != null ? push_error.message : "partial failure"
+                    job.attempts,
+                    reason
                 ));
-                transfer_failed (job.account, job.from, retry,
-                    push_error != null ? push_error.message : _("Move failed"));
+                if (permanent) {
+                    i++;
+                    continue;
+                }
                 break;
             }
             /* Keep source UIDs retired after a successful Graph move. Tip-merge

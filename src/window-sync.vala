@@ -48,22 +48,17 @@ public partial class Mail.Window {
         return a != null && Account.is_letter_engine_backend (a.backend_name);
     }
 
-    private GenericArray<Folder> sync_folder_order (bool force_full_cascade = false) {
+    /* full_cascade: letter-graph I1 (and its resume) walks Inbox → Sent/
+     * Archive → other → Trash/Junk. Everything else (letter-graph I3, every
+     * letter-imap pass) is the Inbox tree plus the open folder; Archive,
+     * Sent and peer labels sync on click (I4) or Update Folder. A resumed
+     * I1 must use the order its cursor was written with. */
+    private GenericArray<Folder> sync_folder_order (bool full_cascade, string tag) {
         var source = folders_from_tree (false);
-        /* letter-graph I1 (startup): full cascade Inbox→Sent→Archive→other→
-         * Trash/Junk (Regole Globali / New Identity). letter-graph I3 and
-         * letter-imap timer: Inbox + real children only (+ open folder).
-         * Peer labels (Gmail Importanti, Archivio SMS, …) and Archive/Sent
-         * are I4 click tip / Update Folder — not the new-mail timer.
-         * force_full_cascade: timer resume of an I1 cursor must use the same
-         * order the cursor was written with — slim scout remaps index 5 from
-         * Archivio to Posposto and aborts the Archive walk. */
-        var graph_startup_full = this.selected_account != null
-            && this.selected_account.backend_name == "letter-graph"
-            && (force_full_cascade
-                || this.startup_sync_active
-                || this.sync_log_name == "startup sync");
-        if (is_letter_imap_account () && !graph_startup_full) {
+        var graph_full = full_cascade
+            && this.selected_account != null
+            && this.selected_account.backend_name == "letter-graph";
+        if (is_letter_imap_account () && !graph_full) {
             var slim = new GenericArray<Folder> ();
             var seen = new HashTable<string, uint8> (str_hash, str_equal);
             Folder? open = this.selected_folder;
@@ -87,10 +82,7 @@ public partial class Mail.Window {
                 seen.set (open.full_name, 1);
             }
             Utils.sync_log (
-                "%s order (inbox-tree scout tip): %u folder(s)".printf (
-                    this.sync_log_name,
-                    slim.length
-                )
+                "%s order (inbox-tree scout tip): %u folder(s)".printf (tag, slim.length)
             );
             return slim;
         }
@@ -111,7 +103,7 @@ public partial class Mail.Window {
         }
         Utils.sync_log (
             "%s order: inbox=%u sent/archive=%u other=%u trash/junk=%u".printf (
-                this.sync_log_name,
+                tag,
                 groups[0].length,
                 groups[1].length,
                 groups[2].length,
@@ -121,14 +113,17 @@ public partial class Mail.Window {
         return ordered;
     }
 
-    private async bool refresh_sync_tree (Account account, Cancellable cancellable) {
+    private async bool refresh_sync_tree (SyncSession s, string tag) {
+        var account = s.account;
         note_background_status (_("Checking folders…"));
-        Utils.sync_log ("%s — refresh folder tree".printf (this.sync_log_name));
+        Utils.sync_log ("%s — refresh folder tree".printf (tag));
         GenericArray<Folder> folders;
         try {
-            folders = yield this.mail_session.list_folders (account, cancellable, true);
+            folders = yield this.mail_session.list_folders (account, s.cancellable, true);
         } catch (Error e) {
-            Utils.sync_log ("%s — refresh folder tree failed: %s".printf (this.sync_log_name, e.message));
+            if (!s.alive || Utils.is_cancelled_error (e))
+                return false;
+            Utils.sync_log ("%s — refresh folder tree failed: %s".printf (tag, e.message));
             /* Keep cached sidebar; drop any full-page align spinner left from open. */
             if (this.selected_folder != null)
                 present_folder_sync_failure (account, this.selected_folder, e.message);
@@ -136,7 +131,7 @@ public partial class Mail.Window {
                 show_toast (_("Could not refresh folders: %s").printf (Utils.readable_sync_error (e.message)));
             return false;
         }
-        if (!is_current_account (account) || cancellable.is_cancelled () || folders.length == 0)
+        if (!s.alive || !is_current_account (account) || folders.length == 0)
             return false;
         var added = new GenericArray<string> ();
         var resolved = reuse_sidebar_folders (folders, added);
@@ -146,7 +141,7 @@ public partial class Mail.Window {
         this.folder_tree_needs_refresh = false;
         Utils.sync_log (
             "%s — tree %s (%u folders)".printf (
-                this.sync_log_name,
+                tag,
                 added.length == 0 ? "unchanged" : "updated",
                 resolved.length
             )
@@ -154,53 +149,90 @@ public partial class Mail.Window {
         return true;
     }
 
-    private async void flush_pending_before_sync (Folder? scope = null) {
-        if (scope != null && this.selected_account != null) {
-            Utils.sync_log (
-                "%s — scoped flush for “%s”".printf (this.sync_log_name, scope.name)
-            );
-            yield this.mail_session.flush_pending_local_changes_for_folder (
-                this.selected_account,
-                scope
-            );
+    /* R1: queued moves and flags reach the server before Letter reads it.
+     * Callers hold the header lane so no align runs meanwhile. */
+    private async void flush_pending_before_sync (Account account, Folder? scope, string tag) {
+        if (scope != null) {
+            Utils.sync_log ("%s — scoped flush for “%s”".printf (tag, scope.name));
+            yield this.mail_session.flush_pending_local_changes_for_folder (account, scope);
             return;
         }
-        Utils.sync_log ("%s — flush pending moves/flags".printf (this.sync_log_name));
+        Utils.sync_log ("%s — flush pending moves/flags".printf (tag));
         yield this.mail_session.flush_pending_local_changes_async ();
     }
 
-    /* Startup and scheduled sync step aside while the clicked folder runs.
-     * Not used from inside folder sync itself (that would wait on its own flag). */
-    private async void wait_for_folder_sync () {
-        if (this.folder_sync_pending_name == null && !this.folder_sync_active)
+    /* Send goes before every header flow, and an opened message before the
+     * background ones (P0). Update Folder waits for nobody. */
+    private async void wait_for_foreground (SyncSession s, SyncMode mode) {
+        if (mode == SyncMode.UPDATE)
             return;
-        Utils.sync_log (
-            "%s paused — click on “%s”".printf (
-                this.sync_log_name,
-                this.folder_sync_pending_name ?? "?"
-            )
-        );
-        while (!this.tearing_down
-            && (this.folder_sync_pending_name != null || this.folder_sync_active)) {
-            Timeout.add (200, wait_for_folder_sync.callback);
+        var logged = false;
+        while (s.alive && !this.tearing_down
+            && (this.send_in_progress || this.body_fetch_active)) {
+            if (!logged) {
+                Utils.sync_log_detail ("%s waits — %s".printf (
+                    mode.label (),
+                    this.send_in_progress ? "send in progress" : "opening a message"
+                ));
+                logged = true;
+            }
+            Timeout.add (300, wait_for_foreground.callback);
             yield;
         }
-        if (!this.tearing_down)
-            Utils.sync_log ("%s resume after click".printf (this.sync_log_name));
+    }
+
+    /* Hold the account's header lane for one piece of work (a flush or one
+     * align slice). Release with s.lane.release (). False: session gone. */
+    private async bool take_header_lane (SyncSession s, SyncMode mode) {
+        while (s.alive && !this.tearing_down) {
+            yield wait_for_foreground (s, mode);
+            if (!s.alive || this.tearing_down)
+                return false;
+            if (!yield s.lane.acquire (mode.priority ()))
+                return false;
+            if (!s.alive || this.tearing_down) {
+                s.lane.release ();
+                return false;
+            }
+            /* A send or an open started while this waiter queued: go behind it. */
+            if (mode != SyncMode.UPDATE && (this.send_in_progress || this.body_fetch_active)) {
+                s.lane.release ();
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     /* An opened message and search go ahead of background body downloads. */
-    private async void wait_for_body_fetch () {
+    private async void wait_for_body_fetch (SyncSession s, string tag) {
         if (!this.body_fetch_active && !this.search_busy)
             return;
         var why = this.body_fetch_active ? "open body" : "search";
-        Utils.sync_log ("%s bodies paused — %s".printf (this.sync_log_name, why));
-        while (!this.tearing_down && (this.body_fetch_active || this.search_busy)) {
+        Utils.sync_log_detail ("%s bodies paused — %s".printf (tag, why));
+        while (s.alive && !this.tearing_down && (this.body_fetch_active || this.search_busy)) {
             Timeout.add (200, wait_for_body_fetch.callback);
             yield;
         }
-        if (!this.tearing_down)
-            Utils.sync_log ("%s bodies resume".printf (this.sync_log_name));
+    }
+
+    private async void wait_if_sending (SyncSession s) {
+        while (this.send_in_progress && s.alive && !this.tearing_down) {
+            Timeout.add (300, wait_if_sending.callback);
+            yield;
+        }
+    }
+
+    /* The session for the account on screen; a new one after a switch. */
+    private SyncSession? current_sync () {
+        var account = this.selected_account;
+        if (account == null)
+            return null;
+        if (this.sync != null && this.sync.alive && accounts_are_same (this.sync.account, account))
+            return this.sync;
+        this.sync?.retire ();
+        this.sync = new SyncSession (account);
+        return this.sync;
     }
 
     private void request_folder_sync (Folder folder) {
@@ -211,117 +243,61 @@ public partial class Mail.Window {
             return;
         if (!network_is_available ())
             return;
-        this.folder_sync_pending_name = folder.full_name;
-        var serial = ++this.folder_sync_serial;
+        var s = current_sync ();
+        if (s == null)
+            return;
+        var serial = ++s.folder_serial;
         Utils.sync_log ("folder sync — cache “%s”".printf (folder.name));
-        run_folder_sync.begin (folder, serial);
+        run_folder_sync.begin (s, folder, serial);
     }
 
-    private async void run_folder_sync (Folder folder, uint serial) {
-        var account = this.selected_account;
-        if (this.mail_session == null || account == null)
-            return;
-        var logged_wait = false;
-        var headers_already = false;
-        while (!this.tearing_down && serial == this.folder_sync_serial) {
-            if (this.camel_align_busy && this.camel_align_full_name == folder.full_name) {
-                headers_already = true;
-                Timeout.add (300, run_folder_sync.callback);
-                yield;
-                continue;
-            }
-            if (this.camel_align_busy) {
-                if (!logged_wait) {
-                    Utils.sync_log_detail (
-                        "folder sync waits — headers “%s” still open (delta link)".printf (
-                            this.camel_align_name ?? "?"
-                        )
-                    );
-                    logged_wait = true;
-                }
-                Timeout.add (300, run_folder_sync.callback);
-                yield;
-                continue;
-            }
-            if (this.folder_sync_active && this.folder_sync_running_serial != serial) {
-                Timeout.add (200, run_folder_sync.callback);
-                yield;
-                continue;
-            }
-            break;
-        }
-        if (this.tearing_down || serial != this.folder_sync_serial)
-            return;
-
-        this.folder_sync_active = true;
-        this.folder_sync_running_serial = serial;
-        var prev_log = this.sync_log_name;
-        this.sync_log_name = "folder sync";
+    /* I4: scoped flush, then this folder's headers, then its bodies first in
+     * the body lane. Waits at most one slice of a running walk. */
+    private async void run_folder_sync (SyncSession s, Folder folder, uint serial) {
+        var account = s.account;
+        const string TAG = "folder sync";
+        s.folder_syncs++;
         try {
-            /* I4 beat A — R4.1 scoped flush (from/dest = open folder) before
-             * align. Timer / startup / F5 still use the full flush. */
-            yield flush_pending_before_sync (folder);
-            if (this.tearing_down || serial != this.folder_sync_serial
-                || !is_current_account (account) || !is_current_folder (folder))
+            if (!yield take_header_lane (s, SyncMode.FOLDER))
                 return;
-            var ok = headers_already;
-            if (!headers_already)
-                ok = yield align_folder_headers (account, folder);
-            if (this.tearing_down || serial != this.folder_sync_serial || !is_current_account (account))
+            if (serial != s.folder_serial || !is_current_folder (folder)) {
+                s.lane.release ();
                 return;
-            if (!is_current_folder (folder))
-                return;
-            if (ok) {
-                if (this.idle_cancellable == null)
-                    this.idle_cancellable = new Cancellable ();
-                yield prefetch_folder_bodies (account, folder, this.idle_cancellable, false);
-            } else if (is_current_folder (folder)) {
-                /* Tip/until-done returned false without painting — drop spinner. */
-                present_folder_sync_failure (account, folder, this.last_align_error);
             }
-            if (serial == this.folder_sync_serial && is_current_folder (folder))
-                Utils.sync_log ("folder sync finished “%s”".printf (folder.name));
+            /* R4.1 — only jobs from/to this folder; the timer flushes the rest. */
+            yield flush_pending_before_sync (account, folder, TAG);
+            s.lane.release ();
+            if (!s.alive || serial != s.folder_serial || !is_current_folder (folder))
+                return;
+            var result = yield align_folder_headers (s, account, folder, SyncMode.FOLDER, serial);
+            if (!s.alive || serial != s.folder_serial || !is_current_folder (folder))
+                return;
+            if (result == AlignResult.DONE || result == AlignResult.OPEN)
+                queue_folder_bodies (s, folder, true);
+            Utils.sync_log ("folder sync finished “%s” (%s)".printf (folder.name, result.to_string ()));
         } finally {
-            if (this.folder_sync_running_serial == serial) {
-                this.sync_log_name = prev_log;
-                this.folder_sync_active = false;
-                if (this.folder_sync_pending_name == folder.full_name && serial == this.folder_sync_serial)
-                    this.folder_sync_pending_name = null;
-            }
-            if (!this.tearing_down && !this.send_in_progress)
-                flush_parked_mail_check ();
+            s.folder_syncs--;
         }
     }
 
-    private async void wait_if_sending () {
-        if (!this.send_in_progress || this.tearing_down)
-            return;
-        Utils.sync_log ("%s paused between folders — send in progress".printf (this.sync_log_name));
-        while (this.send_in_progress && !this.tearing_down) {
-            Timeout.add (300, wait_if_sending.callback);
-            yield;
-        }
-        Utils.sync_log ("%s resume after send".printf (this.sync_log_name));
-    }
-
-    private async bool align_folder_headers (Account account, Folder folder, bool user_force = false) {
-        /* A folder that already has its list gets the short tip. Pages already
-         * received stay saved, so a tip cut at 15s continues from that page.
-         * An empty folder goes straight to until-done. A silent server still
-         * ends the slice (see the stall check in refresh_folder_info).
-         * Letter IMAP: a tip-sized cache far behind STATUS (All Mail 16k vs
-         * 2500) must until-done walk — otherwise the oldest visible row stays
-         * stuck mid-decade. */
+    private async AlignResult align_folder_headers (
+        SyncSession s,
+        Account account,
+        Folder folder,
+        SyncMode mode,
+        uint folder_serial = 0
+    ) {
+        /* Only what the user asked for counts as activity for the Graph
+         * body worker; a background walk must not hold body downloads. */
         var letter_graph = account.backend_name == "letter-graph";
         GraphBodyWorker? body_worker = null;
-        if (letter_graph && this.mail_session is RoutingMailBackend) {
+        if (letter_graph && (mode == SyncMode.FOLDER || mode == SyncMode.UPDATE)
+            && this.mail_session is RoutingMailBackend) {
             body_worker = ((RoutingMailBackend) this.mail_session).graph_body_worker (account);
             body_worker?.begin_interactive ();
         }
         try {
-            return yield align_folder_headers_inner (
-                account, folder, user_force, letter_graph
-            );
+            return yield align_folder_headers_inner (s, account, folder, mode, letter_graph, folder_serial);
         } finally {
             body_worker?.end_interactive ();
         }
@@ -332,9 +308,11 @@ public partial class Mail.Window {
      * than the oldest message still on the server. Newer rows stay; the
      * delta tip still picks up a head that moved. */
     private async void trim_graph_retention_tail (
+        SyncSession s,
         Account account,
         Folder folder,
-        GenericArray<Message> cached
+        GenericArray<Message> cached,
+        string tag
     ) {
         if (!(this.mail_session is RoutingMailBackend))
             return;
@@ -343,16 +321,16 @@ public partial class Mail.Window {
             edge = yield ((RoutingMailBackend) this.mail_session).graph_folder_edges (
                 account,
                 folder,
-                this.idle_cancellable
+                s.cancellable
             );
         } catch (Error e) {
             if (!(e is IOError.CANCELLED) && !Utils.is_cancelled_error (e))
                 Utils.sync_log (
-                    "%s tail “%s” failed: %s".printf (this.sync_log_name, folder.name, e.message)
+                    "%s tail “%s” failed: %s".printf (tag, folder.name, e.message)
                 );
             return;
         }
-        if (edge == null)
+        if (edge == null || !s.alive)
             return;
         string? local_newest = null;
         int64 local_newest_date = 0;
@@ -389,27 +367,31 @@ public partial class Mail.Window {
         store_folder_messages (account, folder, kept, null, true, false, true);
     }
 
-    private async bool align_folder_headers_inner (
+    private async AlignResult align_folder_headers_inner (
+        SyncSession s,
         Account account,
         Folder folder,
-        bool user_force,
-        bool letter_graph
+        SyncMode mode,
+        bool letter_graph,
+        uint folder_serial
     ) {
+        var tag = mode.label ();
+        var user_force = mode == SyncMode.UPDATE;
         if (letter_graph && this.mail_session is RoutingMailBackend) {
             try {
                 yield ((RoutingMailBackend) this.mail_session).refresh_graph_folder_counts (
                     account,
                     folder,
-                    this.idle_cancellable
+                    s.cancellable
                 );
             } catch (Error e) {
                 if (!(e is IOError.CANCELLED) && !Utils.is_cancelled_error (e))
                     Utils.sync_log (
-                        "%s folder GET “%s” failed: %s".printf (
-                            this.sync_log_name, folder.name, e.message
-                        )
+                        "%s folder GET “%s” failed: %s".printf (tag, folder.name, e.message)
                     );
             }
+            if (!s.alive)
+                return AlignResult.CANCELLED;
         }
         var cached = this.message_cache.get (message_cache_key (account, folder));
         var warm = cached != null && cached.length > 0;
@@ -421,7 +403,9 @@ public partial class Mail.Window {
             && (int) cached.length > folder.server_total
             && !user_force
             && !graph_next_link_exists (account, folder)) {
-            yield trim_graph_retention_tail (account, folder, cached);
+            yield trim_graph_retention_tail (s, account, folder, cached, tag);
+            if (!s.alive)
+                return AlignResult.CANCELLED;
             cached = this.message_cache.get (message_cache_key (account, folder));
             warm = cached != null && cached.length > 0;
         }
@@ -456,6 +440,7 @@ public partial class Mail.Window {
         var force_full = lag_status || server_shrunk || undated_repair || user_force;
         var graph_has_resume = letter_graph && graph_next_link_exists (account, folder);
         var graph_has_delta = letter_graph && graph_delta_link_exists (account, folder);
+        var background = mode == SyncMode.STARTUP || mode == SyncMode.TIMER;
         /* With a saved @odata.deltaLink, I1/I3 tip is an incremental delta
          * round (upserts + @removed) — prefer that over until-done from
          * totalItemCount lag/shrink noise. Without .graph-delta, keep the
@@ -464,8 +449,7 @@ public partial class Mail.Window {
             && warm
             && !user_force
             && !graph_has_resume
-            && (this.sync_log_name == "startup sync"
-                || this.sync_log_name == "scheduled sync");
+            && background;
         var graph_headers_short = letter_graph
             && cached != null
             && folder.server_total > 0
@@ -477,13 +461,13 @@ public partial class Mail.Window {
             Utils.sync_log_detail (
                 graph_has_delta
                     ? "%s headers “%s” delta tip (checkpoint — lag/shrink via Graph delta, local %u Graph %d)".printf (
-                        this.sync_log_name,
+                        tag,
                         folder.name,
                         cached.length,
                         folder.server_total
                     )
                     : "%s headers “%s” soft tip (Graph warm — lag/shrink ignored on I1/I3, local %u Graph %d)".printf (
-                        this.sync_log_name,
+                        tag,
                         folder.name,
                         cached.length,
                         folder.server_total
@@ -494,7 +478,7 @@ public partial class Mail.Window {
         if (server_shrunk && force_full) {
             Utils.sync_log_detail (
                 "%s headers “%s” server shrunk (STATUS %d ← Letter %u) — until-done".printf (
-                    this.sync_log_name,
+                    tag,
                     folder.name,
                     folder.server_total,
                     cached.length
@@ -513,19 +497,18 @@ public partial class Mail.Window {
         var imap_open_tip_first = is_letter_imap_account (account)
             && !letter_graph
             && !user_force
-            && this.sync_log_name == "folder sync";
+            && mode == SyncMode.FOLDER;
         var graph_open_tip_first = letter_graph
             && !user_force
             && !warm
-            && (this.sync_log_name == "folder sync"
-                || this.sync_log_name == "startup sync");
+            && (mode == SyncMode.FOLDER || mode == SyncMode.STARTUP);
         /* Warm Graph lag on folder click: tip first, then escalate. */
         var graph_warm_tip_first = letter_graph
             && !user_force
             && warm
             && force_full
             && !graph_has_resume
-            && this.sync_log_name == "folder sync";
+            && mode == SyncMode.FOLDER;
         /* Empty on server + empty Letter: brief tip (SELECT→EXISTS 0), not a
          * full until-done queued behind Inbox. */
         var imap_empty_fast = is_letter_imap_account (account)
@@ -543,10 +526,10 @@ public partial class Mail.Window {
         var timeout = use_tip
             ? MailCache.REFRESH_INFO_BRIEF
             : MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
-        var mode = use_tip ? "tip" : "until-done";
+        var slice_mode = use_tip ? "tip" : "until-done";
         if (undated_repair)
             Utils.sync_log_detail ("%s headers “%s” undated-repair until-done".printf (
-                this.sync_log_name,
+                tag,
                 folder.name
             ));
         /* Startup/timer scout: tip merge only — do not escalate a warm
@@ -556,55 +539,89 @@ public partial class Mail.Window {
             && !letter_graph
             && !user_force
             && !force_full
-            && (this.sync_log_name == "scheduled sync"
-                || this.sync_log_name == "startup sync");
+            && background;
         var letter_imap = is_letter_imap_account (account) && !letter_graph;
         var first_pass = true;
-        while (!this.tearing_down) {
-            while (!begin_camel_align_slice (folder, user_force)) {
-                if (this.tearing_down)
-                    return false;
-                Timeout.add (500, align_folder_headers_inner.callback);
-                yield;
+        while (true) {
+            if (mode == SyncMode.FOLDER && folder_serial != s.folder_serial)
+                return AlignResult.CANCELLED;
+            if (!yield take_header_lane (s, mode))
+                return AlignResult.CANCELLED;
+            if (mode == SyncMode.FOLDER && folder_serial != s.folder_serial) {
+                s.lane.release ();
+                return AlignResult.CANCELLED;
             }
+            /* A queued move into or out of this folder would come back with
+             * the server list. Push it first; if it still waits (offline, or
+             * the server refuses it for now), skip the folder this time. */
+            if (first_pass && this.mail_session.folder_has_pending_mutations (account, folder)) {
+                yield this.mail_session.flush_pending_local_changes_for_folder (account, folder);
+                if (this.mail_session.folder_has_pending_mutations (account, folder)) {
+                    s.lane.release ();
+                    Utils.sync_log (
+                        "%s headers “%s” skipped — queued moves/flags still waiting".printf (
+                            tag,
+                            folder.name
+                        )
+                    );
+                    return AlignResult.PENDING;
+                }
+            }
+            var until_done = timeout == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
+            s.lane.begin_slice (folder, mode, until_done, user_force);
+            var slice = s.lane.slice_cancellable;
             /* Per-folder “Updating…” only for explicit Update Folder — startup
              * and timer walks keep the generic “Checking folders…” line. */
             if (user_force)
                 note_background_status (_("Updating “%s”…").printf (folder.name));
-            Utils.sync_log_detail ("%s headers “%s” (%s)".printf (this.sync_log_name, folder.name, mode));
-            this.last_align_error = null;
-            yield align_folder_with_server (
+            Utils.sync_log_detail ("%s headers “%s” (%s)".printf (tag, folder.name, slice_mode));
+            var error_text = yield align_folder_with_server (
                 account,
                 folder,
-                this.camel_align_cancellable,
+                slice,
                 user_force,
                 timeout
             );
-            var ok = this.camel_align_cancellable != null
-                && !this.camel_align_cancellable.is_cancelled ();
-            var incomplete = this.mail_session.last_list_refresh_incomplete;
-            var failed = this.mail_session.last_list_refresh_failed
-                || (this.last_align_error != null && this.last_align_error.length > 0);
-            var fail_msg = this.last_align_error;
-            end_camel_align_slice ();
-            if (!ok || failed) {
+            var cut = slice.is_cancelled ();
+            var yielded_for = s.lane.yielded_for;
+            var outcome = this.mail_session.list_outcome (account, folder);
+            s.lane.release ();
+            if (!s.alive || this.tearing_down)
+                return AlignResult.CANCELLED;
+            if (cut) {
+                if (yielded_for == null)
+                    return AlignResult.CANCELLED;
+                /* Send or an opened message went first. Every finished page is
+                 * saved; take the lane again (behind them) and go on. */
+                Utils.sync_log (
+                    "%s headers “%s” yields to %s — continues from the saved page".printf (
+                        tag,
+                        folder.name,
+                        yielded_for
+                    )
+                );
                 relieve_after_folder_align (account, folder);
-                present_folder_sync_failure (account, folder, fail_msg);
-                return false;
+                first_pass = false;
+                continue;
             }
-            if (!incomplete) {
+            if (outcome.failed || error_text != null) {
                 relieve_after_folder_align (account, folder);
-                return true;
+                present_folder_sync_failure (account, folder, error_text);
+                return AlignResult.FAILED;
+            }
+            if (!outcome.incomplete) {
+                relieve_after_folder_align (account, folder);
+                return AlignResult.DONE;
             }
             if (first_pass && warm && imap_scout_tip) {
                 Utils.sync_log_detail (
                     "%s headers “%s” tip done (letter-imap scout — no until-done)".printf (
-                        this.sync_log_name,
+                        tag,
                         folder.name
                     )
                 );
                 relieve_after_folder_align (account, folder);
-                return true;
+                return AlignResult.DONE;
             }
             /* Warm Graph already caught up (!force_full): tip may still report
              * more pages (folder > 300). Do not escalate — that re-downloaded
@@ -613,90 +630,118 @@ public partial class Mail.Window {
                 && !graph_address_header_repair ()) {
                 Utils.sync_log_detail (
                     "%s headers “%s” tip done (letter-graph warm — no until-done)".printf (
-                        this.sync_log_name,
+                        tag,
                         folder.name
                     )
                 );
                 relieve_after_folder_align (account, folder);
-                return true;
+                return AlignResult.DONE;
             }
             if (first_pass && use_tip) {
                 Utils.sync_log_detail (
                     "%s headers “%s” tip unfinished — saved pages kept, continuing".printf (
-                        this.sync_log_name,
+                        tag,
                         folder.name
                     )
                 );
                 timeout = MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
-                mode = "until-done";
+                slice_mode = "until-done";
                 first_pass = false;
                 continue;
             }
             /* letter-imap until-done is sliced (~2k headers); letter-graph
-             * until-done is chunked (~3 Graph pages). Keep going either way
-             * so Archive is not abandoned after the first slice. */
+             * until-done is chunked (~3 Graph pages). Keep going: other
+             * flows get the lane between two slices. */
             if ((letter_imap || letter_graph)
                 && timeout == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE) {
                 first_pass = false;
-                Idle.add (align_folder_headers_inner.callback);
-                yield;
                 continue;
             }
             /* Cursor stays on this folder. Finished pages are already
-             * saved; the rest of this delta is still open, so skipping
-             * the folder would leave it unfinished. */
+             * saved; the rest of this delta is still open. */
             Utils.sync_log_detail (
-                "%s headers “%s” delta still open — retry this folder next launch".printf (
-                    this.sync_log_name,
+                "%s headers “%s” delta still open — retry this folder on the next pass".printf (
+                    tag,
                     folder.name
                 )
             );
             relieve_after_folder_align (account, folder);
-            return false;
+            return AlignResult.OPEN;
         }
-        return false;
     }
 
-    private async void prefetch_folder_bodies (
-        Account account,
-        Folder folder,
-        Cancellable cancellable,
-        bool yield_to_click
-    ) {
+    /* I2 — body lane. Bodies never hold a header flow or the timer: they run
+     * here, one folder at a time, the folder on screen first. */
+    private void queue_folder_bodies (SyncSession s, Folder folder, bool front) {
+        if (!s.alive || folder_skips_body_prefetch (folder))
+            return;
+        s.queue_bodies (folder, front);
+        if (!s.bodies_running)
+            run_body_lane.begin (s);
+    }
+
+    private async void run_body_lane (SyncSession s) {
+        s.bodies_running = true;
+        try {
+            while (s.alive && !this.tearing_down && s.body_queue.length > 0) {
+                var folder = s.body_queue[0];
+                s.body_queue.remove_index (0);
+                var open = is_current_folder (folder);
+                yield prefetch_folder_bodies (s, folder, !open);
+            }
+        } finally {
+            s.bodies_running = false;
+        }
+    }
+
+    /* background: a folder not on screen — waits for idle header work and,
+     * on Graph, for the body worker's idle window; gives way as soon as the
+     * folder on screen is queued. Otherwise it is the open folder: stops if
+     * the user leaves it. */
+    private async void prefetch_folder_bodies (SyncSession s, Folder folder, bool background) {
+        var account = s.account;
+        var cancellable = s.bodies_cancellable;
+        const string TAG = "bodies";
         if (folder_skips_body_prefetch (folder))
             return;
-        /* No per-folder “Downloading…” status — it lags the real work and
-         * misleads during BodyWorker idle waits. Background bar stays on
-         * “Checking folders…” until the walk pops. */
-        /* Graph BodyWorker: selected-folder preference window runs as soon as
-         * headers are not busy (I1/I3/I4 pass yield_to_click=true — do not
-         * require !yield_to_click or Inbox waits 30s after every F5 tip).
-         * Other folders wait until ≥30s idle after interactive work. */
+        if (background) {
+            /* Headers first (P0): a walk in progress keeps the network. */
+            while (s.alive && !this.tearing_down && s.header_work ()) {
+                if (front_of_body_queue_is_open (s)) {
+                    s.queue_bodies (folder, false);
+                    return;
+                }
+                Timeout.add_seconds (1, prefetch_folder_bodies.callback);
+                yield;
+            }
+        }
+        /* Graph BodyWorker: the open folder runs as soon as no user-driven
+         * header work is running; other folders wait until the mailbox has
+         * been idle ≥30s. */
         if (account.backend_name == "letter-graph"
             && this.mail_session is RoutingMailBackend) {
             var worker = ((RoutingMailBackend) this.mail_session).graph_body_worker (account);
-            var open_pref = this.selected_folder != null
-                && this.selected_folder.full_name == folder.full_name;
-            if (worker != null && !worker.may_prefetch (open_pref)) {
+            if (worker != null && !worker.may_prefetch (!background)) {
                 Utils.sync_log_detail (
-                    "%s bodies “%s” — BodyWorker wait (idle ≥%us)".printf (
-                        this.sync_log_name,
+                    "%s “%s” — BodyWorker wait (idle ≥%us)".printf (
+                        TAG,
                         folder.name,
                         GraphBodyWorker.IDLE_SECONDS
                     )
                 );
-                while (!this.tearing_down
+                while (s.alive && !this.tearing_down
                     && !cancellable.is_cancelled ()
-                    && is_current_account (account)
-                    && worker != null
-                    && !worker.may_prefetch (open_pref)) {
-                    if (yield_to_click)
-                        yield wait_for_folder_sync ();
+                    && !worker.may_prefetch (!background)) {
+                    if (background && front_of_body_queue_is_open (s)) {
+                        s.queue_bodies (folder, false);
+                        return;
+                    }
+                    if (!background && !is_current_folder (folder))
+                        return;
                     Timeout.add_seconds (1, prefetch_folder_bodies.callback);
                     yield;
                 }
-                if (this.tearing_down || cancellable.is_cancelled ()
-                    || !is_current_account (account))
+                if (!s.alive || this.tearing_down || cancellable.is_cancelled ())
                     return;
             }
         }
@@ -711,8 +756,8 @@ public partial class Mail.Window {
                 touch_message_cache_key (key);
                 listed = disk;
                 Utils.sync_log_detail (
-                    "%s bodies “%s” — rehydrated %u headers from disk".printf (
-                        this.sync_log_name,
+                    "%s “%s” — rehydrated %u headers from disk".printf (
+                        TAG,
                         folder.name,
                         disk.length
                     )
@@ -721,14 +766,11 @@ public partial class Mail.Window {
         }
         if (listed == null || listed.length == 0) {
             Utils.sync_log_detail (
-                "%s bodies “%s” skipped — no header list yet".printf (
-                    this.sync_log_name,
-                    folder.name
-                )
+                "%s “%s” skipped — no header list yet".printf (TAG, folder.name)
             );
             return;
         }
-        Utils.sync_log_detail ("%s bodies “%s”".printf (this.sync_log_name, folder.name));
+        Utils.sync_log_detail ("%s “%s”".printf (TAG, folder.name));
         var days = body_cache_days ();
         var max_index = body_prefetch_max_index (account, folder);
         if (max_index == 0 && days > 0 && listed.length > 0) {
@@ -739,31 +781,33 @@ public partial class Mail.Window {
                 max_index = 0;
             days = 0;
             Utils.sync_log_detail (
-                "%s bodies “%s” — preference window empty, tip %d newest".printf (
-                    this.sync_log_name,
+                "%s “%s” — preference window empty, tip %d newest".printf (
+                    TAG,
                     folder.name,
                     max_index + 1
                 )
             );
         }
         uint total_fetched = 0;
-        while (!cancellable.is_cancelled () && is_current_account (account) && !this.tearing_down) {
-            if (!yield_to_click && !is_current_folder (folder))
+        while (!cancellable.is_cancelled () && s.alive && !this.tearing_down) {
+            if (!background && !is_current_folder (folder))
                 return;
-            yield wait_if_sending ();
-            if (yield_to_click)
-                yield wait_for_folder_sync ();
-            yield wait_for_body_fetch ();
+            if (background && front_of_body_queue_is_open (s)) {
+                s.queue_bodies (folder, false);
+                return;
+            }
+            yield wait_if_sending (s);
+            yield wait_for_body_fetch (s, TAG);
+            if (!s.alive)
+                return;
             if (Utils.process_rss_above_soft_ceiling ()) {
                 this.mail_session.relieve_memory_pressure ();
                 if (Utils.process_rss_above_soft_ceiling ()) {
-                    /* Waiting here holds folder sync, and the mail check stays
-                     * parked until it ends — so new mail never arrives. The
-                     * cursor stays; the next check tries bodies again. */
+                    /* The next pass tries bodies again. */
                     var rss_mb = Utils.process_rss_bytes () / (1024.0 * 1024.0);
                     Utils.sync_log_detail (
-                        "%s bodies “%s” stopped — memory still %.0f MiB".printf (
-                            this.sync_log_name,
+                        "%s “%s” stopped — memory still %.0f MiB".printf (
+                            TAG,
                             folder.name,
                             rss_mb
                         )
@@ -782,15 +826,15 @@ public partial class Mail.Window {
                     max_index
                 );
             } catch (Error e) {
-                if (!(e is IOError.CANCELLED))
-                    Utils.sync_log ("%s bodies “%s” failed: %s".printf (this.sync_log_name, folder.name, e.message));
+                if (!(e is IOError.CANCELLED) && !Utils.is_cancelled_error (e))
+                    Utils.sync_log ("%s “%s” failed: %s".printf (TAG, folder.name, e.message));
                 return;
             }
             total_fetched += fetched;
             if (fetched < MailCache.PREFETCH_NETWORK_CHUNK) {
                 Utils.sync_log_detail (
-                    "%s bodies “%s” done (fetched %u this wave)".printf (
-                        this.sync_log_name,
+                    "%s “%s” done (fetched %u this wave)".printf (
+                        TAG,
                         folder.name,
                         total_fetched
                     )
@@ -810,7 +854,7 @@ public partial class Mail.Window {
                  * covers the rest on demand. */
                 if (is_letter_imap_account (account)
                     && !cancellable.is_cancelled ()
-                    && is_current_account (account)) {
+                    && s.alive) {
                     try {
                         var indexed = yield this.mail_session.index_more_cached_bodies (
                             account,
@@ -820,21 +864,13 @@ public partial class Mail.Window {
                         );
                         if (indexed > 0) {
                             Utils.sync_log (
-                                "%s body index idle “%s” +%u".printf (
-                                    this.sync_log_name,
-                                    folder.name,
-                                    indexed
-                                )
+                                "%s index idle “%s” +%u".printf (TAG, folder.name, indexed)
                             );
                         }
                     } catch (Error e) {
                         if (!(e is IOError.CANCELLED)) {
                             Utils.sync_log (
-                                "%s body index idle “%s” failed: %s".printf (
-                                    this.sync_log_name,
-                                    folder.name,
-                                    e.message
-                                )
+                                "%s index idle “%s” failed: %s".printf (TAG, folder.name, e.message)
                             );
                         }
                     }
@@ -844,94 +880,95 @@ public partial class Mail.Window {
         }
     }
 
-    /* Headers of every real folder, then bodies. resume reads the cursor file.
-     * Returns false when the wave stops early and the cursor stays put. */
-    private async bool run_sync_walk (
-        Account account,
-        Cancellable cancellable,
+    private bool front_of_body_queue_is_open (SyncSession s) {
+        return s.body_queue.length > 0 && is_current_folder (s.body_queue[0]);
+    }
+
+    /* I1 headers, folder by folder, from the account's cursor. Returns true
+     * when every folder is done; bodies then follow in the body lane. */
+    private async bool run_header_walk (
+        SyncSession s,
         GenericArray<Folder> ordered,
-        bool resume
+        bool resume,
+        string tag
     ) {
-        string phase = "headers";
+        var account = s.account;
         uint index = 0;
-        if (resume && !load_sync_cursor (account, out phase, out index)) {
-            phase = "headers";
+        if (resume && !load_sync_cursor (account, out index))
             index = 0;
-        }
         if (index > ordered.length)
             index = ordered.length;
         Utils.sync_log (
-            "%s resume %s at %u/%u".printf (this.sync_log_name, phase, index, ordered.length)
+            "%s — headers from %u/%u".printf (tag, index, ordered.length)
         );
-
-        if (phase == "headers") {
-            if (index < ordered.length) {
-                Utils.sync_log (
-                    "%s — headers (%u/%u)".printf (
-                        this.sync_log_name,
-                        ordered.length - index,
-                        ordered.length
-                    )
-                );
-            }
-            for (uint i = index; i < ordered.length; i++) {
-                if (this.tearing_down || cancellable.is_cancelled () || !is_current_account (account))
-                    return false;
-                yield wait_if_sending ();
-                yield wait_for_folder_sync ();
-                var folder = ordered[i];
-                int group = 2;
-                var all = folders_from_tree (false);
-                for (uint n = 0; n < all.length; n++) {
-                    if (all[n].full_name == folder.full_name) {
-                        group = sync_folder_group (all, n);
-                        break;
-                    }
-                }
-                var step = group == 0 ? 4 : group == 1 ? 5 : group == 3 ? 7 : 6;
-                Utils.sync_log_detail (
-                    "%s step %d — “%s” (%u/%u)".printf (
-                        this.sync_log_name,
-                        step,
-                        folder.name,
-                        i + 1,
-                        ordered.length
-                    )
-                );
-                var ok = yield align_folder_headers (account, folder);
-                if (!ok) {
-                    save_sync_cursor (account, "headers", i);
-                    Utils.sync_log (
-                        "%s headers stopped at “%s” — cursor kept".printf (
-                            this.sync_log_name,
-                            folder.name
-                        )
-                    );
-                    return false;
-                }
-                save_sync_cursor (account, "headers", i + 1);
-            }
-            phase = "bodies";
-            index = 0;
-            save_sync_cursor (account, "bodies", 0);
-        }
-
-        Utils.sync_log ("%s step 8 — bodies".printf (this.sync_log_name));
+        var all = folders_from_tree (false);
         for (uint i = index; i < ordered.length; i++) {
-            if (this.tearing_down || cancellable.is_cancelled () || !is_current_account (account))
+            if (!s.alive || this.tearing_down)
                 return false;
-            yield wait_for_folder_sync ();
-            yield prefetch_folder_bodies (account, ordered[i], cancellable, true);
-            save_sync_cursor (account, "bodies", i + 1);
+            var folder = ordered[i];
+            int group = 2;
+            for (uint n = 0; n < all.length; n++) {
+                if (all[n].full_name == folder.full_name) {
+                    group = sync_folder_group (all, n);
+                    break;
+                }
+            }
+            var step = group == 0 ? 4 : group == 1 ? 5 : group == 3 ? 7 : 6;
+            Utils.sync_log_detail (
+                "%s step %d — “%s” (%u/%u)".printf (tag, step, folder.name, i + 1, ordered.length)
+            );
+            var result = yield align_folder_headers (s, account, folder, SyncMode.STARTUP);
+            switch (result) {
+                case AlignResult.DONE:
+                    save_sync_cursor (account, i + 1);
+                    /* The folder on screen gets its bodies now, not after
+                     * the whole cascade. */
+                    if (is_current_folder (folder))
+                        queue_folder_bodies (s, folder, true);
+                    continue;
+                case AlignResult.CANCELLED:
+                    save_sync_cursor (account, i);
+                    return false;
+                case AlignResult.FAILED:
+                    /* Retry once on the next pass; a folder that keeps
+                     * failing is passed over so the rest still syncs. */
+                    var fails = s.folder_failures.get (folder.full_name) + 1;
+                    s.folder_failures.set (folder.full_name, fails);
+                    if (fails >= 2 && network_is_available ()) {
+                        Utils.sync_log (
+                            "%s headers “%s” failed %u times — passed over this session".printf (
+                                tag,
+                                folder.name,
+                                fails
+                            )
+                        );
+                        save_sync_cursor (account, i + 1);
+                        continue;
+                    }
+                    break;
+                default:
+                    /* PENDING or OPEN: the next pass starts here again. */
+                    break;
+            }
+            save_sync_cursor (account, i);
+            Utils.sync_log (
+                "%s headers stopped at “%s” (%s) — cursor kept".printf (
+                    tag,
+                    folder.name,
+                    result.to_string ()
+                )
+            );
+            return false;
         }
-
-        clear_sync_cursor ();
+        clear_sync_cursor (account);
+        for (uint i = 0; i < ordered.length; i++)
+            queue_folder_bodies (s, ordered[i], false);
         return true;
     }
 
-    /* Same folders as startup sync, with the folder on screen moved to the front. */
+    /* Same folders as the timer order, with the folder on screen moved to the front. */
     private GenericArray<Folder> scheduled_sync_order () {
-        var ordered = sync_folder_order ();
+        var ordered = sync_folder_order (false, "scheduled sync");
         var open = this.selected_folder;
         if (open == null || open.is_virtual_view)
             return ordered;
@@ -956,50 +993,51 @@ public partial class Mail.Window {
         return next;
     }
 
-    private async void startup_refresh (Cancellable cancellable) {
-        this.calendar_view?.sync_with_mail ();
-        this.contacts_view?.flush_pending_changes ();
-        var account = this.selected_account;
-        if (this.mail_session == null || account == null || account.kind == AccountKind.LOCAL || !account.has_mail)
+    /* I1: tree, R1 flush, full cascade (or its resume from the cursor).
+     * The account counts as started only when the walk finished, so an
+     * interrupted I1 resumes on the next timer or selection. */
+    private async void startup_refresh (SyncSession s, bool resume_only = false) {
+        const string TAG = "startup sync";
+        var account = s.account;
+        if (!resume_only) {
+            this.calendar_view?.sync_with_mail ();
+            this.contacts_view?.flush_pending_changes ();
+        }
+        if (this.mail_session == null || account.kind == AccountKind.LOCAL || !account.has_mail)
             return;
-        if (this.startup_sync_active)
+        if (s.walk_running || !s.alive)
             return;
 
-        this.startup_sync_active = true;
-        this.mailbox_bootstrapping = false;
-        var finished = false;
+        s.walk_running = true;
+        if (!resume_only)
+            this.mailbox_bootstrapping = false;
         push_background_status (_("Checking folders…"));
         try {
-            Utils.sync_log ("startup sync step 1 — cache_first (lists already on screen)");
-            if (cancellable.is_cancelled () || this.tearing_down)
-                return;
-
-            if (!yield refresh_sync_tree (account, cancellable))
-                return;
-            if (!is_current_account (account) || cancellable.is_cancelled ())
-                return;
-
-            watch_new_mail_folders.begin ();
-            yield flush_pending_before_sync ();
-            if (!is_current_account (account) || cancellable.is_cancelled ())
-                return;
-            if (this.mail_session.has_blocking_local_flushes ()) {
-                Utils.sync_log ("startup sync step 3 still running — headers wait");
-                return;
+            if (!resume_only) {
+                Utils.sync_log ("startup sync step 1 — cache_first (lists already on screen)");
+                if (!yield refresh_sync_tree (s, TAG))
+                    return;
+                watch_new_mail_folders.begin ();
+                if (!yield take_header_lane (s, SyncMode.STARTUP))
+                    return;
+                yield flush_pending_before_sync (account, null, TAG);
+                s.lane.release ();
+                if (!s.alive)
+                    return;
+                check_background_accounts.begin ();
+            } else {
+                Utils.sync_log ("startup sync — resume interrupted walk");
             }
-
-            var ordered = sync_folder_order ();
-            if (!yield run_sync_walk (account, cancellable, ordered, true))
+            var ordered = sync_folder_order (true, TAG);
+            if (!yield run_header_walk (s, ordered, true, TAG))
                 return;
-            finished = true;
+            var session_key = account.source_uid ?? account.uid;
+            if (session_key != null && session_key.length > 0)
+                this.startup_sync_done_accounts.set (session_key, 1);
             Utils.sync_log ("startup sync finished");
         } finally {
-            this.startup_sync_active = false;
-            this.mailbox_bootstrapping = false;
+            s.walk_running = false;
             pop_background_status ();
-            if (!this.tearing_down && !this.send_in_progress
-                && (finished || this.mail_check_parked || this.mail_check_wanted))
-                flush_parked_mail_check ();
         }
     }
 

@@ -428,116 +428,82 @@ public partial class Mail.Window {
         schedule_mail_check.begin (true);
     }
 
+    /* I3 — the sync timer and F5. Calendars and contacts of every account,
+     * new mail of every other account (background check), then for the
+     * account on screen: tree, R1 flush, Inbox-tree tip, and the resume of
+     * an interrupted I1. Each header step waits at most one slice of a walk
+     * in progress; nothing parks. */
     private async void schedule_mail_check (bool force_tree) {
         this.calendar_view?.sync_with_mail ();
         this.contacts_view?.flush_pending_changes ();
+        const string TAG = "scheduled sync";
         var account = this.selected_account;
-        if (this.mail_session == null || account == null || account.kind == AccountKind.LOCAL || !account.has_mail)
+        if (this.mail_session == null)
+            return;
+        if (account == null || account.kind == AccountKind.LOCAL || !account.has_mail
+            || !is_letter_engine_account (account)) {
+            yield this.mail_session.flush_pending_local_changes_async ();
+            check_background_accounts.begin ();
+            return;
+        }
+        var s = current_sync ();
+        if (s == null)
             return;
 
         reset_notification_sound_cycle ();
-        if (this.startup_sync_active || this.scheduled_sync_active || this.folder_sync_active
-            || this.folder_sync_pending_name != null || this.camel_align_busy) {
-            /* letter-imap: a long header walk can stop on the last saved page
-             * so the timer flushes and resumes. letter-graph until-done must
-             * not be mid-cancelled (Regole: timer parks; F5 does not cancel
-             * Graph) — cancelling Archive remapped the resume cursor onto the
-             * scout-tip order and skipped the rest of the walk. */
-            var open_folder = this.selected_folder;
-            var aligning_open = open_folder != null
-                && this.camel_align_full_name == open_folder.full_name;
-            var letter_graph = account.backend_name == "letter-graph";
-            if (this.camel_align_until_done && !this.camel_align_user_force
-                && !this.send_in_progress && !aligning_open
-                && this.camel_align_cancellable != null
-                && !this.camel_align_cancellable.is_cancelled ()
-                && !letter_graph) {
-                Utils.sync_log (
-                    "scheduled sync interrupts header sync “%s” — page checkpoint kept".printf (
-                        this.camel_align_name ?? "?"
-                    )
-                );
-                this.camel_align_cancellable.cancel ();
-            } else if (letter_graph && this.camel_align_until_done
-                && this.camel_align_busy) {
-                Utils.sync_log (
-                    "scheduled sync parked — graph until-done “%s” (no mid-cancel)".printf (
-                        this.camel_align_name ?? "?"
-                    )
-                );
-            }
-            if (force_tree)
-                this.mail_check_wanted = true;
-            this.mail_check_parked_force_tree |= force_tree;
-            if (!this.mail_check_parked) {
-                this.mail_check_parked = true;
-                var why = this.startup_sync_active
-                    ? "startup sync"
-                    : this.scheduled_sync_active
-                        ? "scheduled sync"
-                        : this.folder_sync_active || this.folder_sync_pending_name != null
-                            ? "folder sync"
-                            : "headers “%s”".printf (this.camel_align_name ?? "?");
-                Utils.sync_log ("scheduled sync parked — %s".printf (why));
-            }
+        if (s.timer_running) {
+            s.timer_again = true;
+            s.timer_again_force |= force_tree;
+            Utils.sync_log_detail ("scheduled sync already running — one more pass after it");
             return;
         }
 
-        this.scheduled_sync_active = true;
-        this.sync_log_name = "scheduled sync";
+        s.timer_running = true;
         push_background_status (_("Checking folders…"));
         try {
             Utils.sync_log (force_tree ? "scheduled sync (F5)" : "scheduled sync (timer)");
-            if (!yield refresh_sync_tree (account, this.idle_cancellable))
+            if (!yield refresh_sync_tree (s, TAG))
                 return;
-            if (this.tearing_down || !is_current_account (account))
+            if (!s.alive)
                 return;
 
             commit_pending_transfer_undo ();
             this.mail_session.unpark_heavy_transfers ();
-            yield flush_pending_before_sync ();
-            if (this.tearing_down || !is_current_account (account))
+            if (!yield take_header_lane (s, SyncMode.TIMER))
                 return;
-            if (this.mail_session.has_blocking_local_flushes ()) {
-                Utils.sync_log ("scheduled sync step 2 still running — folders wait");
-                Timeout.add_seconds (8, () => {
-                    if (!this.tearing_down)
-                        schedule_mail_check.begin (false);
-                    return Source.REMOVE;
-                });
+            yield flush_pending_before_sync (account, null, TAG);
+            s.lane.release ();
+            if (!s.alive)
                 return;
-            }
+            check_background_accounts.begin ();
 
-            string phase;
-            uint index;
-            if (load_sync_cursor (account, out phase, out index)) {
-                Utils.sync_log (
-                    "scheduled sync step 3 — resume startup (%s at %u), no full pass".printf (
-                        phase,
-                        index
-                    )
-                );
-                if (!yield run_sync_walk (
-                        account,
-                        this.idle_cancellable,
-                        sync_folder_order (true),
-                        true
-                    ))
+            var ordered = scheduled_sync_order ();
+            for (uint i = 0; i < ordered.length; i++) {
+                var folder = ordered[i];
+                var result = yield align_folder_headers (s, account, folder, SyncMode.TIMER);
+                if (result == AlignResult.CANCELLED)
                     return;
-                Utils.sync_log ("scheduled sync finished");
-                return;
+                if (result == AlignResult.DONE)
+                    queue_folder_bodies (s, folder, is_current_folder (folder));
             }
-
-            Utils.sync_log ("scheduled sync step 4 — all folders");
-            if (!yield run_sync_walk (account, this.idle_cancellable, scheduled_sync_order (), false))
-                return;
             Utils.sync_log ("scheduled sync finished");
+
+            /* I1 cut short (quit, account switch, offline, a folder that
+             * failed): carry on from its cursor in the background. */
+            uint index = 0;
+            if (!s.walk_running && load_sync_cursor (account, out index)) {
+                Utils.sync_log ("scheduled sync — resume startup walk at %u".printf (index));
+                startup_refresh.begin (s, true);
+            }
         } finally {
-            this.scheduled_sync_active = false;
-            this.sync_log_name = "startup sync";
+            s.timer_running = false;
             pop_background_status ();
-            if (!this.tearing_down && !this.send_in_progress)
-                flush_parked_mail_check ();
+            if (s.timer_again && s.alive && !this.tearing_down) {
+                var again_force = s.timer_again_force;
+                s.timer_again = false;
+                s.timer_again_force = false;
+                schedule_mail_check.begin (again_force);
+            }
         }
     }
 

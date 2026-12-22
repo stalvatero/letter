@@ -184,8 +184,11 @@ public partial class Mail.Window {
             : _("Offline");
         this.idle_cancellable?.cancel ();
         this.idle_cancellable = new Cancellable ();
-        this.folder_sync_pending_name = null;
-        this.folder_sync_serial++;
+        /* Every flow of the previous account stops at its next step (its
+         * long walk too); its cursor stays for when it is selected again.
+         * Its Inbox keeps getting checked in the background. */
+        this.sync?.retire ();
+        this.sync = new SyncSession (account);
         this.mail_session?.unwatch_all_folders ();
         bind_reader_mailbox ();
         sync_account_selection (account);

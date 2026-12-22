@@ -5914,3 +5914,16 @@ msgid ""
 msgstr ""
 "Attiva per ricevere notifiche solo dalla casella principale Posta in arrivo, "
 "escludendo eventuali sottocartelle."
+
+#: src/window-menus.vala
+#, c-format
+msgid ""
+"Moves to or from “%s” are still waiting to reach the server. Try again in a "
+"moment."
+msgstr ""
+"Gli spostamenti da o verso «%s» non hanno ancora raggiunto il server. "
+"Riprova tra poco."
+
+#: src/compose-dialog.vala
+msgid "Recovered: Letter closed before this message was sent or saved."
+msgstr "Recuperato: Letter si è chiuso prima che questo messaggio fosse inviato o salvato."

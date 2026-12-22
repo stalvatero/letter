@@ -20,6 +20,60 @@ namespace Mail {
     }
 }
 
+/* What one list_messages call ended with. Kept per account and folder: a
+ * background check on another account must not overwrite the result the
+ * open account's align is about to read. */
+public class Mail.ListOutcome : Object {
+    public bool incomplete;
+    public bool failed;
+    public bool completed;
+    public bool authoritative;
+}
+
+namespace Mail.MutationErrors {
+    /* A queued move or flag the server refused for good (bad request, no
+     * permission, folder gone…), as opposed to a network or server hiccup
+     * that the next sync may get through. */
+    public bool is_permanent (GLib.Error error) {
+        var msg = error.message ?? "";
+        if (error is IOError.CANCELLED)
+            return false;
+        if (error is LetterImap.Error) {
+            /* PROTOCOL carries the server's NO/BAD text; IO and AUTH are the
+             * connection or the token. */
+            return error is LetterImap.Error.PROTOCOL
+                && (msg.contains (" failed:") || msg.contains ("No mailbox"));
+        }
+        var at = msg.index_of ("HTTP ");
+        if (at >= 0) {
+            var code = int.parse (msg.substring (at + 5, int.min (3, msg.length - at - 5)));
+            if (code == 401 || code == 408 || code == 429)
+                return false;
+            return code >= 400 && code < 500;
+        }
+        return false;
+    }
+
+    /* The server answered (an HTTP status or an IMAP NO/BAD). A failure to
+     * reach it at all — offline, DNS, TLS, an expired token — is not a try:
+     * moves made offline must wait for the network, however long. */
+    public bool server_answered (GLib.Error error) {
+        if (is_permanent (error))
+            return true;
+        var msg = error.message ?? "";
+        var at = msg.index_of ("HTTP ");
+        if (at < 0)
+            return false;
+        var code = int.parse (msg.substring (at + 5, int.min (3, msg.length - at - 5)));
+        return code >= 500 || code == 408 || code == 429;
+    }
+
+    /* Tries before a refused mutation is dropped: a few for a permanent
+     * refusal, more for a flaky server. */
+    public const uint PERMANENT_ATTEMPTS = 3;
+    public const uint TRANSIENT_ATTEMPTS = 20;
+}
+
 public interface Mail.MailBackend : Object {
     public abstract bool header_sync_busy { get; }
     public abstract bool last_list_refresh_incomplete { get; }
@@ -27,6 +81,14 @@ public interface Mail.MailBackend : Object {
     public abstract bool last_list_refresh_completed { get; }
     /* Finished walk with Camel already near Letter — safe catastrophic shrink. */
     public abstract bool last_list_refresh_authoritative { get; }
+    /* Outcome of the last list_messages for this account and folder. Prefer
+     * this to the last_list_refresh_* properties, which any concurrent call
+     * overwrites. */
+    public abstract ListOutcome list_outcome (Account account, Folder folder);
+    /* A queued move or flag still waits to reach the server for this folder
+     * (as source, destination or flag target). Header sync skips it so the
+     * server list cannot bring the moved message back. */
+    public abstract bool folder_has_pending_mutations (Account account, Folder folder);
 
     public signal void folder_changed (string account_key, string folder_name);
     /* Headers found so far. The folder list can paint before the walk ends. */

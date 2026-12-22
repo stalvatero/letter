@@ -774,7 +774,9 @@ public partial class Mail.Window {
         }
     }
 
-    private async void align_folder_with_server (
+    /* One header slice against the server. Returns the error text, or null
+     * (done, or cut — the caller reads the cancellable). */
+    private async string? align_folder_with_server (
         Account account,
         Folder folder,
         Cancellable cancellable,
@@ -782,15 +784,13 @@ public partial class Mail.Window {
         uint refresh_timeout_seconds = 0
     ) {
         if (this.mail_session == null)
-            return;
+            return null;
 
         var key = message_cache_key (account, folder);
         var cached = this.message_cache.get (key);
         var known = snapshot_uids (cached);
         var current = is_current_folder (folder);
         var t0 = Utils.sync_tick ();
-        this.camel_align_until_done =
-            refresh_timeout_seconds == MailCache.REFRESH_INFO_FORCE_UNTIL_DONE;
         var budget = refresh_timeout_seconds == MailCache.REFRESH_INFO_SKIP
             ? "skip"
             : (refresh_timeout_seconds == 0 ? "default" : "%us".printf (refresh_timeout_seconds));
@@ -813,7 +813,8 @@ public partial class Mail.Window {
                 refresh_timeout_seconds
             );
             if (cancellable.is_cancelled () || !is_current_account (account))
-                return;
+                return null;
+            var outcome = this.mail_session.list_outcome (account, folder);
             /* Same array reference ⇒ UID set unchanged; flags may still have
              * been refreshed in-place by merge. Keep badges/UI cache-first. */
             if (messages == cached) {
@@ -829,7 +830,7 @@ public partial class Mail.Window {
                     folder.name,
                     Utils.sync_ms (t0)
                 ));
-                return;
+                return null;
             }
             /* Finished + backend authoritative = source of truth (other clients win).
              * Camel: summary caught up. letter-imap: finished folder-sync walk.
@@ -838,10 +839,10 @@ public partial class Mail.Window {
              * Camel “summary caught up” bit (always false on Graph). */
             var accept_authoritative =
                 refresh_timeout_seconds != MailCache.REFRESH_INFO_SKIP
-                && !this.mail_session.last_list_refresh_incomplete
-                && !this.mail_session.last_list_refresh_failed
+                && !outcome.incomplete
+                && !outcome.failed
                 && (account.backend_name == "letter-graph"
-                    || this.mail_session.last_list_refresh_authoritative);
+                    || outcome.authoritative);
             /* Graph: empty list while totalItemCount > 0 is a glitch / race —
              * never treat as authoritative empty (keeps badge, blanks the list). */
             if (accept_authoritative
@@ -861,7 +862,7 @@ public partial class Mail.Window {
                 && HeaderListPolicy.trust_gmail_important_refresh (
                     account.kind,
                     folder.kind,
-                    this.mail_session.last_list_refresh_authoritative
+                    outcome.authoritative
                 );
             store_folder_messages (
                 account,
@@ -875,8 +876,8 @@ public partial class Mail.Window {
             var stored = this.message_cache.get (key);
             if (account.backend_name == "letter-graph"
                 && stored != null
-                && !this.mail_session.last_list_refresh_incomplete
-                && !this.mail_session.last_list_refresh_failed)
+                && !outcome.incomplete
+                && !outcome.failed)
                 note_graph_catalog_floor (
                     account,
                     folder,
@@ -890,13 +891,13 @@ public partial class Mail.Window {
                 stored != null ? stored.length : 0
             ));
             this.mail_session.release_transient_memory ();
-            this.last_align_error = null;
+            return null;
         } catch (Error e) {
-            if (Utils.is_cancelled_error (e))
-                return;
-            this.last_align_error = e.message;
+            if (Utils.is_cancelled_error (e) || cancellable.is_cancelled ())
+                return null;
             Utils.sync_log ("align “%s” FAILED %s: %s".printf (folder.name, Utils.sync_ms (t0), e.message));
             debug ("Mailbox sync %s: %s", folder.name, e.message);
+            return e.message;
         }
     }
 
@@ -921,80 +922,6 @@ public partial class Mail.Window {
             detail
         );
         show_toast (_("Could not refresh “%s”: %s").printf (folder.name, detail));
-    }
-
-    private bool begin_camel_align_slice (Folder folder, bool user_force) {
-        /* A second slice waits. Send and the sync timer cancel a long
-         * until-done themselves; Graph until-done persists each chunk. */
-        if (this.camel_align_busy) {
-            Utils.sync_log_detail (
-                "camel align refuse begin “%s” — already busy on “%s” (no mid-slice cancel)".printf (
-                    folder.name,
-                    this.camel_align_name ?? "?"
-                )
-            );
-            return false;
-        }
-
-        this.camel_align_busy = true;
-        this.camel_align_name = folder.name;
-        this.camel_align_full_name = folder.full_name;
-        this.camel_align_user_force = user_force;
-        this.camel_align_had_headers = 0;
-        var account = this.selected_account;
-        if (account != null) {
-            var cached = this.message_cache.get (message_cache_key (account, folder));
-            if (cached != null)
-                this.camel_align_had_headers = cached.length;
-        }
-        this.camel_align_cancellable = new Cancellable ();
-        var why = user_force ? "Update Folder" : this.sync_log_name;
-        Utils.sync_log_detail (
-            "camel align begin “%s” (%s, exclusive, had=%u)".printf (
-                folder.name,
-                why,
-                this.camel_align_had_headers
-            )
-        );
-        return true;
-    }
-
-    private void end_camel_align_slice () {
-        if (!this.camel_align_busy)
-            return;
-        var why = this.camel_align_user_force ? "Update Folder" : this.sync_log_name;
-        Utils.sync_log_detail (
-            "camel align end “%s” (%s)".printf (
-                this.camel_align_name ?? "?",
-                why
-            )
-        );
-        this.camel_align_busy = false;
-        this.camel_align_name = null;
-        this.camel_align_full_name = null;
-        this.camel_align_cancellable = null;
-        this.camel_align_user_force = false;
-        this.camel_align_until_done = false;
-    }
-
-    /* Run a parked timer/F5 mail-check once Graph is free (settle or yield). */
-    private void flush_parked_mail_check () {
-        if (!this.mail_check_parked && !this.mail_check_wanted)
-            return;
-        if (this.camel_align_busy)
-            return;
-        var force = this.mail_check_parked_force_tree || this.mail_check_wanted;
-        this.mail_check_parked = false;
-        this.mail_check_parked_force_tree = false;
-        this.mail_check_wanted = false;
-        if (this.tearing_down)
-            return;
-        Utils.sync_log_detail (
-            "mail check flush after camel align (%s)".printf (
-                force ? "F5/manual" : "timer"
-            )
-        );
-        schedule_mail_check.begin (force);
     }
 
     private void ensure_outbox_store () {
@@ -1111,49 +1038,27 @@ public partial class Mail.Window {
         compose.present ();
     }
 
+    /* Send goes before every header flow (P0). A long until-done slice is
+     * cut — its pages are saved and its owner continues after the send; a
+     * short tip finishes first. Flows waiting for the lane hold back until
+     * send_in_progress drops. */
     private void on_send_starting () {
         this.send_in_progress = true;
-        /* A long header walk has already saved each finished Graph page.
-         * Cut it so the message can leave; the walk continues from that page.
-         * A short tip is left running — send waits a moment for it. */
-        if (this.camel_align_busy && this.camel_align_until_done
-            && !this.camel_align_user_force
-            && this.camel_align_cancellable != null
-            && !this.camel_align_cancellable.is_cancelled ()) {
-            this.sync_yielded_for_send = true;
-            Utils.sync_log (
-                "send interrupts header sync “%s” — page checkpoint kept".printf (
-                    this.camel_align_name ?? "?"
-                )
-            );
-            this.camel_align_cancellable.cancel ();
-        } else if (this.camel_align_busy) {
-            Utils.sync_log_detail (
-                "send waiting — camel align “%s”".printf (
-                    this.camel_align_name ?? "?"
-                )
-            );
+        var lane = this.sync != null ? this.sync.lane : null;
+        if (lane != null && lane.busy) {
+            var name = lane.folder_name ?? "?";
+            if (lane.preempt ("send"))
+                Utils.sync_log ("send interrupts header sync “%s” — page checkpoint kept".printf (name));
+            else
+                Utils.sync_log_detail ("send waiting — header slice “%s”".printf (name));
         }
         this.send_status_token = show_sync_status (_("Sending…"));
     }
 
     private void on_send_finished () {
-        var resume = this.sync_yielded_for_send;
-        this.sync_yielded_for_send = false;
         this.send_in_progress = false;
         hide_sync_status (this.send_status_token);
         this.send_status_token = 0;
-        if (this.tearing_down)
-            return;
-        if (resume) {
-            if (this.mail_check_parked || this.mail_check_wanted)
-                flush_parked_mail_check ();
-            else
-                schedule_mail_check.begin (false);
-            return;
-        }
-        if (this.mail_check_parked || this.mail_check_wanted)
-            flush_parked_mail_check ();
     }
 
     /* Preference window, not the 1500 tip. Newest-first: the index of the

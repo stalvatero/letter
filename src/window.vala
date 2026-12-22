@@ -219,45 +219,24 @@ public partial class Mail.Window : Adw.ApplicationWindow {
     private uint sync_source;
     /* Max Letter headers ever seen per folder — survives a false shrink. */
     private HashTable<string, uint> header_count_high_water;
-    /* Header refresh_info in flight. A short tip is left alone. A long
-     * until-done walk can be cut for send or the timer: each finished Graph
-     * page is already saved, so the next slice continues from that page. */
-    private bool camel_align_busy;
-    private string? camel_align_name;
-    private string? camel_align_full_name;
-    private Cancellable? camel_align_cancellable;
-    private uint camel_align_had_headers;
-    private bool camel_align_user_force;
-    private bool camel_align_until_done;
-    private string? last_align_error;
-    /* Send asked a long header walk to stop at the last saved page. */
-    private bool sync_yielded_for_send;
-    /* Opening a message asked a long Camel/IMAP header walk to stop at the
-     * last saved page; the walk resumes once the reader has settled. */
-    private bool sync_yielded_for_open;
-    /* Timer/F5 while a header slice or folder sync is running. */
-    private bool mail_check_parked;
-    private bool mail_check_parked_force_tree;
-    private bool mail_check_wanted;
+    /* Sync of the account on screen: header lane, flows, body lane.
+     * Replaced on every account switch (see sync-session.vala). */
+    private SyncSession? sync;
+    /* A notification of another account was clicked: open it once that
+     * account's folders are on screen. */
+    private string? pending_notification_kind;
+    private string? pending_notification_token;
+    private bool background_check_running;
     private bool mailbox_bootstrapping;
     private bool folder_tree_needs_refresh;
     /* False only while the first cached folder of this account is shown.
      * That open is startup sync. A later click is folder sync. */
     private bool folder_clicks_sync;
-    private bool startup_sync_active;
-    private bool scheduled_sync_active;
     /* Accounts that already ran I1 this process — re-select → timer (I3), not
      * another full startup cascade. */
     private HashTable<string, uint8> startup_sync_done_accounts;
-    private bool folder_sync_active;
-    private uint folder_sync_serial;
-    private uint folder_sync_running_serial;
-    private string? folder_sync_pending_name;
     private bool body_fetch_active;
     private bool send_in_progress;
-    /* startup sync opens the app, scheduled sync is the timer and F5,
-     * folder sync is a click, body fetch is one missing message body. */
-    private string sync_log_name = "startup sync";
     private HashTable<string, uint8> notified_uids;
     /* Aggregate sound: at most one beep per burst / mail-check cycle. */
     private int64 last_notification_sound_at;
@@ -742,14 +721,9 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             var folder = this.selected_folder;
             if (account == null || folder == null || folder.is_virtual_view)
                 return;
-            if (this.idle_cancellable == null)
-                this.idle_cancellable = new Cancellable ();
-            prefetch_folder_bodies.begin (
-                account,
-                folder,
-                this.idle_cancellable,
-                false
-            );
+            var s = current_sync ();
+            if (s != null)
+                queue_folder_bodies (s, folder, true);
         });
         restart_sync_timer ();
 
@@ -1172,6 +1146,10 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         bind_reader_mailbox ();
         ensure_outbox_store ();
         restore_mutation_registry ();
+        Idle.add (() => {
+            restore_unsaved_compose ();
+            return Source.REMOVE;
+        });
     }
 
     /* Reload soft moves/flags left on disk from a previous quit/crash and
@@ -1233,9 +1211,15 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             return;
 
         var account = this.selected_account;
-        if (account == null || (account.source_uid ?? account.uid) != account_uid)
+        if (account == null || (account.source_uid ?? account.uid) != account_uid) {
+            /* Mail of an account not on screen (background check). */
+            defer_notification_to_account (kind, token, account_uid);
             return;
+        }
+        act_on_notification (account, kind, folder_name, uid);
+    }
 
+    private void act_on_notification (Account account, string kind, string folder_name, string uid) {
         var folder = folder_by_full_name (folder_name);
         var message = folder != null ? find_cached_message (account, folder, uid) : null;
         if (folder == null || message == null)
@@ -1279,8 +1263,11 @@ public partial class Mail.Window : Adw.ApplicationWindow {
         this.idle_cancellable?.cancel ();
         this.idle_cancellable = new Cancellable ();
 
-        if (this.selected_account != null && accounts_are_same (this.selected_account, account))
+        if (this.selected_account != null && accounts_are_same (this.selected_account, account)) {
+            this.sync?.retire ();
+            this.sync = null;
             load_folders.begin (account);
+        }
     }
 
     private void restore_account_selection (string? previous_uid) {
@@ -1479,22 +1466,12 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             this.message_action_refresh_source = 0;
         }
         this.idle_cancellable?.cancel ();
-        this.folder_sync_pending_name = null;
-        this.folder_sync_serial++;
-        this.mail_check_parked = false;
-        this.mail_check_parked_force_tree = false;
-        this.mail_check_wanted = false;
-        /* Quit is the only remaining mid-refresh cancel path. Prefer finishing
-         * the FORCE budget when possible; tearing down must still release Camel. */
-        if (this.camel_align_busy) {
-            Utils.sync_log_detail (
-                "quit: cancelling in-flight camel align “%s” (may leave Camel summary partial)".printf (
-                    this.camel_align_name ?? "?"
-                )
-            );
-        }
-        this.camel_align_cancellable?.cancel ();
-        end_camel_align_slice ();
+        /* Each finished page is already saved; the walk resumes next start. */
+        if (this.sync != null && this.sync.lane.busy)
+            Utils.sync_log_detail ("quit: cutting header slice “%s”".printf (
+                this.sync.lane.folder_name ?? "?"
+            ));
+        this.sync?.retire ();
 
         this.restoring_selection = true;
         this.message_list.factory = null;

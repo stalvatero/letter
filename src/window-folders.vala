@@ -419,11 +419,22 @@ public partial class Mail.Window {
         }
         /* Server work starts only after the cached tree and lists are shown. */
         this.folder_clicks_sync = true;
+        if (cancellable.is_cancelled () || !is_current_account (account))
+            return;
+        /* The cache is on screen. Left true, a re-selected account (timer
+         * path, no I1) kept new-mail notifications off for good. */
+        this.mailbox_bootstrapping = false;
+        open_pending_notification (account);
+        var s = current_sync ();
+        if (s == null)
+            return;
         var session_key = account.source_uid ?? account.uid;
+        uint cursor;
         if (session_key != null
             && session_key.length > 0
-            && this.startup_sync_done_accounts.contains (session_key)) {
-            /* Re-select in the same session: I3 (timer), not another I1. */
+            && this.startup_sync_done_accounts.contains (session_key)
+            && !load_sync_cursor (account, out cursor)) {
+            /* Re-select after a finished I1 in this session: I3 (timer). */
             Utils.sync_log (
                 "account switch “%s” — startup already done this session, timer sync".printf (
                     account.display_name
@@ -432,9 +443,7 @@ public partial class Mail.Window {
             schedule_mail_check.begin (false);
             return;
         }
-        if (session_key != null && session_key.length > 0)
-            this.startup_sync_done_accounts.set (session_key, 1);
-        yield startup_refresh (cancellable);
+        yield startup_refresh (s);
     }
 
     private async void preload_all_header_lists_from_disk (Account account, Cancellable cancellable) {
@@ -502,21 +511,24 @@ public partial class Mail.Window {
         ));
     }
 
-    private static string sync_cursor_path () {
+    /* One cursor per account: where its I1 header walk stopped. */
+    private static string sync_cursor_dir () {
         return Path.build_filename (
             Environment.get_user_data_dir (),
             "letter",
-            "sync-cursor"
+            "sync-cursors"
         );
     }
 
-    /* phase is "headers" or "bodies". Index is the next folder in that wave. */
-    private void save_sync_cursor (Account account, string phase, uint index) {
-        var path = sync_cursor_path ();
-        var uid = account.source_uid ?? account.uid;
+    private static string sync_cursor_path (Account account) {
+        var uid = account.source_uid ?? account.uid ?? "";
+        return Path.build_filename (sync_cursor_dir (), Uri.escape_string (uid, null, false));
+    }
+
+    /* index is the next folder of the I1 order. */
+    private void save_sync_cursor (Account account, uint index) {
         try {
-            var dir = File.new_for_path (Path.get_dirname (path));
-            dir.make_directory_with_parents ();
+            File.new_for_path (sync_cursor_dir ()).make_directory_with_parents ();
         } catch (Error e) {
             if (!(e is IOError.EXISTS)) {
                 Utils.sync_log ("startup sync cursor dir: %s".printf (e.message));
@@ -524,67 +536,60 @@ public partial class Mail.Window {
             }
         }
         try {
-            FileUtils.set_contents (path, "%s\n%s\n%u\n".printf (uid, phase, index));
+            FileUtils.set_contents (sync_cursor_path (account), "headers\n%u\n".printf (index));
         } catch (Error e) {
             Utils.sync_log ("startup sync cursor write: %s".printf (e.message));
         }
     }
 
-    private void clear_sync_cursor () {
+    private void clear_sync_cursor (Account account) {
         try {
-            File.new_for_path (sync_cursor_path ()).delete ();
+            File.new_for_path (sync_cursor_path (account)).delete ();
         } catch (Error e) {
-            /* Missing file is the steady state after a finished startup. */
-        }
-        try {
-            File.new_for_path (Path.build_filename (
-                Environment.get_user_data_dir (),
-                "letter",
-                "ingresso1-cursor"
-            )).delete ();
-        } catch (Error e) {
+            /* Missing file is the steady state after a finished walk. */
         }
     }
 
-    private bool load_sync_cursor (Account account, out string phase, out uint index) {
-        phase = "headers";
+    private bool load_sync_cursor (Account account, out uint index) {
         index = 0;
-        var path = sync_cursor_path ();
-        var migrated = false;
-        if (!FileUtils.test (path, FileTest.IS_REGULAR)) {
-            path = Path.build_filename (
-                Environment.get_user_data_dir (),
-                "letter",
-                "ingresso1-cursor"
-            );
-            if (!FileUtils.test (path, FileTest.IS_REGULAR))
-                return false;
-            migrated = true;
-        }
+        migrate_global_sync_cursor (account);
+        var path = sync_cursor_path (account);
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return false;
         try {
             string text;
             FileUtils.get_contents (path, out text);
             var lines = text.split ("\n");
-            if (lines.length < 3)
+            if (lines.length < 2 || lines[0] != "headers")
                 return false;
-            var uid = account.source_uid ?? account.uid;
-            if (lines[0] != uid)
-                return false;
-            if (lines[1] != "headers" && lines[1] != "bodies")
-                return false;
-            phase = lines[1];
-            index = (uint) int.parse (lines[2]);
-            if (migrated) {
-                save_sync_cursor (account, phase, index);
-                try {
-                    File.new_for_path (path).delete ();
-                } catch (Error migrate_error) {
-                }
-            }
+            index = (uint) int.parse (lines[1]);
             return true;
         } catch (Error e) {
             Utils.sync_log ("startup sync cursor read: %s".printf (e.message));
             return false;
+        }
+    }
+
+    /* Letter up to 2.0 alpha kept one cursor for all accounts (sync-cursor,
+     * before that ingresso1-cursor): uid, phase, index. A bodies phase meant
+     * the headers were done, and bodies no longer have a cursor. */
+    private void migrate_global_sync_cursor (Account account) {
+        string[] names = { "sync-cursor", "ingresso1-cursor" };
+        foreach (var name in names) {
+            var path = Path.build_filename (Environment.get_user_data_dir (), "letter", name);
+            if (!FileUtils.test (path, FileTest.IS_REGULAR))
+                continue;
+            try {
+                string text;
+                FileUtils.get_contents (path, out text);
+                var lines = text.split ("\n");
+                if (lines.length < 3 || lines[0] != (account.source_uid ?? account.uid))
+                    continue;
+                if (lines[1] == "headers")
+                    save_sync_cursor (account, (uint) int.parse (lines[2]));
+                File.new_for_path (path).delete ();
+            } catch (Error e) {
+            }
         }
     }
 }

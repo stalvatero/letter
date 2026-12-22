@@ -58,8 +58,8 @@ public partial class Mail.Window {
         return known;
     }
 
-    private bool user_is_looking_at (Folder folder) {
-        if (!is_current_folder (folder))
+    private bool user_is_looking_at (Account account, Folder folder) {
+        if (!is_current_account (account) || !is_current_folder (folder))
             return false;
         if (!this.get_mapped ())
             return false;
@@ -106,8 +106,8 @@ public partial class Mail.Window {
             return;
         if (this.mailbox_bootstrapping)
             return;
-        /* Pending archive/delete still on Graph — Camel still lists those UIDs. */
-        if (this.mail_session != null && this.mail_session.has_pending_local_flushes ())
+        /* A pending archive/delete here: the server still lists those UIDs. */
+        if (this.mail_session != null && this.mail_session.folder_has_pending_mutations (account, folder))
             return;
         if (folder.kind == FolderKind.SENT || folder.kind == FolderKind.DRAFTS
             || folder.kind == FolderKind.OUTBOX || folder.kind == FolderKind.JUNK
@@ -136,7 +136,7 @@ public partial class Mail.Window {
         if (fresh.length == 0)
             return;
 
-        if (user_is_looking_at (folder)) {
+        if (user_is_looking_at (account, folder)) {
             Utils.sync_log ("skip notify “%s”: looking at folder (%u new)".printf (
                 folder.name,
                 fresh.length

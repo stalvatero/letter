@@ -178,7 +178,7 @@ public partial class Mail.Window {
             return;
         if (!network_is_available ())
             return;
-        if (this.camel_align_busy || this.startup_sync_active || this.scheduled_sync_active || this.folder_sync_active) {
+        if (this.sync != null && this.sync.update_running) {
             show_toast (_("A folder update is already in progress."));
             return;
         }
@@ -199,6 +199,8 @@ public partial class Mail.Window {
         yield update_folder_from_server (folder);
     }
 
+    /* Until-done for this folder at the top of the header lane: it waits
+     * for the slice in progress, then nothing preempts it. */
     private async void update_folder_from_server (Folder folder) {
         if (folder.is_virtual_view || this.mail_session == null)
             return;
@@ -207,30 +209,30 @@ public partial class Mail.Window {
             return;
         if (!network_is_available ())
             return;
-        if (this.camel_align_busy || this.startup_sync_active || this.scheduled_sync_active || this.folder_sync_active)
+        var s = current_sync ();
+        if (s == null || s.update_running)
             return;
 
-        var prev_log = this.sync_log_name;
-        this.sync_log_name = "update folder";
+        s.update_running = true;
         push_background_status (_("Updating “%s”…").printf (folder.name));
         try {
             Utils.sync_log ("update folder “%s”".printf (folder.name));
-            var ok = yield align_folder_headers (account, folder, true);
-            if (!ok) {
+            var result = yield align_folder_headers (s, account, folder, SyncMode.UPDATE);
+            if (result == AlignResult.CANCELLED)
+                return;
+            if (result == AlignResult.PENDING) {
+                show_toast (_("Moves to or from “%s” are still waiting to reach the server. Try again in a moment.").printf (folder.name));
+                return;
+            }
+            if (result != AlignResult.DONE) {
                 show_toast (_("Folder align stopped. Try Update Folder again when the network is stable."));
                 return;
             }
-            if (is_current_folder (folder)) {
-                if (this.idle_cancellable == null)
-                    this.idle_cancellable = new Cancellable ();
-                yield prefetch_folder_bodies (account, folder, this.idle_cancellable, false);
-            }
+            queue_folder_bodies (s, folder, is_current_folder (folder));
             Utils.sync_log ("update folder finished “%s”".printf (folder.name));
         } finally {
-            this.sync_log_name = prev_log;
+            s.update_running = false;
             pop_background_status ();
-            if (!this.tearing_down)
-                flush_parked_mail_check ();
         }
     }
 
