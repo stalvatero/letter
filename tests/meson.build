@@ -50,6 +50,24 @@ test(
   },
 )
 
+test_people = executable(
+  'test-people',
+  [
+    meson.project_source_root() / 'src' / 'account.vala',
+    meson.project_source_root() / 'src' / 'people.vala',
+    'test-people.vala',
+  ],
+  dependencies: [
+    glib_dep,
+    gtk_dep,
+    adw_dep,
+    dependency('gobject-2.0'),
+  ],
+  include_directories: config_h_dir,
+)
+
+test('people', test_people)
+
 test_rows = executable(
   'test-rows',
   [
@@ -96,7 +114,7 @@ in_memory_settings_env = environment({
   'GSETTINGS_SCHEMA_DIR': meson.project_build_root() / 'data',
 })
 
-foreach name : ['content-policy', 'remote-content', 'text-replace']
+foreach name : ['content-policy', 'header-cache', 'remote-content', 'text-replace']
   test(
     name,
     executable(
@@ -137,3 +155,19 @@ test(
   test_account_avatars,
   env: in_memory_settings_env,
 )
+
+test_thread_index = executable(
+  'test-thread-index',
+  [
+    meson.project_source_root() / 'src' / 'account.vala',
+    meson.project_source_root() / 'src' / 'thread-index.vala',
+    'test-thread-index.vala',
+  ],
+  dependencies: [
+    glib_dep,
+    dependency('gobject-2.0'),
+  ],
+  include_directories: config_h_dir,
+)
+
+test('thread-index', test_thread_index)
