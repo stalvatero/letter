@@ -2439,7 +2439,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                     }
                     continue;
                 }
-                var parts = line.split ("\t", 11);
+                var parts = line.split ("\t", HEADER_CACHE_COLUMNS);
                 var message = message_from_header_cache_parts (folder, parts, outgoing);
                 if (message != null && message_matches_search (message))
                     add_search_hit (results, seen, message);
@@ -6106,6 +6106,17 @@ public class Mail.Window : Adw.ApplicationWindow {
         }
     }
 
+    /* Columns of a line in the header list cache. A smaller limit would leave
+     * the last ones glued to the thread references. */
+    private const int HEADER_CACHE_COLUMNS = 13;
+
+    internal static Message? message_from_header_cache_line (Folder folder, string line, bool outgoing) {
+        var parts = line.split ("\t", HEADER_CACHE_COLUMNS);
+        if (parts.length > 8 && parts[8].length > Utils.MESSAGE_PREVIEW_INPUT_MAX_BYTES)
+            parts[8] = parts[8].substring (0, Utils.MESSAGE_PREVIEW_INPUT_MAX_BYTES);
+        return message_from_header_cache_parts (folder, parts, outgoing);
+    }
+
     private static Message? message_from_header_cache_parts (
         Folder folder,
         string[] parts,
@@ -6229,10 +6240,7 @@ public class Mail.Window : Adw.ApplicationWindow {
                 if (line.length == 0)
                     continue;
             }
-            var parts = line.split ("\t", 11);
-            if (parts.length > 8 && parts[8].length > Utils.MESSAGE_PREVIEW_INPUT_MAX_BYTES)
-                parts[8] = parts[8].substring (0, Utils.MESSAGE_PREVIEW_INPUT_MAX_BYTES);
-            var message = message_from_header_cache_parts (folder, parts, outgoing);
+            var message = message_from_header_cache_line (folder, line, outgoing);
             if (message != null)
                 messages.add (message);
         }
@@ -6268,7 +6276,7 @@ public class Mail.Window : Adw.ApplicationWindow {
 
     /* Keep uid/date/flags/… fields; drop an oversized preview so split stays cheap. */
     private static string trim_header_cache_line (string line) {
-        var parts = line.split ("\t", 11);
+        var parts = line.split ("\t", HEADER_CACHE_COLUMNS);
         if (parts.length < 9)
             return line.substring (0, int.min (line.length, HEADER_LIST_LINE_MAX_BYTES));
         if (parts[8].length > Utils.MESSAGE_PREVIEW_MAX_BYTES)
