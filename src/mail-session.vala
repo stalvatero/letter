@@ -1,4 +1,4 @@
-private class Mail.FolderWatch : Object {
+var escaped = Markup.escape_text (text.make_valid ()).replace ("\n", "<br>\n");private class Mail.FolderWatch : Object {
     public Camel.Folder? camel_folder;
     public ulong changed_id;
     public string account_key;
@@ -8043,7 +8043,7 @@ public class Mail.MessageContent : Object {
         try {
             return convert ((string) data, data.length, "UTF-8", charset);
         } catch (Error e) {
-            return (string) data;
+            return ((string) data).make_valid (data.length);
         }
     }
 
@@ -8065,7 +8065,7 @@ public class Mail.MessageContent : Object {
     }
 
     public static string text_to_html (string text) {
-        var escaped = Markup.escape_text (text).replace ("\n", "<br>\n");
+        var escaped = Markup.escape_text (text.make_valid ()).replace ("\n", "<br>\n");
         return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>%s</body></html>".printf (escaped);
     }
 }
