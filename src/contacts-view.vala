@@ -582,6 +582,61 @@ public class Mail.ContactsView : Adw.Bin {
             load_books.begin ();
     }
 
+    /* Compose, the address picker and sender trust read Letter's copy of
+     * the address books (contacts-cache.json): keep every book in it, not
+     * only the ones opened here. Runs with the sync timer, at most every
+     * few hours. The organisation directory is left out (compose asks it
+     * directly). */
+    private const int64 BOOKS_REFRESH_US = 4 * 3600 * (int64) 1000000;
+    private int64 books_read_at;
+    private bool books_reading;
+
+    public void keep_books_fresh () {
+        if (!this.alive || this.books_reading || this.accounts.length == 0)
+            return;
+        var now = get_monotonic_time ();
+        if (this.books_read_at != 0 && now - this.books_read_at < BOOKS_REFRESH_US)
+            return;
+        read_all_books.begin ();
+    }
+
+    private async void read_all_books () {
+        this.books_reading = true;
+        while (this.alive && this.network_loading) {
+            Timeout.add (300, read_all_books.callback);
+            yield;
+        }
+        if (this.alive)
+            yield load_books ();
+        var generation = this.books_generation;
+        var snapshot = this.books.copy ((b) => b);
+        var read = false;
+        for (uint i = 0; i < snapshot.length; i++) {
+            if (!this.alive || generation != this.books_generation)
+                break;
+            var book = snapshot[i];
+            if (book.local || book.account == null || book.favorites || book.category || book.gal)
+                continue;
+            /* Loaded here already: its own refresh saves what changed. */
+            if (book.people != null) {
+                yield refresh_book (book);
+                continue;
+            }
+            var fresh = yield read_book (book);
+            if (!this.alive || generation != this.books_generation)
+                break;
+            if (fresh == null || book.people != null)
+                continue;
+            book.people = fresh;
+            settle_people (book, book.people);
+            read = true;
+        }
+        if (read && this.alive && generation == this.books_generation)
+            save_people_cache ();
+        this.books_read_at = get_monotonic_time ();
+        this.books_reading = false;
+    }
+
     public void ensure_open () {
         this.opened = true;
         if (this.local_hidden && this.accounts.length == 0) {

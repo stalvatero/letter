@@ -436,6 +436,7 @@ public partial class Mail.Window {
     private async void schedule_mail_check (bool force_tree) {
         this.calendar_view?.sync_with_mail ();
         this.contacts_view?.flush_pending_changes ();
+        this.contacts_view?.keep_books_fresh ();
         const string TAG = "scheduled sync";
         var account = this.selected_account;
         if (this.mail_session == null)

@@ -1150,6 +1150,11 @@ public partial class Mail.Window : Adw.ApplicationWindow {
             restore_unsaved_compose ();
             return Source.REMOVE;
         });
+        /* Address books for compose, once startup mail is under way. */
+        Timeout.add_seconds (20, () => {
+            this.contacts_view?.keep_books_fresh ();
+            return Source.REMOVE;
+        });
     }
 
     /* Reload soft moves/flags left on disk from a previous quit/crash and

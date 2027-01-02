@@ -528,7 +528,7 @@ html, body { margin: 0; height: 100%; background: %s; }
         if (!same_body)
             load_body_html (content.html);
         if (check_book)
-            resolve_book_trust.begin (content, sender, epoch);
+            resolve_book_trust (content, sender, epoch);
     }
 
     /** Body already on screen — spinner only in the attachment strip. */
@@ -611,8 +611,8 @@ html, body { margin: 0; height: 100%; background: %s; }
         reload_with_images.begin (content);
     }
 
-    private async void resolve_book_trust (MessageContent content, string? sender, uint epoch) {
-        var found = yield this.contacts.has_book_email (sender);
+    private void resolve_book_trust (MessageContent content, string? sender, uint epoch) {
+        var found = this.contacts.in_address_book (sender);
         if (epoch != this.trust_epoch || this.current != content)
             return;
         if (found) {

@@ -293,7 +293,6 @@ public class Mail.SearchField : Gtk.Widget {
 
     public void bind_contacts (ContactStore? store) {
         this.contacts = store;
-        store?.warm ();
     }
 
     public SearchQuery query () {
@@ -679,7 +678,7 @@ public class Mail.SearchField : Gtk.Widget {
         GenericArray<ContactHit>? hits = null;
         uint contact_n = 0;
         if (this.contacts != null && needle.length >= 2) {
-            hits = this.contacts.search_collected (needle, 8);
+            hits = this.contacts.search_local (needle, 8);
             contact_n = hits.length;
         }
 

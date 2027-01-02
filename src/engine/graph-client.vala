@@ -297,113 +297,8 @@ public class LetterGraph.Client : Object {
         return folder_from_object (obj, null);
     }
 
-    /**
-     * Merge Contacts + People + directory users for compose autocomplete.
-     * Soft-fails individual sources (403 / no admin consent on GAL).
-     */
-    public GenericArray<PersonHit> search_people_for_compose_sync (
-        string query,
-        uint top = 12,
-        Cancellable? cancellable = null
-    ) throws GLib.Error {
-        var hits = new GenericArray<PersonHit> ();
-        var seen = new HashTable<string, uint8> (str_hash, str_equal);
-        var q = query.strip ();
-        if (q.length == 0)
-            return hits;
-        var limit = top > 0 ? top : 12;
 
-        try {
-            append_unique_people (hits, seen, search_contacts_sync (q, limit, cancellable));
-        } catch (Error e) {
-            debug ("Graph contacts search: %s", e.message);
-        }
-        try {
-            append_unique_people (hits, seen, search_people_api_sync (q, limit, cancellable));
-        } catch (Error e) {
-            debug ("Graph people search: %s", e.message);
-        }
-        try {
-            append_unique_people (hits, seen, search_users_sync (q, limit, cancellable));
-        } catch (Error e) {
-            debug ("Graph users/GAL search: %s", e.message);
-        }
-        return hits;
-    }
 
-    public GenericArray<PersonHit> search_contacts_sync (
-        string query,
-        uint top = 12,
-        Cancellable? cancellable = null
-    ) throws GLib.Error {
-        var hits = new GenericArray<PersonHit> ();
-        var raw = query.strip ();
-        if (raw.length == 0)
-            return hits;
-        var limit = top > 0 ? top : 12;
-        /* Prefer $search (name + addresses). startswith(displayName) misses
-         * contacts whose display name does not begin with the needle. */
-        Json.Object? obj = null;
-        try {
-            var search_url = ("https://graph.microsoft.com/v1.0/me/contacts"
-                + "?$top=%u&$select=displayName,emailAddresses&$search=\"%s\"")
-                .printf (limit, Uri.escape_string (raw, null, false));
-            obj = get_json_sync_eventual (search_url, cancellable);
-        } catch (Error e) {
-            debug ("Graph contacts $search: %s", e.message);
-            var q = escape_odata_string (raw);
-            var url = ("https://graph.microsoft.com/v1.0/me/contacts"
-                + "?$top=%u&$select=displayName,emailAddresses"
-                + "&$filter=startswith(displayName,'%s')")
-                .printf (limit, q);
-            obj = get_json_sync (url, cancellable);
-        }
-        if (obj == null || !obj.has_member ("value"))
-            return hits;
-        foreach (var node in obj.get_array_member ("value").get_elements ())
-            append_contact_emails (hits, node.get_object ());
-        return hits;
-    }
-
-    public GenericArray<PersonHit> search_people_api_sync (
-        string query,
-        uint top = 12,
-        Cancellable? cancellable = null
-    ) throws GLib.Error {
-        var hits = new GenericArray<PersonHit> ();
-        var q = query.strip ();
-        if (q.length == 0)
-            return hits;
-        var url = ("https://graph.microsoft.com/v1.0/me/people"
-            + "?$top=%u&$select=displayName,scoredEmailAddresses"
-            + "&$search=\"%s\"")
-            .printf (
-                top > 0 ? top : 12,
-                Uri.escape_string (q, null, false)
-            );
-        var obj = get_json_sync_eventual (url, cancellable);
-        if (!obj.has_member ("value"))
-            return hits;
-        foreach (var node in obj.get_array_member ("value").get_elements ()) {
-            var o = node.get_object ();
-            var name = string_member_or_null (o, "displayName") ?? "";
-            if (!o.has_member ("scoredEmailAddresses")
-                || o.get_member ("scoredEmailAddresses") == null
-                || o.get_member ("scoredEmailAddresses").is_null ())
-                continue;
-            foreach (var en in o.get_array_member ("scoredEmailAddresses").get_elements ()) {
-                var eo = en.get_object ();
-                var addr = string_member_or_null (eo, "address");
-                if (addr == null || addr.index_of_char ('@') <= 0)
-                    continue;
-                hits.add (new PersonHit () {
-                    name = name,
-                    email = addr,
-                });
-            }
-        }
-        return hits;
-    }
 
     public GenericArray<PersonHit> search_users_sync (
         string query,
@@ -490,19 +385,6 @@ public class LetterGraph.Client : Object {
         return bytes;
     }
 
-    private static void append_unique_people (
-        GenericArray<PersonHit> dest,
-        HashTable<string, uint8> seen,
-        GenericArray<PersonHit> src
-    ) {
-        for (uint i = 0; i < src.length; i++) {
-            var email = src[i].email.strip ().down ();
-            if (email.length == 0 || seen.contains (email))
-                continue;
-            seen.set (email, 1);
-            dest.add (src[i]);
-        }
-    }
 
     /**
      * Personal contact folders (not the default Contacts folder).
@@ -1768,68 +1650,7 @@ public class LetterGraph.Client : Object {
         return "";
     }
 
-    /**
-     * All mailbox addresses from /me/contacts (paginated). Used to exclude
-     * address-book hits from the “recent addresses” collected list.
-     */
-    public void collect_contact_emails_sync (
-        HashTable<string, uint8> into,
-        Cancellable? cancellable = null
-    ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/me/contacts"
-            + "?$top=100&$select=emailAddresses";
-        while (url != null) {
-            if (cancellable != null && cancellable.is_cancelled ())
-                throw new IOError.CANCELLED ("cancelled");
-            var obj = get_json_sync (url, cancellable);
-            if (obj.has_member ("value")) {
-                foreach (var node in obj.get_array_member ("value").get_elements ()) {
-                    var o = node.get_object ();
-                    if (!o.has_member ("emailAddresses")
-                        || o.get_member ("emailAddresses") == null
-                        || o.get_member ("emailAddresses").is_null ())
-                        continue;
-                    foreach (var en in o.get_array_member ("emailAddresses").get_elements ()) {
-                        var eo = en.get_object ();
-                        var addr = string_member_or_null (eo, "address");
-                        if (addr == null || addr.index_of_char ('@') <= 0)
-                            continue;
-                        var key = addr.strip ().down ();
-                        if (key.length > 0)
-                            into.set (key, 1);
-                    }
-                }
-            }
-            url = obj.has_member ("@odata.nextLink")
-                ? obj.get_string_member ("@odata.nextLink") : null;
-        }
-    }
 
-    /**
-     * Org directory (GAL) via /users — mail + UPN. Needs User.ReadBasic.All
-     * (admin consent). Used with contacts to prune collected “recent” rows.
-     */
-    public void collect_gal_emails_sync (
-        HashTable<string, uint8> into,
-        Cancellable? cancellable = null
-    ) throws GLib.Error {
-        string? url = "https://graph.microsoft.com/v1.0/users"
-            + "?$top=100&$select=mail,userPrincipalName";
-        while (url != null) {
-            if (cancellable != null && cancellable.is_cancelled ())
-                throw new IOError.CANCELLED ("cancelled");
-            var obj = get_json_sync (url, cancellable);
-            if (obj.has_member ("value")) {
-                foreach (var node in obj.get_array_member ("value").get_elements ()) {
-                    var o = node.get_object ();
-                    add_directory_email (into, string_member_or_null (o, "mail"));
-                    add_directory_email (into, string_member_or_null (o, "userPrincipalName"));
-                }
-            }
-            url = obj.has_member ("@odata.nextLink")
-                ? obj.get_string_member ("@odata.nextLink") : null;
-        }
-    }
 
     private static void add_directory_email (HashTable<string, uint8> into, string? raw) {
         if (raw == null || raw.length == 0)

@@ -14,24 +14,30 @@ public class Mail.ContactHit : Object {
     }
 }
 
+/*
+ * Addresses for compose, the address picker, search and sender trust, all
+ * from Letter's own data: the address books the Contacts view keeps
+ * (Google, Microsoft, local) and the addresses the user wrote to. Local
+ * and instant; the network is asked only for a Microsoft organisation's
+ * directory (search_directory), which is too large to keep.
+ *
+ * An address keeps how often and how lately it was used whether or not it
+ * is in an address book: being in one only adds to its rank.
+ */
 public class Mail.ContactStore : Object {
     private const uint HARVEST_USES_CAP = 50;
-    private const int BOOK_QUERY_TIMEOUT_MS = 2500;
+    /* Local books are searched with every account. */
+    private const string LOCAL_BOOKS = "local";
 
-    private E.SourceRegistry? registry;
-    private GenericArray<BookSlot> books = new GenericArray<BookSlot> ();
-    private bool books_ready;
-    private bool books_loading;
     private HashTable<string, Collected> collected;
     private HashTable<string, uint8> harvested_sent;
     private uint save_source;
-    private string? prefer_key;
     private Settings settings;
-    /** Lowercased emails present in EDS / Graph contacts (not Sent harvest). */
-    private HashTable<string, uint8> book_emails =
-        new HashTable<string, uint8> (str_hash, str_equal);
-    private bool book_emails_ready;
-    private bool book_emails_loading;
+
+    /* Lowercase email → the address-book entry; reread when a book file
+     * changes on disk. */
+    private HashTable<string, BookEntry> book = new HashTable<string, BookEntry> (str_hash, str_equal);
+    private int64 books_stamp = -1;
 
     private class Collected {
         public string email = "";
@@ -41,11 +47,21 @@ public class Mail.ContactStore : Object {
         public string? account_key;
     }
 
-    private class BookSlot {
-        public E.BookClient client;
-        public string source_uid;
-        public GenericArray<string> identity_keys;
-        public bool is_directory;
+    private class BookEntry {
+        public string name = "";
+        /* Account ids whose books hold it, or LOCAL_BOOKS. */
+        public GenericArray<string> accounts = new GenericArray<string> ();
+    }
+
+    private class Candidate {
+        public string email = "";
+        public string name = "";
+        public bool in_book;
+        public bool name_trusted;
+        public int uses;
+        public int64 last_used;
+        public string? account_key;
+        public int score;
     }
 
     public ContactStore () {
@@ -60,14 +76,145 @@ public class Mail.ContactStore : Object {
         return this.settings.get_boolean ("compose-contacts-all-accounts");
     }
 
+    /* ---------- address books (Letter's copies on disk) ---------- */
+
+    private static string data_file (string name) {
+        return Path.build_filename (Environment.get_user_data_dir (), "letter", name);
+    }
+
+    private static int64 file_stamp (string path) {
+        try {
+            var info = File.new_for_path (path).query_info (
+                FileAttribute.TIME_MODIFIED + "," + FileAttribute.STANDARD_SIZE,
+                FileQueryInfoFlags.NONE, null);
+            return (int64) info.get_attribute_uint64 (FileAttribute.TIME_MODIFIED) * 1000003
+                + info.get_size ();
+        } catch (Error e) {
+            return 0;
+        }
+    }
+
+    /* Reread the books when the Contacts view saved them since. */
+    private void ensure_books () {
+        var stamp = file_stamp (data_file ("contacts-cache.json")) * 31
+            + file_stamp (data_file ("local-address-book.json"));
+        if (stamp == this.books_stamp)
+            return;
+        this.books_stamp = stamp;
+        this.book = new HashTable<string, BookEntry> (str_hash, str_equal);
+
+        /* "google:<account>:<folder>", "graph:<account>:<folder>", "gal:<account>". */
+        var cache = read_json_object (data_file ("contacts-cache.json"));
+        if (cache != null) {
+            foreach (var key in cache.get_members ()) {
+                var parts = key.split (":");
+                var node = cache.get_member (key);
+                if (parts.length < 2 || node.get_node_type () != Json.NodeType.ARRAY)
+                    continue;
+                foreach (var item in node.get_array ().get_elements ()) {
+                    if (item.get_node_type () == Json.NodeType.OBJECT)
+                        add_book_person (item.get_object (), parts[1]);
+                }
+            }
+        }
+        var local = read_json_object (data_file ("local-address-book.json"));
+        if (local != null && local.has_member ("books")
+            && local.get_member ("books").get_node_type () == Json.NodeType.ARRAY) {
+            foreach (var book_node in local.get_array_member ("books").get_elements ()) {
+                if (book_node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var b = book_node.get_object ();
+                if (!b.has_member ("contacts") || b.get_member ("contacts").get_node_type () != Json.NodeType.ARRAY)
+                    continue;
+                foreach (var item in b.get_array_member ("contacts").get_elements ()) {
+                    if (item.get_node_type () == Json.NodeType.OBJECT)
+                        add_book_person (item.get_object (), LOCAL_BOOKS);
+                }
+            }
+        }
+    }
+
+    private static Json.Object? read_json_object (string path) {
+        if (!FileUtils.test (path, FileTest.IS_REGULAR))
+            return null;
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_file (path);
+            var root = parser.get_root ();
+            if (root != null && root.get_node_type () == Json.NodeType.OBJECT)
+                return root.get_object ();
+        } catch (Error e) {
+            debug ("Address book file %s: %s", path, e.message);
+        }
+        return null;
+    }
+
+    private static string json_text (Json.Object o, string member) {
+        if (!o.has_member (member))
+            return "";
+        var node = o.get_member (member);
+        if (node == null || node.get_node_type () != Json.NodeType.VALUE || node.get_value_type () != typeof (string))
+            return "";
+        return node.get_string ();
+    }
+
+    /* A contact as the Contacts view stores it: "email" plus more in
+     * "details" labelled "email". */
+    private void add_book_person (Json.Object o, string account_id) {
+        var name = Utils.sanitize_recipient_text (json_text (o, "name"));
+        if (name.length == 0) {
+            var given = Utils.sanitize_recipient_text (json_text (o, "given_name"));
+            var surname = Utils.sanitize_recipient_text (json_text (o, "surname"));
+            name = "%s %s".printf (given, surname).strip ();
+        }
+        add_book_email (json_text (o, "email"), name, account_id);
+        if (o.has_member ("details") && o.get_member ("details").get_node_type () == Json.NodeType.ARRAY) {
+            foreach (var node in o.get_array_member ("details").get_elements ()) {
+                if (node.get_node_type () != Json.NodeType.OBJECT)
+                    continue;
+                var detail = node.get_object ();
+                if (json_text (detail, "label") == "email")
+                    add_book_email (json_text (detail, "value"), name, account_id);
+            }
+        }
+    }
+
+    private void add_book_email (string raw, string name, string account_id) {
+        var email = Utils.sanitize_recipient_text (raw).down ();
+        if (!usable_collected_email (email))
+            return;
+        var entry = this.book.get (email);
+        if (entry == null) {
+            entry = new BookEntry ();
+            this.book.set (email, entry);
+        }
+        if (entry.name.length == 0 && name.down () != email)
+            entry.name = name;
+        for (uint i = 0; i < entry.accounts.length; i++) {
+            if (entry.accounts[i] == account_id)
+                return;
+        }
+        entry.accounts.add (account_id);
+    }
+
+    /** The address is in one of the user's address books. */
+    public bool in_address_book (string? email) {
+        var needle = Utils.normalize_email (email ?? "");
+        if (needle == null)
+            return false;
+        ensure_books ();
+        return this.book.contains (needle.down ());
+    }
+
     /**
-     * Gathered recent addresses that are not in any address book.
-     * Call refresh_book_email_index() first so Graph/EDS matches are pruned.
+     * Addresses the user wrote to that are in no address book, most
+     * recent first (Preferences → Collected addresses).
      */
     public GenericArray<ContactHit> list_collected () {
+        ensure_books ();
         var hits = new GenericArray<ContactHit> ();
         this.collected.foreach ((key, entry) => {
-            if (this.book_emails_ready && this.book_emails.contains (key))
+            if (this.book.contains (key))
                 return;
             hits.add (new ContactHit () {
                 name = entry.name ?? "",
@@ -86,439 +233,230 @@ public class Mail.ContactStore : Object {
         return hits;
     }
 
+    /* ---------- search ---------- */
+
     /**
-     * Rebuild the address-book email index (EDS + Graph contacts) and drop
-     * collected “recent” rows that already exist in a rubrica.
+     * Address books and written-to addresses matching the text, best
+     * first. Empty text lists everything by name (the address picker).
+     * Prefer: the From account; with "all accounts" off, only its books
+     * and history (and the local books) are searched.
      */
-    public async uint refresh_book_email_index (Cancellable? cancellable = null) {
-        while (this.book_emails_loading) {
-            Timeout.add (50, refresh_book_email_index.callback);
-            yield;
-            if (cancellable != null && cancellable.is_cancelled ())
-                return 0;
-        }
-        this.book_emails_loading = true;
-        var next = new HashTable<string, uint8> (str_hash, str_equal);
-        Error? err = null;
-        SourceFunc callback = refresh_book_email_index.callback;
-        new Thread<void*> ("letter-book-emails", () => {
-            try {
-                if (IdentityOAuth.microsoft_mail_uses_graph ()) {
-                    IdentityCatalog catalog;
-                    try {
-                        catalog = IdentityCatalog.load ();
-                    } catch (Error e) {
-                        catalog = new IdentityCatalog ();
-                    }
-                    for (uint i = 0; i < catalog.accounts.length; i++) {
-                        if (cancellable != null && cancellable.is_cancelled ())
-                            break;
-                        var acc = catalog.accounts[i];
-                        if (!acc.enabled)
-                            continue;
-                        var kind = (acc.kind ?? "").down ();
-                        if (kind != "microsoft" && kind != "ms365")
-                            continue;
-                        try {
-                            var token = IdentityOAuth.ensure_microsoft_graph_access_sync (acc);
-                            var client = new LetterGraph.Client (token);
-                            client.collect_contact_emails_sync (next, cancellable);
-                        } catch (Error e) {
-                            warning ("Graph contacts index “%s”: %s", acc.email, e.message);
-                        }
-                        /* Personal accounts have no organization directory. */
-                        if (IdentityOAuth.microsoft_personal (acc))
-                            continue;
-                        try {
-                            var token = IdentityOAuth.ensure_microsoft_graph_access_sync (acc);
-                            var client = new LetterGraph.Client (token);
-                            client.collect_gal_emails_sync (next, cancellable);
-                        } catch (Error e) {
-                            /* Personal MSA / missing User.ReadBasic.All — contacts still apply. */
-                            warning ("Graph GAL index “%s”: %s", acc.email, e.message);
-                        }
-                    }
-                }
-            } catch (Error e) {
-                err = e;
-            }
-            Idle.add (() => {
-                callback ();
-                return Source.REMOVE;
-            });
-            return null;
-        });
-        yield;
-        this.book_emails_loading = false;
-        if (err != null)
-            warning ("Address-book email index: %s", err.message);
-
-        yield ensure_books (cancellable);
-        if (cancellable == null || !cancellable.is_cancelled ()) {
-            for (uint i = 0; i < this.books.length; i++) {
-                if (cancellable != null && cancellable.is_cancelled ())
-                    break;
-                try {
-                    SList<E.Contact>? listed = null;
-                    yield this.books[i].client.get_contacts (
-                        "(exists \"email\")",
-                        cancellable,
-                        out listed
-                    );
-                    if (listed == null)
-                        continue;
-                    foreach (var contact in listed) {
-                        if (contact == null)
-                            continue;
-                        string?[] emails = {
-                            contact.email_1,
-                            contact.email_2,
-                            contact.email_3,
-                            contact.email_4,
-                        };
-                        for (uint e = 0; e < emails.length; e++) {
-                            var key = Utils.sanitize_recipient_text (emails[e]).down ();
-                            if (key.length > 0 && key.contains ("@"))
-                                next.set (key, 1);
-                        }
-                    }
-                } catch (Error e) {
-                    if (e is IOError.CANCELLED)
-                        break;
-                    debug ("EDS contacts index: %s", e.message);
-                }
-            }
-        }
-
-        this.book_emails = next;
-        this.book_emails_ready = true;
-        return prune_collected_in_books ();
-    }
-
-    private uint prune_collected_in_books () {
-        if (!this.book_emails_ready)
-            return 0;
-        var drop = new GenericArray<string> ();
-        this.collected.foreach ((key, entry) => {
-            if (this.book_emails.contains (key))
-                drop.add (key);
-        });
-        for (uint i = 0; i < drop.length; i++)
-            this.collected.remove (drop[i]);
-        if (drop.length > 0)
-            queue_save ();
-        return drop.length;
-    }
-
-    public void bind_registry (E.SourceRegistry? registry) {
-        this.registry = registry;
-        this.books = new GenericArray<BookSlot> ();
-        this.books_ready = false;
-        this.books_loading = false;
-        warm ();
-    }
-
-    public void warm () {
-        if (this.registry != null)
-            ensure_books.begin (null);
-    }
-
-    public GenericArray<ContactHit> search_collected (
-        string raw,
-        uint limit,
-        Account? prefer = null
-    ) {
+    public GenericArray<ContactHit> search_local (string raw, uint limit, Account? prefer = null) {
+        ensure_books ();
         var needle = sanitize_query (raw);
-        this.prefer_key = account_key (prefer);
-        var hits = new GenericArray<ContactHit> ();
-        var seen = new HashTable<string, uint8> (str_hash, str_equal);
-        add_collected (hits, seen, needle, uint.MAX);
-        sort_hits (hits, needle);
-        return trim_hits (hits, limit);
-    }
+        var prefer_key = account_key (prefer);
+        var all = search_all_accounts () || prefer_key == null;
+        var found = new GenericArray<Candidate> ();
 
-    public async GenericArray<ContactHit> search (
-        string raw,
-        uint limit,
-        Cancellable? cancellable = null,
-        bool any_field = true,
-        Account? prefer = null
-    ) {
-        var needle = sanitize_query (raw);
-        this.prefer_key = account_key (prefer);
-        var hits = new GenericArray<ContactHit> ();
-        var seen = new HashTable<string, uint8> (str_hash, str_equal);
-        add_collected (hits, seen, needle, uint.MAX);
+        this.book.foreach ((email, entry) => {
+            var in_prefer = prefer_key != null && book_has_account (entry, prefer_key);
+            if (!all && !in_prefer && !book_has_account (entry, LOCAL_BOOKS))
+                return;
+            var c = new Candidate () {
+                email = email,
+                name = entry.name,
+                in_book = true,
+                name_trusted = true,
+            };
+            var used = this.collected.get (email);
+            if (used != null) {
+                c.uses = used.uses;
+                c.last_used = used.last_used;
+                c.account_key = used.account_key;
+                if (c.name.length == 0)
+                    c.name = used.name;
+            }
+            if (in_prefer)
+                c.account_key = prefer_key;
+            consider (found, c, needle, prefer_key);
+        });
+        this.collected.foreach ((email, entry) => {
+            if (this.book.contains (email))
+                return;
+            if (!all && (entry.account_key ?? "") != prefer_key)
+                return;
+            consider (found, new Candidate () {
+                email = email,
+                name = entry.name ?? "",
+                name_trusted = name_fits_email (entry.name ?? "", email),
+                uses = entry.uses,
+                last_used = entry.last_used,
+                account_key = entry.account_key,
+            }, needle, prefer_key);
+        });
 
         if (needle.length == 0) {
-            sort_hits (hits, needle);
-            return trim_hits (hits, limit);
-        }
-
-        /* Graph Contacts/People/GAL first — do not wait on EDS books (SKIP_GOA
-         * often has no registry; a slow EDS connect used to starve Graph). */
-        yield query_graph_directory (prefer, needle, hits, seen, cancellable);
-        if (cancellable != null && cancellable.is_cancelled ())
-            return trim_hits (hits, limit);
-
-        yield ensure_books (cancellable);
-        if (cancellable != null && cancellable.is_cancelled ())
-            return trim_hits (hits, limit);
-
-        var sexp = book_sexp (needle, any_field);
-        var prefer_slots = new GenericArray<BookSlot> ();
-        var other_slots = new GenericArray<BookSlot> ();
-        for (uint i = 0; i < this.books.length; i++) {
-            if (book_matches_account (this.books[i], prefer))
-                prefer_slots.add (this.books[i]);
-            else
-                other_slots.add (this.books[i]);
-        }
-
-        /* Preferred-account books first — never starve them behind another
-         * account's full personal book. Cap only after both passes + sort. */
-        yield query_books (prefer_slots, sexp, needle, hits, seen, cancellable, this.prefer_key);
-        if (search_all_accounts ())
-            yield query_books (other_slots, sexp, needle, hits, seen, cancellable, null);
-
-        sort_hits (hits, needle);
-        return trim_hits (hits, limit);
-    }
-
-    private async void query_graph_directory (
-        Account? prefer,
-        string needle,
-        GenericArray<ContactHit> hits,
-        HashTable<string, uint8> seen,
-        Cancellable? cancellable
-    ) {
-        if (!IdentityOAuth.microsoft_mail_uses_graph ())
-            return;
-        if (needle.length < 2)
-            return;
-
-        GenericArray<LetterGraph.PersonHit>? people = null;
-        string? score_key = account_key (prefer);
-        Error? graph_error = null;
-        SourceFunc callback = query_graph_directory.callback;
-        var prefer_uid = prefer != null ? (prefer.source_uid ?? prefer.uid) : null;
-        var all_accounts = search_all_accounts ();
-        var q = needle;
-        new Thread<void*> ("letter-graph-contacts", () => {
-            try {
-                IdentityCatalog catalog;
-                try {
-                    catalog = IdentityCatalog.load ();
-                } catch (Error e) {
-                    catalog = new IdentityCatalog ();
-                }
-                var id_accounts = new GenericArray<IdentityAccount> ();
-                IdentityAccount? preferred = null;
-                for (uint i = 0; i < catalog.accounts.length; i++) {
-                    var acc = catalog.accounts[i];
-                    /* Contacts turned off for it in Letter: not searched. */
-                    if (!acc.enabled || !acc.use_contacts)
-                        continue;
-                    var kind = (acc.kind ?? "").down ();
-                    if (kind != "microsoft" && kind != "ms365")
-                        continue;
-                    if (prefer_uid != null && acc.id == prefer_uid)
-                        preferred = acc;
-                    else if (all_accounts)
-                        id_accounts.add (acc);
-                }
-                /* Prefer From: first; other Microsoft rows only when the
-                 * “all accounts” preference is on. */
-                if (preferred != null) {
-                    var ordered = new GenericArray<IdentityAccount> ();
-                    ordered.add (preferred);
-                    for (uint i = 0; i < id_accounts.length; i++)
-                        ordered.add (id_accounts[i]);
-                    id_accounts = ordered;
-                }
-                people = new GenericArray<LetterGraph.PersonHit> ();
-                if (id_accounts.length == 0) {
-                    Idle.add (() => {
-                        callback ();
-                        return Source.REMOVE;
-                    });
-                    return null;
-                }
-                var merge_seen = new HashTable<string, uint8> (str_hash, str_equal);
-                for (uint i = 0; i < id_accounts.length; i++) {
-                    if (cancellable != null && cancellable.is_cancelled ())
-                        break;
-                    try {
-                        var token = IdentityOAuth.ensure_microsoft_graph_access_sync (id_accounts[i]);
-                        var client = new LetterGraph.Client (token);
-                        var batch = client.search_people_for_compose_sync (q, 12, cancellable);
-                        for (uint j = 0; j < batch.length; j++) {
-                            var email = Utils.sanitize_recipient_text (batch[j].email).down ();
-                            if (email.length == 0 || !email.contains ("@") || merge_seen.contains (email))
-                                continue;
-                            merge_seen.set (email, 1);
-                            people.add (batch[j]);
-                        }
-                    } catch (Error e) {
-                        warning (
-                            "Graph directory search “%s”: %s",
-                            id_accounts[i].email,
-                            e.message
-                        );
-                    }
-                }
-            } catch (Error e) {
-                graph_error = e;
-            }
-            Idle.add (() => {
-                callback ();
-                return Source.REMOVE;
+            found.sort_with_data ((a, b) => {
+                if (a.in_book != b.in_book)
+                    return a.in_book ? -1 : 1;
+                return (a.name.length > 0 ? a.name : a.email).collate (b.name.length > 0 ? b.name : b.email);
             });
-            return null;
-        });
-        yield;
-        if (cancellable != null && cancellable.is_cancelled ())
-            return;
-        if (graph_error != null) {
-            warning ("Graph directory search: %s", graph_error.message);
-            return;
+        } else {
+            found.sort_with_data ((a, b) => {
+                if (a.score != b.score)
+                    return b.score - a.score;
+                if (a.last_used != b.last_used)
+                    return a.last_used > b.last_used ? -1 : 1;
+                return a.email.collate (b.email);
+            });
         }
-        if (people == null)
-            return;
-        for (uint i = 0; i < people.length; i++) {
-            var email = Utils.sanitize_recipient_text (people[i].email).down ();
-            if (email.length == 0 || !email.contains ("@"))
-                continue;
-            var name = Utils.sanitize_recipient_text (people[i].name);
-            if (seen.contains (email)) {
-                /* Upgrade a recent-only row to address-book when Graph confirms. */
-                for (uint h = 0; h < hits.length; h++) {
-                    if (hits[h].email.down () != email)
-                        continue;
-                    hits[h].from_book = true;
-                    if (name.length > 0
-                        && (hits[h].name.length == 0
-                            || hits[h].name.down () == email))
-                        hits[h].name = name;
-                    if (score_key != null && hits[h].account_key == null)
-                        hits[h].account_key = score_key;
-                    break;
-                }
-                continue;
-            }
-            seen.set (email, 1);
+
+        var hits = new GenericArray<ContactHit> ();
+        for (uint i = 0; i < found.length && i < limit; i++) {
+            var c = found[i];
             hits.add (new ContactHit () {
-                name = name,
-                email = email,
-                from_book = true,
-                account_key = score_key,
-                uses = 0,
-                last_used = 0,
+                name = c.name_trusted ? c.name : "",
+                email = c.email,
+                from_book = c.in_book,
+                last_used = c.last_used,
+                uses = c.uses,
+                account_key = c.account_key,
             });
         }
+        return hits;
     }
 
-    public async bool has_book_email (string email, Cancellable? cancellable = null) {
-        var needle = Utils.normalize_email (email);
-        if (needle == null)
-            return false;
-
-        yield ensure_books (cancellable);
-        if (cancellable != null && cancellable.is_cancelled ())
-            return false;
-
-        var escaped = needle.replace ("\\", "\\\\").replace ("\"", "\\\"");
-        var sexp = "(is \"email\" \"%s\")".printf (escaped);
-        for (uint i = 0; i < this.books.length; i++) {
-            if (cancellable != null && cancellable.is_cancelled ())
-                return false;
-            try {
-                SList<E.Contact>? listed = null;
-                yield this.books[i].client.get_contacts (sexp, cancellable, out listed);
-                if (listed == null)
-                    continue;
-                foreach (var contact in listed) {
-                    if (contact != null && contact_has_email (contact, needle))
-                        return true;
-                }
-            } catch (Error e) {
-                if (e is IOError.CANCELLED)
-                    return false;
-                debug ("Address book lookup: %s", e.message);
-            }
+    private static bool book_has_account (BookEntry entry, string key) {
+        for (uint i = 0; i < entry.accounts.length; i++) {
+            if (entry.accounts[i] == key)
+                return true;
         }
         return false;
     }
 
-    private async void query_books (
-        GenericArray<BookSlot> slots,
-        string sexp,
-        string needle,
-        GenericArray<ContactHit> hits,
-        HashTable<string, uint8> seen,
-        Cancellable? cancellable,
-        string? score_account_key
-    ) {
-        for (uint i = 0; i < slots.length; i++) {
-            if (cancellable != null && cancellable.is_cancelled ())
-                break;
-            var slot = slots[i];
-            var book_cancel = new Cancellable ();
-            ulong parent_id = 0;
-            if (cancellable != null) {
-                parent_id = cancellable.connect (() => {
-                    book_cancel.cancel ();
-                });
-            }
-            uint timeout = 0;
-            if (slot.is_directory) {
-                timeout = Timeout.add (BOOK_QUERY_TIMEOUT_MS, () => {
-                    book_cancel.cancel ();
-                    return Source.REMOVE;
-                });
-            }
-            try {
-                SList<E.Contact>? listed = null;
-                yield slot.client.get_contacts (sexp, book_cancel, out listed);
-                if (listed != null) {
-                    foreach (var contact in listed) {
-                        if (contact != null)
-                            add_book_contact (hits, seen, contact, needle, score_account_key);
-                    }
-                }
-            } catch (Error e) {
-                if (!(e is IOError.CANCELLED))
-                    debug ("Address book search: %s", e.message);
-            } finally {
-                if (timeout != 0)
-                    Source.remove (timeout);
-                if (parent_id != 0 && cancellable != null)
-                    cancellable.disconnect (parent_id);
-            }
-            Idle.add (query_books.callback);
-            yield;
-        }
+    private static void consider (GenericArray<Candidate> found, Candidate c, string needle, string? prefer_key) {
+        c.score = score (c, needle, prefer_key);
+        if (c.score >= 0)
+            found.add (c);
     }
 
-    private void sort_hits (GenericArray<ContactHit> hits, string needle) {
-        for (uint i = 1; i < hits.length; i++) {
-            var current = hits[i];
-            uint j = i;
-            while (j > 0 && compare_hits (hits[j - 1], current, needle) > 0) {
-                hits[j] = hits[j - 1];
-                j--;
-            }
-            hits[j] = current;
-        }
+    /* -1 when the text does not match. The address always counts; a name
+     * only when it belongs to the address (a harvested display name may
+     * be someone else's). Use and recency then decide among equals, and
+     * can lift a much-used contact over a cold better match. */
+    private static int score (Candidate c, string needle, string? prefer_key) {
+        var points = int.min (c.uses * 12, 180) + recency_points (c.last_used);
+        if (c.in_book)
+            points += 30;
+        if (prefer_key != null && c.account_key == prefer_key)
+            points += 60;
+        if (needle.length == 0)
+            return points;
+
+        var email = c.email;
+        var at = email.index_of_char ('@');
+        var local = at > 0 ? email.substring (0, at) : email;
+        if (local.has_prefix (needle) || email.has_prefix (needle))
+            return 500 + points;
+        var name = c.name_trusted ? c.name.down () : "";
+        if (name.length > 0 && word_prefix (name, needle))
+            return 450 + points;
+        if (email.contains (needle))
+            return 300 + points;
+        if (name.length > 0 && name.contains (needle))
+            return 150 + points;
+        return -1;
     }
 
-    private static GenericArray<ContactHit> trim_hits (GenericArray<ContactHit> hits, uint limit) {
-        if (hits.length <= limit)
+    /* "ros" matches "Mario Rossi"; "mario ro" matches it too. */
+    private static bool word_prefix (string name, string needle) {
+        if (name.has_prefix (needle))
+            return true;
+        int index = 0;
+        unichar c;
+        while (name.get_next_char (ref index, out c)) {
+            if ((c == ' ' || c == '-' || c == '.' || c == '\'' || c == ',')
+                && name.substring (index).has_prefix (needle))
+                return true;
+        }
+        return false;
+    }
+
+    /* ---------- organisation directory (network) ---------- */
+
+    /* Microsoft work accounts whose organisation directory compose may
+     * search, From account first. */
+    private GenericArray<IdentityAccount> directory_accounts (Account? prefer) {
+        var list = new GenericArray<IdentityAccount> ();
+        if (!IdentityOAuth.microsoft_mail_uses_graph ())
+            return list;
+        IdentityCatalog catalog;
+        try {
+            catalog = IdentityCatalog.load ();
+        } catch (Error e) {
+            return list;
+        }
+        var prefer_uid = prefer != null ? (prefer.source_uid ?? prefer.uid) : null;
+        var all = search_all_accounts () || prefer_uid == null;
+        for (uint i = 0; i < catalog.accounts.length; i++) {
+            var acc = catalog.accounts[i];
+            if (!acc.enabled || !acc.use_contacts)
+                continue;
+            var kind = (acc.kind ?? "").down ();
+            if ((kind != "microsoft" && kind != "ms365") || IdentityOAuth.microsoft_personal (acc))
+                continue;
+            if (prefer_uid != null && acc.id == prefer_uid)
+                list.insert (0, acc);
+            else if (all)
+                list.add (acc);
+        }
+        return list;
+    }
+
+    /** There is an organisation directory to search for this From. */
+    public bool has_directory (Account? prefer) {
+        return directory_accounts (prefer).length > 0;
+    }
+
+    /**
+     * People in the organisation directory of the Microsoft work accounts
+     * (one request each) that search_local does not already know. Cancel
+     * the previous search when the text changes.
+     */
+    public async GenericArray<ContactHit> search_directory (string raw, uint limit, Account? prefer,
+                                                            Cancellable? cancellable) {
+        var hits = new GenericArray<ContactHit> ();
+        var needle = sanitize_query (raw);
+        var accounts = directory_accounts (prefer);
+        if (needle.length < 3 || accounts.length == 0)
             return hits;
-        var trimmed = new GenericArray<ContactHit> ();
-        for (uint i = 0; i < limit; i++)
-            trimmed.add (hits[i]);
-        return trimmed;
+        ensure_books ();
+        var people = new GenericArray<LetterGraph.PersonHit> ();
+        SourceFunc callback = search_directory.callback;
+        new Thread<void*> ("letter-directory", () => {
+            for (uint i = 0; i < accounts.length; i++) {
+                if (cancellable != null && cancellable.is_cancelled ())
+                    break;
+                try {
+                    var token = IdentityOAuth.ensure_microsoft_graph_access_sync (accounts[i]);
+                    var batch = new LetterGraph.Client (token).search_users_sync (needle, limit, cancellable);
+                    for (uint j = 0; j < batch.length; j++)
+                        people.add (batch[j]);
+                } catch (Error e) {
+                    if (!(e is IOError.CANCELLED))
+                        debug ("Directory search “%s”: %s", accounts[i].email, e.message);
+                }
+            }
+            Idle.add ((owned) callback);
+            return null;
+        });
+        yield;
+        if (cancellable != null && cancellable.is_cancelled ())
+            return hits;
+        var seen = new HashTable<string, uint8> (str_hash, str_equal);
+        for (uint i = 0; i < people.length && hits.length < limit; i++) {
+            var email = Utils.sanitize_recipient_text (people[i].email).down ();
+            if (!usable_collected_email (email) || seen.contains (email)
+                || this.book.contains (email) || this.collected.contains (email))
+                continue;
+            seen.set (email, 1);
+            hits.add (new ContactHit () {
+                name = Utils.sanitize_recipient_text (people[i].name),
+                email = email,
+                from_book = true,
+            });
+        }
+        return hits;
     }
 
     public static string? account_key (Account? account) {
@@ -744,336 +682,6 @@ public class Mail.ContactStore : Object {
         return name;
     }
 
-    private async void ensure_books (Cancellable? cancellable) {
-        if (this.books_ready || this.registry == null)
-            return;
-
-        while (this.books_loading) {
-            Timeout.add (50, ensure_books.callback);
-            yield;
-        }
-        if (this.books_ready)
-            return;
-
-        this.books_loading = true;
-        var handled = letter_goa_ids ();
-        try {
-            foreach (var source in this.registry.list_enabled (E.SOURCE_EXTENSION_ADDRESS_BOOK)) {
-                if (cancellable != null && cancellable.is_cancelled ())
-                    break;
-                if (!source_for_autocomplete (source))
-                    continue;
-                /* Letter reads this account's contacts itself: opening the
-                 * Evolution copy would keep a second sync running. */
-                var goa_id = goa_id_of (source);
-                if (goa_id != null && handled.contains (goa_id))
-                    continue;
-                try {
-                    var client = yield E.BookClient.connect (source, 3, cancellable);
-                    var slot = new BookSlot ();
-                    slot.client = client;
-                    slot.source_uid = source.get_uid () ?? "";
-                    slot.identity_keys = source_identity_keys (source);
-                    slot.is_directory = source_looks_like_directory (source);
-                    this.books.add (slot);
-                } catch (Error e) {
-                    if (e is IOError.CANCELLED)
-                        break;
-                    debug ("Could not open address book “%s”: %s", source.dup_display_name (), e.message);
-                }
-                Idle.add (ensure_books.callback);
-                yield;
-            }
-            this.books_ready = true;
-        } finally {
-            this.books_loading = false;
-        }
-    }
-
-    /* GOA accounts whose mail, calendar and contacts Letter runs itself. */
-    private static GenericSet<string> letter_goa_ids () {
-        var ids = new GenericSet<string> (str_hash, str_equal);
-        try {
-            var catalog = IdentityCatalog.load ();
-            for (uint i = 0; i < catalog.accounts.length; i++) {
-                var acc = catalog.accounts[i];
-                if (acc.enabled && acc.uses_goa () && acc.goa_id != null)
-                    ids.add (acc.goa_id);
-            }
-        } catch (Error e) {
-        }
-        return ids;
-    }
-
-    private string? goa_id_of (E.Source source) {
-        E.Source? at = source;
-        for (int depth = 0; at != null && depth < 3; depth++) {
-            if (at.has_extension (E.SOURCE_EXTENSION_GOA))
-                return ((E.SourceGoa) at.get_extension (E.SOURCE_EXTENSION_GOA)).dup_account_id ();
-            var parent = at.get_parent ();
-            at = parent != null ? this.registry.ref_source (parent) : null;
-        }
-        return null;
-    }
-
-    /* Prefer EDS Autocomplete IncludeMe; without the extension keep personal
-     * books and skip classic remote-directory names (pre-IncludeMe sources). */
-    private static bool source_for_autocomplete (E.Source source) {
-        if (source.has_extension (E.SOURCE_EXTENSION_AUTOCOMPLETE)) {
-            var auto = (E.SourceAutocomplete) source.get_extension (E.SOURCE_EXTENSION_AUTOCOMPLETE);
-            return auto.get_include_me ();
-        }
-        return !source_looks_like_directory (source);
-    }
-
-    private static bool source_looks_like_directory (E.Source source) {
-        var name = (source.dup_display_name () ?? "").down ();
-        var uid = source.get_uid ().down ();
-        return name.contains ("organizational")
-            || name.contains ("global address")
-            || name.contains ("gal")
-            || uid.contains ("organizational")
-            || uid.contains ("gal");
-    }
-
-    private GenericArray<string> source_identity_keys (E.Source source) {
-        var keys = new GenericArray<string> ();
-        append_source_keys (keys, source);
-        var parent_uid = source.get_parent ();
-        var guard = 0;
-        while (parent_uid != null && parent_uid.length > 0 && guard++ < 8) {
-            if (this.registry == null)
-                break;
-            var parent = this.registry.ref_source (parent_uid);
-            if (parent == null)
-                break;
-            append_source_keys (keys, parent);
-            parent_uid = parent.get_parent ();
-        }
-        return keys;
-    }
-
-    private static void append_source_keys (GenericArray<string> keys, E.Source source) {
-        var uid = source.get_uid ();
-        if (uid != null && uid.length > 0)
-            keys.add (uid);
-        if (source.has_extension (E.SOURCE_EXTENSION_GOA)) {
-            var goa = (E.SourceGoa) source.get_extension (E.SOURCE_EXTENSION_GOA);
-            var id = goa.dup_account_id ();
-            if (id != null && id.length > 0)
-                keys.add (id);
-        }
-        if (source.has_extension (E.SOURCE_EXTENSION_COLLECTION)) {
-            var collection = (E.SourceCollection) source.get_extension (E.SOURCE_EXTENSION_COLLECTION);
-            var identity = collection.dup_identity ();
-            if (identity != null && identity.length > 0)
-                keys.add (identity);
-        }
-    }
-
-    private static bool book_matches_account (BookSlot slot, Account? account) {
-        if (account == null)
-            return false;
-        string?[] account_ids = {
-            account.source_uid,
-            account.goa_id,
-            account.uid,
-        };
-        for (uint i = 0; i < slot.identity_keys.length; i++) {
-            var key = slot.identity_keys[i];
-            for (uint j = 0; j < account_ids.length; j++) {
-                if (account_ids[j] != null && account_ids[j].length > 0 && account_ids[j] == key)
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    private static string book_sexp (string needle, bool any_field) {
-        var escaped = needle.replace ("\\", "\\\\").replace ("\"", "\\\"");
-        if (any_field)
-            return "(contains \"x-evolution-any-field\" \"%s\")".printf (escaped);
-        return "(or (contains \"full_name\" \"%s\") (contains \"email\" \"%s\") (contains \"nickname\" \"%s\") (contains \"file_as\" \"%s\"))".printf (
-            escaped, escaped, escaped, escaped
-        );
-    }
-
-    private void add_collected (
-        GenericArray<ContactHit> hits,
-        HashTable<string, uint8> seen,
-        string needle,
-        uint limit
-    ) {
-        this.collected.foreach ((key, entry) => {
-            if (hits.length >= limit)
-                return;
-            if (seen.contains (key))
-                return;
-            if (!collected_allowed_for_prefer (entry))
-                return;
-            if (this.book_emails_ready && this.book_emails.contains (key))
-                return;
-            /* History is keyed by mailbox: match the address (and a name only
-             * when it actually belongs to that address). Never surface
-             * “Lupo Giovanni” glued onto advertising@…. */
-            if (needle.length > 0 && !matches_collected (entry.name, entry.email, needle))
-                return;
-            seen.set (key, 1);
-            hits.add (new ContactHit () {
-                name = entry.name ?? "",
-                email = entry.email ?? "",
-                from_book = false,
-                last_used = entry.last_used,
-                uses = entry.uses,
-                account_key = entry.account_key,
-            });
-        });
-    }
-
-    private bool collected_allowed_for_prefer (Collected entry) {
-        if (search_all_accounts ())
-            return true;
-        if (this.prefer_key == null || this.prefer_key.length == 0)
-            return true;
-        var key = entry.account_key ?? "";
-        return key.length > 0 && key == this.prefer_key;
-    }
-
-    private static bool contact_has_email (E.Contact contact, string needle) {
-        string?[] emails = {
-            contact.email_1,
-            contact.email_2,
-            contact.email_3,
-            contact.email_4,
-        };
-        for (uint i = 0; i < emails.length; i++) {
-            if (Utils.emails_equal (emails[i], needle))
-                return true;
-        }
-        return false;
-    }
-
-    private static void add_book_contact (
-        GenericArray<ContactHit> hits,
-        HashTable<string, uint8> seen,
-        E.Contact contact,
-        string needle,
-        string? score_account_key
-    ) {
-        var name = display_name (contact);
-        string?[] emails = {
-            contact.email_1,
-            contact.email_2,
-            contact.email_3,
-            contact.email_4,
-        };
-        for (uint i = 0; i < emails.length; i++) {
-            var email = Utils.sanitize_recipient_text (emails[i]).down ();
-            if (email.length == 0 || !email.contains ("@") || seen.contains (email))
-                continue;
-            if (needle.length > 0 && !matches (name, email, needle))
-                continue;
-            seen.set (email, 1);
-            hits.add (new ContactHit () {
-                name = name,
-                email = email,
-                from_book = true,
-                account_key = score_account_key,
-            });
-        }
-    }
-
-    private static string display_name (E.Contact contact) {
-        var full = Utils.sanitize_recipient_text (contact.full_name);
-        if (full.length > 0)
-            return full;
-        var file_as = Utils.sanitize_recipient_text (contact.file_as);
-        if (file_as.length > 0)
-            return file_as;
-        var given = Utils.sanitize_recipient_text (contact.given_name);
-        var family = Utils.sanitize_recipient_text (contact.family_name);
-        if (given.length > 0 && family.length > 0)
-            return "%s %s".printf (given, family);
-        if (given.length > 0)
-            return given;
-        return family;
-    }
-
-    private static bool matches (string? name, string? email, string needle) {
-        if (needle.length == 0)
-            return true;
-        var hay_name = name ?? "";
-        var hay_email = email ?? "";
-        return hay_name.down ().contains (needle) || hay_email.contains (needle);
-    }
-
-    private static bool matches_collected (string? name, string? email, string needle) {
-        if (needle.length == 0)
-            return true;
-        var hay_email = (email ?? "").down ();
-        if (hay_email.contains (needle))
-            return true;
-        var hay_name = name ?? "";
-        if (hay_name.down ().contains (needle) && name_fits_email (hay_name, hay_email))
-            return true;
-        return false;
-    }
-
-    private int compare_hits (ContactHit a, ContactHit b, string needle) {
-        int sa = score (a, needle);
-        int sb = score (b, needle);
-        if (sa != sb)
-            return sb - sa;
-        if (a.last_used != b.last_used)
-            return a.last_used > b.last_used ? -1 : 1;
-        return a.name.collate (b.name);
-    }
-
-    private int score (ContactHit hit, string needle) {
-        var points = 0;
-        if (!hit.from_book) {
-            /* Frequency / recency must beat a cold address-book near-match. */
-            points += int.min (hit.uses * 12, 180);
-            points += recency_points (hit.last_used);
-            if (same_prefer_account (hit.account_key))
-                points += 80;
-        } else {
-            points += 5;
-            if (same_prefer_account (hit.account_key))
-                points += 40;
-        }
-
-        if (needle.length == 0)
-            return points;
-
-        var name = hit.name.down ();
-        var email = hit.email.down ();
-        var at = email.index_of_char ('@');
-        var local = at > 0 ? email.substring (0, at) : email;
-        /* Mailbox match always outranks a display-name hit — “lupo” must
-         * prefer g.lupo@… over an unrelated address that inherited that name. */
-        if (local.has_prefix (needle) || email.has_prefix (needle))
-            return 500 + points;
-        if (local.contains (needle) || email.contains (needle))
-            return 400 + points;
-        if (hit.from_book && name.has_prefix (needle))
-            return 200 + points;
-        if (hit.from_book && name.contains (needle))
-            return 120 + points;
-        if (name.has_prefix (needle))
-            return 80 + points;
-        if (name.contains (needle))
-            return 40 + points;
-        return points;
-    }
-
-    private bool same_prefer_account (string? hit_key) {
-        if (this.prefer_key == null || this.prefer_key.length == 0)
-            return false;
-        if (hit_key == null || hit_key.length == 0)
-            return false;
-        return hit_key == this.prefer_key;
-    }
 
     private static int recency_points (int64 last_used) {
         if (last_used <= 0)

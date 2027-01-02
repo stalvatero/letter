@@ -26,10 +26,12 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
     private static Chip? drag_chip;
     private uint suggest_source;
     private uint suggest_generation;
+    private Cancellable? directory_cancel;
     private string suggest_shown_key = "";
     private bool searching;
     private const uint SUGGEST_MIN_CHARS = 3;
-    private const uint SUGGEST_IDLE_MS = 300;
+    /* The organisation directory is asked once typing pauses. */
+    private const uint SUGGEST_IDLE_MS = 350;
     private const int SUGGEST_ROW_HEIGHT = 52;
     private const int SUGGEST_CHROME = 12;
     private const int SUGGEST_MAX_HEIGHT = 260;
@@ -282,7 +284,6 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
     public void bind_contacts (ContactStore? store) {
         this.contacts = store;
         this.book_button.visible = store != null;
-        store?.warm ();
     }
 
     public void set_prefer_account (Account? account) {
@@ -632,12 +633,12 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         return needle.length >= SUGGEST_MIN_CHARS || needle.contains ("@");
     }
 
+    /* Address books and history answer at once, on every key. The
+     * organisation directory (Microsoft work accounts) follows when typing
+     * pauses, its people added below: the rows already shown and the one
+     * selected stay where they are. */
     private void queue_suggest (bool immediate = false) {
-        if (this.suggest_source != 0) {
-            Source.remove (this.suggest_source);
-            this.suggest_source = 0;
-        }
-
+        cancel_directory ();
         var needle = this.input.text.strip ();
         if (this.contacts == null || !suggest_needle_ready (needle)) {
             hide_suggest ();
@@ -645,34 +646,48 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         }
 
         this.suggest_generation++;
-        fill_suggest (this.contacts.search_collected (needle, 12, this.prefer_account));
-        set_searching (true);
+        fill_suggest (this.contacts.search_local (needle, SUGGEST_LIMIT, this.prefer_account));
+        if (needle.length < SUGGEST_MIN_CHARS || !this.contacts.has_directory (this.prefer_account))
+            return;
 
         if (immediate) {
-            refresh_suggest.begin (needle);
+            search_directory.begin (needle);
             return;
         }
-
         this.suggest_source = Timeout.add (SUGGEST_IDLE_MS, () => {
             this.suggest_source = 0;
-            refresh_suggest.begin (this.input.text.strip ());
+            search_directory.begin (this.input.text.strip ());
             return Source.REMOVE;
         });
     }
 
-    private async void refresh_suggest (string needle) {
-        if (this.contacts == null || !suggest_needle_ready (needle)) {
-            set_searching (false);
-            return;
+    private void cancel_directory () {
+        if (this.suggest_source != 0) {
+            Source.remove (this.suggest_source);
+            this.suggest_source = 0;
         }
-        var generation = ++this.suggest_generation;
-        var hits = yield this.contacts.search (needle, 12, null, false, this.prefer_account);
-        if (generation != this.suggest_generation || this.input.text.strip () != needle)
-            return;
-
+        this.directory_cancel?.cancel ();
+        this.directory_cancel = null;
         set_searching (false);
-        fill_suggest (hits);
     }
+
+    private async void search_directory (string needle) {
+        if (this.contacts == null || !suggest_needle_ready (needle))
+            return;
+        var generation = this.suggest_generation;
+        var cancel = new Cancellable ();
+        this.directory_cancel = cancel;
+        set_searching (true);
+        var hits = yield this.contacts.search_directory (needle, SUGGEST_LIMIT, this.prefer_account, cancel);
+        if (cancel.is_cancelled () || generation != this.suggest_generation
+            || this.input.text.strip () != needle)
+            return;
+        this.directory_cancel = null;
+        set_searching (false);
+        append_suggest (hits);
+    }
+
+    private const uint SUGGEST_LIMIT = 12;
 
     private void fill_suggest (GenericArray<ContactHit> hits) {
         ensure_suggest ();
@@ -690,10 +705,9 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
         }
 
         if (shown == 0) {
-            if (!this.searching) {
-                this.suggest_shown_key = "";
-                this.suggest_popover.popdown ();
-            }
+            this.suggest_shown_key = "";
+            this.suggest_list.remove_all ();
+            this.suggest_popover.popdown ();
             return;
         }
 
@@ -705,13 +719,45 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
 
         this.suggest_shown_key = key;
         this.suggest_list.remove_all ();
-        for (uint i = 0; i < rows.length; i++) {
-            var row = new SuggestRow (rows[i]);
-            row.forget_requested.connect (on_forget_suggest);
-            this.suggest_list.append (row);
-        }
+        for (uint i = 0; i < rows.length; i++)
+            append_row (rows[i]);
 
         this.suggest_list.select_row (this.suggest_list.get_row_at_index (0));
+        show_suggest (shown);
+    }
+
+    /* Directory people below what is shown; selection untouched. */
+    private void append_suggest (GenericArray<ContactHit> hits) {
+        ensure_suggest ();
+        var shown = 0;
+        for (var row = this.suggest_list.get_first_child (); row != null; row = row.get_next_sibling ()) {
+            if (row is SuggestRow)
+                shown++;
+        }
+        var added = 0;
+        for (uint i = 0; i < hits.length && shown < (int) SUGGEST_LIMIT; i++) {
+            var email = hits[i].email.down ();
+            if (recipient_already_added (email) || this.suggest_shown_key.contains (email + ";"))
+                continue;
+            append_row (hits[i]);
+            this.suggest_shown_key += email + ";";
+            shown++;
+            added++;
+        }
+        if (added == 0)
+            return;
+        if (this.suggest_list.get_selected_row () == null)
+            this.suggest_list.select_row (this.suggest_list.get_row_at_index (0));
+        show_suggest (shown);
+    }
+
+    private void append_row (ContactHit hit) {
+        var row = new SuggestRow (hit);
+        row.forget_requested.connect (on_forget_suggest);
+        this.suggest_list.append (row);
+    }
+
+    private void show_suggest (int shown) {
         size_suggest (shown);
         if (!this.suggest_popover.visible)
             this.suggest_popover.popup ();
@@ -912,17 +958,13 @@ public class Mail.RecipientEditor : Adw.PreferencesRow {
 
     private void hide_suggest () {
         this.suggest_generation++;
-        if (this.suggest_source != 0) {
-            Source.remove (this.suggest_source);
-            this.suggest_source = 0;
-        }
+        cancel_directory ();
         if (this.suggest_point_source != 0) {
             Source.remove (this.suggest_point_source);
             this.suggest_point_source = 0;
         }
         this.suggest_sized_width = -1;
         this.suggest_sized_height = -1;
-        set_searching (false);
         this.suggest_shown_key = "";
         this.suggest_popover?.popdown ();
     }

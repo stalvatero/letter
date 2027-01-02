@@ -93,11 +93,6 @@ public class Mail.CollectedAddressesDialog : Adw.Dialog {
         this.spinner.visible = true;
         this.spinner.spinning = true;
         this.stack.visible_child_name = "loading";
-        try {
-            yield this.store.refresh_book_email_index (null);
-        } catch (Error e) {
-            warning ("Collected addresses refresh: %s", e.message);
-        }
         if (generation != this.reload_generation)
             return;
         this.spinner.visible = false;

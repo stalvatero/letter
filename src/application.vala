@@ -299,8 +299,6 @@ public class Mail.Application : Adw.Application {
     private void finish_account_load () {
         switch_goa_accounts_to_engine.begin ();
         warn_exchange_ending.begin ();
-        /* Drop Sent-harvested addresses that already live in rubriche. */
-        this.contacts.refresh_book_email_index.begin ();
     }
 
     /**
@@ -1034,7 +1032,6 @@ public class Mail.Application : Adw.Application {
     }
 
     private void on_accounts_changed () {
-        this.contacts.bind_registry (this.accounts.registry);
         this.calendars.bind_registry (this.accounts.registry);
     }
 
