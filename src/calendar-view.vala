@@ -3515,15 +3515,35 @@ public class Mail.CalendarView : Adw.Bin {
         var body = CalendarStore.google_import_body (ics, me, "", LetterGoogle.Client.local_zone ());
         if (body == null)
             throw new IOError.INVALID_ARGUMENT ("Unreadable invitation: HTTP 400 ");
-        var calendar_id = op.container_id.length > 0 ? op.container_id : "primary";
-        var event_id = client.import_event_sync (calendar_id, body, null);
-        if (event_id.length > 0)
-            client.respond_sync (calendar_id, event_id, response, null, false);
+        /* Already in the calendar, maybe hidden (Gmail adds invitations
+         * itself and hides those from unknown senders): answer that copy.
+         * Importing over it is refused (eventTypeRestriction). A calendar
+         * the organiser's mail no longer needs: when Google refuses for
+         * good, the answer is still mailed, then the refusal reported. */
+        Error? refused = null;
+        try {
+            var calendar_id = op.container_id.length > 0 ? op.container_id : "primary";
+            string found_calendar;
+            var event_id = client.find_event_by_uid_sync (body.get_string_member ("iCalUID"), out found_calendar, null);
+            if (event_id != null)
+                calendar_id = found_calendar;
+            else
+                event_id = client.import_event_sync (calendar_id, body, null);
+            if (event_id.length > 0)
+                client.respond_sync (calendar_id, event_id, response, null, false);
+        } catch (Error e) {
+            if (!Mail.MutationErrors.is_permanent (e))
+                throw e;
+            refused = e;
+        }
 
         var organizer = CalendarStore.organizer_of (ics);
         var reply = CalendarStore.reply_ics (ics, me, response);
-        if (organizer.length == 0 || organizer == me || reply == null)
+        if (organizer.length == 0 || organizer == me || reply == null) {
+            if (refused != null)
+                throw refused;
             return;
+        }
         var summary = body.get_string_member ("summary");
         var name = f.has_member ("name") ? f.get_string_member ("name") : "";
         var who = name.length > 0 ? name : me;
@@ -3546,6 +3566,8 @@ public class Mail.CalendarView : Adw.Bin {
         var recipients = new GenericArray<string> ();
         recipients.add (organizer);
         ImapMailBackend.send_raw_sync (ident, me, recipients, rfc822, null);
+        if (refused != null)
+            throw refused;
     }
 
     /* Op members for an event's files: "file:<key>" to add, "drop:<id>" to remove. */

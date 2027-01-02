@@ -345,21 +345,26 @@ public class LetterGoogle.Client : Object {
         var o = request_sync ("GET", event_url (calendar_id, event_id), null, cancellable);
         if (o == null || !o.has_member ("attendees") || o.get_member ("attendees").get_node_type () != Json.NodeType.ARRAY)
             throw new ApiError.HTTP ("Google event has no guests: HTTP 404 ");
-        var list = o.get_array_member ("attendees");
-        var found = false;
-        foreach (var node in list.get_elements ()) {
+        /* Only the user's own entry travels (attendeesOmitted): a guest
+         * may change nothing else, and Google refuses the whole list on
+         * events it keeps for guests (eventTypeRestriction). */
+        var mine = new Json.Array ();
+        foreach (var node in o.get_array_member ("attendees").get_elements ()) {
             if (node.get_node_type () != Json.NodeType.OBJECT)
                 continue;
             var a = node.get_object ();
-            if (a.has_member ("self") && a.get_boolean_member ("self")) {
-                a.set_string_member ("responseStatus", google_response (response));
-                found = true;
+            if (a.has_member ("self") && a.get_boolean_member ("self") && text (a, "email").length > 0) {
+                var entry = new Json.Object ();
+                entry.set_string_member ("email", text (a, "email"));
+                entry.set_string_member ("responseStatus", google_response (response));
+                mine.add_object_element (entry);
             }
         }
-        if (!found)
+        if (mine.get_length () == 0)
             throw new ApiError.HTTP ("Not invited to this Google event: HTTP 404 ");
         var body = new Json.Object ();
-        body.set_array_member ("attendees", list);
+        body.set_boolean_member ("attendeesOmitted", true);
+        body.set_array_member ("attendees", mine);
         request_sync ("PATCH", event_url (calendar_id, event_id) + (notify ? "?sendUpdates=all" : "?sendUpdates=none"),
             body, cancellable);
     }
@@ -377,11 +382,14 @@ public class LetterGoogle.Client : Object {
     }
 
     /* An invitation mailed to the user, found by its iCalendar UID in the
-     * main calendar. Null when Google has not put it there. */
+     * main calendar, hidden ones included: Google keeps an invitation
+     * from an unknown sender out of sight until it is answered. Null
+     * when Google has not put it there. */
     public string? find_event_by_uid_sync (string uid, out string calendar_id,
                                            Cancellable? cancellable = null) throws Error {
         calendar_id = "primary";
-        var url = "%s/calendars/primary/events?iCalUID=%s".printf (API, Uri.escape_string (uid, null, false));
+        var url = "%s/calendars/primary/events?showHiddenInvitations=true&iCalUID=%s".printf (API,
+            Uri.escape_string (uid, null, false));
         var obj = request_sync ("GET", url, null, cancellable);
         if (obj == null)
             return null;
